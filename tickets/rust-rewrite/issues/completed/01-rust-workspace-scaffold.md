@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] Root `Cargo.toml` defines workspace members `quad64-core`, `quad64-sm64`, `quad64-app`, `quad64-cli`
-- [ ] Each crate compiles with `cargo build`
-- [ ] CI (GitHub Actions or equivalent) runs fmt, clippy, and test checks and is green
-- [ ] `README.md` updated with build instructions
+- [x] Root `Cargo.toml` defines workspace members `quad64-core`, `quad64-sm64`, `quad64-app`, `quad64-cli`
+- [x] Each crate compiles with `cargo build`
+- [x] CI (GitHub Actions or equivalent) runs fmt, clippy, and test checks and is green
+- [x] `README.md` updated with build instructions
