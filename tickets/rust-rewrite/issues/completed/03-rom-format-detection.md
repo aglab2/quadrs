@@ -4,10 +4,10 @@
 
 **Blocked by:** 02 — quad64-core binary I/O primitives
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] `.z64` / `.v64` / `.n64` format detection and in-memory normalization to big-endian
-- [ ] Region detection for NA, EU, JP, JS, IQue based on ROM header bytes
-- [ ] Vanilla vs extended ROM flag derived from ROM size / header checksum heuristic matching current Quad64 behavior
-- [ ] `RomDescriptor` struct exposed as the result
-- [ ] Tests covering all three format types and all five regions using fixture byte sequences
+- [x] `.z64` / `.v64` / `.n64` format detection and in-memory normalization to big-endian
+- [x] Region detection for NA, EU, JP, JS, IQue based on ROM header bytes
+- [x] Vanilla vs extended ROM flag derived from ROM size / header checksum heuristic matching current Quad64 behavior
+- [x] `RomDescriptor` struct exposed as the result
+- [x] Tests covering all three format types and all five regions using fixture byte sequences

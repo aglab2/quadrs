@@ -43,6 +43,10 @@ dependencies = [
 [[package]]
 name = "quad64-sm64"
 version = "0.1.0"
+dependencies = [
+ "quad64-core",
+ "serde",
+]
 
 [[package]]
 name = "quote"

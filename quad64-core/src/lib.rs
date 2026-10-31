@@ -292,7 +292,10 @@ mod tests {
 
         let le = u32_to_le(0x10203040);
         assert_eq!(u32_from_le(le), 0x10203040);
-        assert_eq!(u64_from_be(u64_to_be(0x0102030405060708)), 0x0102030405060708);
+        assert_eq!(
+            u64_from_be(u64_to_be(0x0102030405060708)),
+            0x0102030405060708
+        );
     }
 
     #[test]

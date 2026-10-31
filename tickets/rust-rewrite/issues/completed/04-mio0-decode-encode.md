@@ -4,10 +4,10 @@
 
 **Blocked by:** 02 — quad64-core binary I/O primitives
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] MIO0 decompression producing a `Vec<u8>` from a compressed segment
-- [ ] MIO0 compression round-trips cleanly on all vanilla ROM segments
-- [ ] Fake-MIO0 detection heuristic matches current Quad64 C# logic
-- [ ] Fake-MIO0 path returns raw data without attempting decompression
-- [ ] Round-trip tests using ROM fixture data for at least one segment per region
+- [x] MIO0 decompression producing a `Vec<u8>` from a compressed segment
+- [x] MIO0 compression round-trips cleanly on all vanilla ROM segments
+- [x] Fake-MIO0 detection heuristic matches current Quad64 C# logic
+- [x] Fake-MIO0 path returns raw data without attempting decompression
+- [x] Round-trip tests using ROM fixture data for at least one segment per region
