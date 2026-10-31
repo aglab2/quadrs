@@ -1,6 +1,11 @@
-[package]
-name = "quadrs"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+members = [
+    "quad64-core",
+    "quad64-sm64",
+    "quad64-app",
+    "quad64-cli",
+]
+resolver = "2"
 
-[dependencies]
+[workspace.package]
+edition = "2024"
