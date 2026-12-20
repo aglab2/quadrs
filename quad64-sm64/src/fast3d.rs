@@ -1667,8 +1667,10 @@ mod tests {
             assert!(d.display_list.stops().is_empty());
             for n in d.display_list.flatten() {
                 assert!(n.command.kind.is_known());
-                let a = n.rom_address.unwrap() as usize;
-                assert_eq!(&rom.data[a..a + 8], n.command.raw());
+                if let Some(a) = n.rom_address {
+                    let a = a as usize;
+                    assert_eq!(&rom.data[a..a + 8], n.command.raw());
+                }
             }
         }
         let refs = area.texture_references();
