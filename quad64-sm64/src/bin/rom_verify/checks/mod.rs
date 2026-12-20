@@ -12,6 +12,7 @@ mod levelscript;
 mod mio0;
 mod segments;
 mod texture;
+mod warps;
 
 pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("identity", identity::run),
@@ -19,4 +20,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("levelscript", levelscript::run),
     ("texture", texture::run),
     ("segments", segments::run),
+    ("warps", warps::run),
 ];
