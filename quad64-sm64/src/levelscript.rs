@@ -801,11 +801,30 @@ pub fn parse_level_script_with(
     segment: u8,
     offset: u32,
 ) -> Result<LevelScript> {
+    parse_level_script_visit(rom, banks, level_id, segment, offset, &mut |_| Ok(()))
+}
+
+pub struct CommandVisit<'a> {
+    pub banks: &'a SegmentBanks,
+    pub area: Option<u8>,
+    pub seg_address: u32,
+    pub command: &'a LevelScriptCommand,
+}
+
+pub fn parse_level_script_visit(
+    rom: &[u8],
+    banks: &mut SegmentBanks,
+    level_id: u16,
+    segment: u8,
+    offset: u32,
+    visit: &mut dyn FnMut(CommandVisit) -> Result<()>,
+) -> Result<LevelScript> {
     let mut walker = Walker {
         rom,
         level_id,
         banks,
         depth: 0,
+        visit,
     };
     let mut nodes = Vec::new();
     walker.parse(segment, offset, &mut nodes)?;
@@ -823,6 +842,7 @@ struct Walker<'a> {
     level_id: u16,
     banks: &'a mut SegmentBanks,
     depth: usize,
+    visit: &'a mut dyn FnMut(CommandVisit) -> Result<()>,
 }
 
 enum End {
@@ -884,6 +904,12 @@ impl Walker<'_> {
             let cmd = &data[o..(o + len as usize).min(data.len())];
             let command = LevelScriptCommand::parse(cmd)?;
             let seg_address = (seg as u32) << 24 | off;
+            (self.visit)(CommandVisit {
+                banks: self.banks,
+                area,
+                seg_address,
+                command: &command,
+            })?;
             let mut children = Vec::new();
             let mut end = None;
             let rom_address;

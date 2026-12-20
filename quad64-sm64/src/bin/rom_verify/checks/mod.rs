@@ -10,6 +10,7 @@ use crate::ctx::Ctx;
 mod identity;
 mod levelscript;
 mod mio0;
+mod objects;
 mod segments;
 mod texture;
 
@@ -19,4 +20,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("levelscript", levelscript::run),
     ("texture", texture::run),
     ("segments", segments::run),
+    ("objects", objects::run),
 ];

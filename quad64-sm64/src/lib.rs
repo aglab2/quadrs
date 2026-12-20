@@ -1,4 +1,5 @@
 pub mod assembly;
+pub mod level;
 pub mod levelscript;
 pub mod mio0;
 pub mod rom;
@@ -6,8 +7,13 @@ pub mod segments;
 pub mod texture;
 
 pub use levelscript::{
-    decode_commands, encode_commands, parse_level_script, parse_level_script_from, parse_level_script_with, CommandKind,
+    decode_commands, encode_commands, parse_level_script, parse_level_script_from, parse_level_script_visit, parse_level_script_with, CommandKind, CommandVisit,
     Condition, LevelScript, LevelScriptCommand, LevelScriptNode, SegmentLoad, WarpNode, LEVEL_IDS,
+};
+pub use level::{
+    macro_presets, parse_all_levels, parse_level, parse_level_from, special_object_length, special_preset_entry,
+    Area, Level, MacroObject, Object3D, ObjectData, ObjectFlags, ObjectSource, PresetMacroEntry, PresetTables,
+    SpecialObject, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID,
 };
 pub use mio0::{decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0, Mio0Header};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
