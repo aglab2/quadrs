@@ -9,9 +9,11 @@ use crate::ctx::Ctx;
 
 mod identity;
 mod mio0;
+mod texture;
 
 pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("identity", identity::run),
     ("mio0", mio0::run),
+    ("texture", texture::run),
     // ("levelscript", levelscript::run),   <- ticket 05 adds this
 ];
