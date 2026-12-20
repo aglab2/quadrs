@@ -14,6 +14,10 @@ pub enum Quad64CoreError {
     UnsupportedFormat(String),
     #[error("out-of-bounds access at offset {offset} for length {len}")]
     OutOfBounds { offset: usize, len: usize },
+    #[error("segment 0x{segment:02X} is not loaded")]
+    UnmappedSegment { segment: u8 },
+    #[error("segment 0x{segment:02X} holds MIO0-decoded data and has no ROM address")]
+    CompressedSegment { segment: u8 },
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 }

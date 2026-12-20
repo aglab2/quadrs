@@ -1,9 +1,7 @@
-use crate::mio0::decode_mio0;
 use crate::rom::{RomDescriptor, RomRegion};
+use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::rc::Rc;
 
 pub const LEVEL_IDS: [(&str, u16); 31] = [
     ("[C01] Bob-omb Battlefield", 0x09),
@@ -781,16 +779,6 @@ impl LevelScript {
     }
 }
 
-pub fn seg15_location(rom: &[u8], region: RomRegion) -> Result<(u32, u32)> {
-    Ok(match region {
-        RomRegion::NorthAmerica => (read_u32(rom, 0x2A622C)?, read_u32(rom, 0x2A6230)?),
-        RomRegion::Europe => (0x28CEE0, 0x28D8F0),
-        RomRegion::Japan => (0x2AA240, 0x2AAC50),
-        RomRegion::JapanShindou => (0x286AC0, 0x2874D0),
-        RomRegion::IQue => (0x298AE0, 0x2994F0),
-    })
-}
-
 pub fn parse_level_script(rom: &RomDescriptor, level_id: u16) -> Result<LevelScript> {
     parse_level_script_from(&rom.data, rom.region, level_id, 0x15, 0)
 }
@@ -802,15 +790,23 @@ pub fn parse_level_script_from(
     segment: u8,
     offset: u32,
 ) -> Result<LevelScript> {
+    let mut banks = SegmentBanks::for_rom_bytes(rom, region)?;
+    parse_level_script_with(rom, &mut banks, level_id, segment, offset)
+}
+
+pub fn parse_level_script_with(
+    rom: &[u8],
+    banks: &mut SegmentBanks,
+    level_id: u16,
+    segment: u8,
+    offset: u32,
+) -> Result<LevelScript> {
     let mut walker = Walker {
         rom,
         level_id,
-        global: HashMap::new(),
-        per_area: HashMap::new(),
+        banks,
         depth: 0,
     };
-    let (start, end) = seg15_location(rom, region)?;
-    walker.set_segment(0x15, start, end, None)?;
     let mut nodes = Vec::new();
     walker.parse(segment, offset, &mut nodes)?;
     Ok(LevelScript { level_id, nodes })
@@ -822,18 +818,10 @@ fn read_u32(data: &[u8], o: usize) -> Result<u32> {
         .ok_or(Quad64CoreError::OutOfBounds { offset: o, len: 4 })
 }
 
-#[derive(Clone)]
-struct Bank {
-    data: Rc<[u8]>,
-    is_mio0: bool,
-    start: u32,
-}
-
 struct Walker<'a> {
     rom: &'a [u8],
     level_id: u16,
-    global: HashMap<u8, Bank>,
-    per_area: HashMap<u8, HashMap<u8, Bank>>,
+    banks: &'a mut SegmentBanks,
     depth: usize,
 }
 
@@ -843,87 +831,12 @@ enum End {
 }
 
 impl Walker<'_> {
-    fn bank(&self, seg: u8, area: Option<u8>) -> Option<&Bank> {
-        area.and_then(|a| self.per_area.get(&a))
-            .and_then(|m| m.get(&seg))
-            .or_else(|| self.global.get(&seg))
-    }
-
     fn rom_address(&self, seg: u8, off: u32, area: Option<u8>) -> Option<u32> {
-        self.bank(seg, area)
-            .filter(|b| !b.is_mio0)
-            .map(|b| b.start.wrapping_add(off))
-    }
-
-    fn store(&mut self, seg: u8, bank: Bank, area: Option<u8>) {
-        match area {
-            Some(a) => {
-                self.per_area.entry(a).or_default().insert(seg, bank);
-            }
-            None => {
-                self.global.insert(seg, bank);
-            }
-        }
+        self.banks.resolve_parts(seg, off, area).ok()
     }
 
     fn set_segment(&mut self, seg: u8, start: u32, end: u32, area: Option<u8>) -> Result<()> {
-        if start > end {
-            return Ok(());
-        }
-        let data =
-            self.rom
-                .get(start as usize..end as usize)
-                .ok_or(Quad64CoreError::OutOfBounds {
-                    offset: start as usize,
-                    len: (end - start) as usize,
-                })?;
-        self.store(
-            seg,
-            Bank {
-                data: data.into(),
-                is_mio0: false,
-                start,
-            },
-            area,
-        );
-        Ok(())
-    }
-
-    fn set_mio0_segment(&mut self, load: &SegmentLoad) -> Result<()> {
-        let start = load.rom_start as usize;
-        let Some(header) = self.rom.get(start..start + 0x10) else {
-            return Ok(());
-        };
-        if header[0..4] != *b"MIO0" {
-            return Ok(());
-        }
-        if load.rom_start > load.rom_end {
-            return Ok(());
-        }
-        let comp = i32::from_be_bytes([header[8], header[9], header[10], header[11]]);
-        let uncomp = u32::from_be_bytes([header[12], header[13], header[14], header[15]]);
-        let fake = (uncomp as i32).wrapping_sub(comp) == 2
-            && self
-                .rom
-                .get(start.wrapping_add(comp as usize)..start.wrapping_add(comp as usize) + 2)
-                .is_some_and(|h| h == [0, 0]);
-        let end = (load.rom_end as usize).min(self.rom.len());
-        let data = decode_mio0(&self.rom[start..end])?;
-        let bank = if fake {
-            Bank {
-                data: data.into(),
-                is_mio0: false,
-                start: load.rom_start.wrapping_add(uncomp),
-            }
-        } else {
-            Bank {
-                data: data.into(),
-                is_mio0: true,
-                start: 0,
-            }
-        };
-        self.store(load.segment, bank, None);
-        Ok(())
+        self.banks.load_raw(self.rom, seg, start, end, area)
     }
 
     fn set_area_bank_0e(&mut self, area: u8, data: &[u8]) -> Result<()> {
@@ -951,12 +864,10 @@ impl Walker<'_> {
             )));
         }
         let data = self
-            .global
-            .get(&seg)
-            .map(|b| b.data.clone())
-            .ok_or_else(|| {
-                Quad64CoreError::InvalidData(format!("segment 0x{seg:02X} is not loaded"))
-            })?;
+            .banks
+            .data(seg, None)
+            .cloned()
+            .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
         self.depth += 1;
         let mut area: Option<u8> = None;
         let result = loop {
@@ -991,7 +902,7 @@ impl Walker<'_> {
                 }
                 CommandKind::Jump { target } => {
                     rom_address = self.rom_address(seg, off, area);
-                    let (tseg, toff) = split(*target);
+                    let (tseg, toff) = split_segmented(*target);
                     end = Some(if tseg == seg && toff as i64 - off as i64 == -4 {
                         End::Exit
                     } else {
@@ -1000,7 +911,7 @@ impl Walker<'_> {
                 }
                 CommandKind::JumpLink { target } => {
                     rom_address = self.rom_address(seg, off, area);
-                    let (tseg, toff) = split(*target);
+                    let (tseg, toff) = split_segmented(*target);
                     if let Some(End::Exit) = self.parse(tseg, toff, &mut children)? {
                         end = Some(End::Exit);
                     }
@@ -1012,7 +923,7 @@ impl Walker<'_> {
                 CommandKind::JumpIf { condition, target } => {
                     rom_address = self.rom_address(seg, off, area);
                     if seg == 0x15 && condition.argument == self.level_id as u32 {
-                        let (tseg, toff) = split(*target);
+                        let (tseg, toff) = split_segmented(*target);
                         self.parse(tseg, toff, &mut children)?;
                     }
                 }
@@ -1021,7 +932,8 @@ impl Walker<'_> {
                     rom_address = self.rom_address(seg, off, area);
                 }
                 CommandKind::LoadMio0(load) | CommandKind::LoadMio0Texture(load) => {
-                    self.set_mio0_segment(load)?;
+                    self.banks
+                        .load_mio0_if_valid(self.rom, load.segment, load.rom_start, load.rom_end)?;
                     rom_address = self.rom_address(seg, off, area);
                 }
                 CommandKind::Area { area: id, .. } => {
@@ -1049,10 +961,6 @@ impl Walker<'_> {
         self.depth -= 1;
         Ok(Some(result))
     }
-}
-
-fn split(address: u32) -> (u8, u32) {
-    ((address >> 24) as u8, address & 0x00FF_FFFF)
 }
 
 #[cfg(test)]

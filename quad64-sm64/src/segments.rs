@@ -1,0 +1,441 @@
+use crate::assembly::find_jals_in_function;
+use crate::mio0::decode_mio0;
+use crate::rom::{RomDescriptor, RomRegion};
+use quad64_core::{Quad64CoreError, Result};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub const SEG02_DEFAULT_LOCATION: (u32, u32) = (0x108A40, 0x114750);
+const MIO0_MAGIC: u32 = 0x4D49_4F30;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentBank {
+    pub rom_start: u32,
+    pub is_mio0: bool,
+    pub data: Arc<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment02Info {
+    pub rom_start: u32,
+    pub rom_end: u32,
+    pub is_mio0: bool,
+    pub is_fake_mio0: bool,
+    pub uncompressed_offset: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SegmentBanks {
+    global: BTreeMap<u8, SegmentBank>,
+    per_area: BTreeMap<u8, BTreeMap<u8, SegmentBank>>,
+}
+
+pub fn split_segmented(address: u32) -> (u8, u32) {
+    ((address >> 24) as u8, address & 0x00FF_FFFF)
+}
+
+pub fn seg15_location(rom: &[u8], region: RomRegion) -> Result<(u32, u32)> {
+    Ok(match region {
+        RomRegion::NorthAmerica => (read_u32(rom, 0x2A622C)?, read_u32(rom, 0x2A6230)?),
+        RomRegion::Europe => (0x28CEE0, 0x28D8F0),
+        RomRegion::Japan => (0x2AA240, 0x2AAC50),
+        RomRegion::JapanShindou => (0x286AC0, 0x2874D0),
+        RomRegion::IQue => (0x298AE0, 0x2994F0),
+    })
+}
+
+pub fn seg02_init_function(region: RomRegion) -> (u32, u32) {
+    match region {
+        RomRegion::NorthAmerica => (0x80248964, 0x80245000),
+        RomRegion::Europe => (0x80244100, 0x80240800),
+        RomRegion::Japan => (0x80248934, 0x80245000),
+        RomRegion::JapanShindou => (0x8024B958, 0x80248000),
+        RomRegion::IQue => (0x8024B968, 0x80248000),
+    }
+}
+
+pub fn find_segment_02(rom: &[u8], region: RomRegion) -> Result<Segment02Info> {
+    let (func, ram_to_rom) = seg02_init_function(region);
+    let mut info = Segment02Info {
+        rom_start: SEG02_DEFAULT_LOCATION.0,
+        rom_end: SEG02_DEFAULT_LOCATION.1,
+        is_mio0: false,
+        is_fake_mio0: false,
+        uncompressed_offset: 0,
+    };
+    for call in find_jals_in_function(rom, func, ram_to_rom)? {
+        let [a0, a1, a2, _] = call.args;
+        if a0 != 0x2 {
+            continue;
+        }
+        info.rom_start = a1;
+        info.rom_end = a2;
+        if read_u32(rom, a1 as usize)? == MIO0_MAGIC {
+            info.is_mio0 = true;
+            let comp = read_u32(rom, a1 as usize + 0x8)? as i32;
+            let uncomp = read_u32(rom, a1 as usize + 0xC)? as i32;
+            info.is_fake_mio0 = is_fake_mio0_at(rom, a1, comp, uncomp);
+            info.uncompressed_offset = uncomp as u32;
+        }
+    }
+    Ok(info)
+}
+
+pub fn is_fake_mio0_at(rom: &[u8], start: u32, comp_offset: i32, uncomp_offset: i32) -> bool {
+    if uncomp_offset.wrapping_sub(comp_offset) != 2 {
+        return false;
+    }
+    let at = start.wrapping_add(comp_offset as u32) as usize;
+    rom.get(at..at + 2).is_some_and(|h| h == [0, 0])
+}
+
+impl SegmentBanks {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn for_rom(rom: &RomDescriptor) -> Result<Self> {
+        Self::for_rom_bytes(&rom.data, rom.region)
+    }
+
+    pub fn for_rom_bytes(rom: &[u8], region: RomRegion) -> Result<Self> {
+        let mut banks = Self::new();
+        let (start, end) = seg15_location(rom, region)?;
+        banks.load_raw(rom, 0x15, start, end, None)?;
+        let seg02 = find_segment_02(rom, region)?;
+        if seg02.is_mio0 {
+            banks.load_mio0(
+                rom,
+                0x02,
+                seg02.rom_start,
+                seg02.rom_end,
+                seg02.is_fake_mio0,
+                seg02.uncompressed_offset,
+                None,
+            )?;
+        } else {
+            banks.load_raw(rom, 0x02, seg02.rom_start, seg02.rom_end, None)?;
+        }
+        Ok(banks)
+    }
+
+    pub fn insert(&mut self, segment: u8, bank: SegmentBank, area: Option<u8>) {
+        match area {
+            Some(a) => {
+                self.per_area.entry(a).or_default().insert(segment, bank);
+            }
+            None => {
+                self.global.insert(segment, bank);
+            }
+        }
+    }
+
+    pub fn load_raw(
+        &mut self,
+        rom: &[u8],
+        segment: u8,
+        start: u32,
+        end: u32,
+        area: Option<u8>,
+    ) -> Result<()> {
+        if start > end {
+            return Ok(());
+        }
+        let data = rom
+            .get(start as usize..end as usize)
+            .ok_or(Quad64CoreError::OutOfBounds {
+                offset: start as usize,
+                len: (end - start) as usize,
+            })?;
+        self.insert(
+            segment,
+            SegmentBank {
+                rom_start: start,
+                is_mio0: false,
+                data: Arc::new(data.to_vec()),
+            },
+            area,
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_mio0(
+        &mut self,
+        rom: &[u8],
+        segment: u8,
+        start: u32,
+        end: u32,
+        fake: bool,
+        uncompressed_offset: u32,
+        area: Option<u8>,
+    ) -> Result<()> {
+        if start > end {
+            return Ok(());
+        }
+        let from = (start as usize).min(rom.len());
+        let to = (end as usize).min(rom.len());
+        let data = decode_mio0(&rom[from..to])?;
+        let (rom_start, is_mio0) = if fake {
+            (start.wrapping_add(uncompressed_offset), false)
+        } else {
+            (0, true)
+        };
+        self.insert(
+            segment,
+            SegmentBank {
+                rom_start,
+                is_mio0,
+                data: Arc::new(data),
+            },
+            area,
+        );
+        Ok(())
+    }
+
+    pub fn load_mio0_if_valid(
+        &mut self,
+        rom: &[u8],
+        segment: u8,
+        start: u32,
+        end: u32,
+    ) -> Result<()> {
+        let s = start as usize;
+        let Some(header) = rom.get(s..s + 0x10) else {
+            return Ok(());
+        };
+        if header[0..4] != *b"MIO0" {
+            return Ok(());
+        }
+        let comp = i32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+        let uncomp = i32::from_be_bytes([header[12], header[13], header[14], header[15]]);
+        let fake = is_fake_mio0_at(rom, start, comp, uncomp);
+        self.load_mio0(rom, segment, start, end, fake, uncomp as u32, None)
+    }
+
+    pub fn unload(&mut self, segment: u8, area: Option<u8>) -> Option<SegmentBank> {
+        match area {
+            Some(a) => self.per_area.get_mut(&a)?.remove(&segment),
+            None => self.global.remove(&segment),
+        }
+    }
+
+    pub fn clear_level(&mut self) {
+        self.global.retain(|seg, _| matches!(seg, 0x02 | 0x15));
+        self.per_area.clear();
+    }
+
+    pub fn bank(&self, segment: u8, area: Option<u8>) -> Option<&SegmentBank> {
+        area.and_then(|a| self.per_area.get(&a))
+            .and_then(|m| m.get(&segment))
+            .or_else(|| self.global.get(&segment))
+    }
+
+    pub fn data(&self, segment: u8, area: Option<u8>) -> Option<&Arc<Vec<u8>>> {
+        self.bank(segment, area).map(|b| &b.data)
+    }
+
+    pub fn is_loaded(&self, segment: u8, area: Option<u8>) -> bool {
+        self.bank(segment, area).is_some()
+    }
+
+    pub fn is_mio0(&self, segment: u8, area: Option<u8>) -> bool {
+        self.bank(segment, area).is_some_and(|b| b.is_mio0)
+    }
+
+    pub fn segment_start(&self, segment: u8, area: Option<u8>) -> u32 {
+        self.bank(segment, area).map_or(0, |b| b.rom_start)
+    }
+
+    pub fn resolve_parts(&self, segment: u8, offset: u32, area: Option<u8>) -> Result<u32> {
+        let bank = self
+            .bank(segment, area)
+            .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
+        if bank.is_mio0 {
+            return Err(Quad64CoreError::CompressedSegment { segment });
+        }
+        Ok(bank.rom_start.wrapping_add(offset))
+    }
+
+    pub fn resolve(&self, address: u32, area: Option<u8>) -> Result<u32> {
+        let (segment, offset) = split_segmented(address);
+        self.resolve_parts(segment, offset, area)
+    }
+
+    pub fn read(&self, address: u32, len: usize, area: Option<u8>) -> Result<&[u8]> {
+        let (segment, offset) = split_segmented(address);
+        let data = self
+            .data(segment, area)
+            .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
+        let start = offset as usize;
+        data.get(start..start + len)
+            .ok_or(Quad64CoreError::OutOfBounds { offset: start, len })
+    }
+
+    pub fn read_padded(&self, address: u32, len: usize, area: Option<u8>) -> Vec<u8> {
+        let (segment, offset) = split_segmented(address);
+        let mut out = vec![0u8; len];
+        if let Some(data) = self.data(segment, area) {
+            let start = (offset as usize).min(data.len());
+            let src = &data[start..(start + len).min(data.len())];
+            out[..src.len()].copy_from_slice(src);
+        }
+        out
+    }
+
+    pub fn global_banks(&self) -> impl Iterator<Item = (u8, &SegmentBank)> {
+        self.global.iter().map(|(s, b)| (*s, b))
+    }
+
+    pub fn area_banks(&self) -> impl Iterator<Item = (u8, u8, &SegmentBank)> {
+        self.per_area
+            .iter()
+            .flat_map(|(a, m)| m.iter().map(move |(s, b)| (*a, *s, b)))
+    }
+}
+
+fn read_u32(data: &[u8], o: usize) -> Result<u32> {
+    data.get(o..o + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        .ok_or(Quad64CoreError::OutOfBounds { offset: o, len: 4 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mio0::encode_mio0;
+
+    fn rom() -> Vec<u8> {
+        (0..0x2000u32).map(|i| i as u8).collect()
+    }
+
+    #[test]
+    fn load_and_resolve() {
+        let rom = rom();
+        let mut b = SegmentBanks::new();
+        b.load_raw(&rom, 0x07, 0x100, 0x200, None).unwrap();
+        assert_eq!(b.resolve(0x0700_0010, None).unwrap(), 0x110);
+        assert_eq!(b.read(0x0700_0004, 2, None).unwrap(), &[4, 5]);
+        assert_eq!(b.data(0x07, None).unwrap().len(), 0x100);
+        assert!(b.unload(0x07, None).is_some());
+        assert!(matches!(
+            b.resolve(0x0700_0010, None),
+            Err(Quad64CoreError::UnmappedSegment { segment: 0x07 })
+        ));
+    }
+
+    #[test]
+    fn unmapped_segment_is_typed_error() {
+        let b = SegmentBanks::new();
+        assert!(matches!(
+            b.resolve(0x0E00_0000, Some(1)),
+            Err(Quad64CoreError::UnmappedSegment { segment: 0x0E })
+        ));
+        assert!(b.read(0x0E00_0000, 4, None).is_err());
+        assert_eq!(b.read_padded(0x0E00_0000, 4, None), vec![0; 4]);
+    }
+
+    #[test]
+    fn start_after_end_is_ignored() {
+        let rom = rom();
+        let mut b = SegmentBanks::new();
+        b.load_raw(&rom, 0x07, 0x200, 0x100, None).unwrap();
+        assert!(!b.is_loaded(0x07, None));
+    }
+
+    #[test]
+    fn area_bank_overrides_global_and_falls_back() {
+        let rom = rom();
+        let mut b = SegmentBanks::new();
+        b.load_raw(&rom, 0x0E, 0x100, 0x200, None).unwrap();
+        b.load_raw(&rom, 0x0E, 0x400, 0x500, Some(2)).unwrap();
+        assert_eq!(b.resolve(0x0E00_0000, Some(2)).unwrap(), 0x400);
+        assert_eq!(b.resolve(0x0E00_0000, Some(1)).unwrap(), 0x100);
+        assert_eq!(b.resolve(0x0E00_0000, None).unwrap(), 0x100);
+    }
+
+    #[test]
+    fn clear_level_keeps_segments_02_and_15() {
+        let rom = rom();
+        let mut b = SegmentBanks::new();
+        for seg in [0x02, 0x15, 0x07, 0x19] {
+            b.load_raw(&rom, seg, 0, 0x10, None).unwrap();
+        }
+        b.load_raw(&rom, 0x0E, 0, 0x10, Some(1)).unwrap();
+        b.clear_level();
+        let left: Vec<u8> = b.global_banks().map(|(s, _)| s).collect();
+        assert_eq!(left, vec![0x02, 0x15]);
+        assert_eq!(b.area_banks().count(), 0);
+    }
+
+    #[test]
+    fn mio0_bank_cannot_be_resolved_but_fake_mio0_can() {
+        let payload: Vec<u8> = (0..64u8).collect();
+        let enc = encode_mio0(&payload).unwrap();
+        let mut rom = vec![0u8; 0x10 + enc.len() + 0x10];
+        rom[0x10..0x10 + enc.len()].copy_from_slice(&enc);
+        let mut b = SegmentBanks::new();
+        b.load_mio0_if_valid(&rom, 0x08, 0x10, 0x10 + enc.len() as u32)
+            .unwrap();
+        assert_eq!(b.data(0x08, None).unwrap().as_slice(), payload.as_slice());
+        assert!(matches!(
+            b.resolve(0x0800_0000, None),
+            Err(Quad64CoreError::CompressedSegment { segment: 0x08 })
+        ));
+
+        let mut fake = vec![0u8; 0x100];
+        fake[0x20..0x24].copy_from_slice(b"MIO0");
+        fake[0x24..0x28].copy_from_slice(&4u32.to_be_bytes());
+        fake[0x28..0x2C].copy_from_slice(&0x12u32.to_be_bytes());
+        fake[0x2C..0x30].copy_from_slice(&0x14u32.to_be_bytes());
+        fake[0x34..0x38].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        fake[0x30] = 0xF0;
+        let mut b = SegmentBanks::new();
+        b.load_mio0_if_valid(&fake, 0x08, 0x20, 0x40).unwrap();
+        assert!(!b.is_mio0(0x08, None));
+        assert_eq!(b.resolve(0x0800_0000, None).unwrap(), 0x34);
+    }
+
+    #[test]
+    fn non_mio0_data_is_skipped_by_checked_loader() {
+        let rom = rom();
+        let mut b = SegmentBanks::new();
+        b.load_mio0_if_valid(&rom, 0x08, 0x10, 0x100).unwrap();
+        assert!(!b.is_loaded(0x08, None));
+    }
+
+    #[test]
+    fn seg02_defaults_when_no_load_call_found() {
+        let rom = vec![0u8; 0x40_0000];
+        let info = find_segment_02(&rom, RomRegion::NorthAmerica).unwrap();
+        assert_eq!((info.rom_start, info.rom_end), SEG02_DEFAULT_LOCATION);
+        assert!(!info.is_mio0);
+    }
+
+    #[test]
+    fn seg02_found_from_init_function_and_seg15_loaded() {
+        let mut rom = vec![0u8; 0x40_0000];
+        let func = (0x80248964u32 - 0x80245000) as usize;
+        let words = [
+            0x3C05_0010u32,
+            0x34A5_0000,
+            0x3C06_0010,
+            0x34C6_0100,
+            0x0C09_E1D0,
+            0x2404_0002,
+            0x03E0_0008,
+            0,
+        ];
+        for (i, w) in words.iter().enumerate() {
+            rom[func + i * 4..func + i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+        }
+        rom[0x2A622C..0x2A6230].copy_from_slice(&0x0020_0000u32.to_be_bytes());
+        rom[0x2A6230..0x2A6234].copy_from_slice(&0x0020_0040u32.to_be_bytes());
+        let info = find_segment_02(&rom, RomRegion::NorthAmerica).unwrap();
+        assert_eq!((info.rom_start, info.rom_end), (0x100000, 0x100100));
+        let b = SegmentBanks::for_rom_bytes(&rom, RomRegion::NorthAmerica).unwrap();
+        assert_eq!(b.resolve(0x0200_0010, None).unwrap(), 0x100010);
+        assert_eq!(b.resolve(0x1500_0004, None).unwrap(), 0x200004);
+        assert_eq!(b.data(0x15, None).unwrap().len(), 0x40);
+    }
+}
