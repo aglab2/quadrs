@@ -1,0 +1,859 @@
+use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
+use crate::segments::{SegmentBanks, split_segmented};
+use quad64_core::{Quad64CoreError, Result};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+const MAX_GEO_DEPTH: usize = 256;
+const DEFAULT_SCALE: u32 = 0x10000;
+const PER_AREA_BANK_MAGIC: u32 = 0x4BC9_189A;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GeoCommandKind {
+    BranchAndStore {
+        target: u32,
+    },
+    End,
+    Branch {
+        store_return: u8,
+        target: u32,
+    },
+    Return,
+    OpenNode,
+    CloseNode,
+    ScreenArea {
+        entries: u16,
+        center: [i16; 2],
+        half_size: [i16; 2],
+    },
+    CameraFrustum {
+        fov: i16,
+        near: i16,
+        far: i16,
+        function: u32,
+    },
+    Start,
+    ZBuffer {
+        enabled: u8,
+    },
+    RenderRange {
+        min: i16,
+        max: i16,
+    },
+    Switch {
+        param: u16,
+        function: u32,
+    },
+    TranslateRotate {
+        layer: u8,
+        translation: [i16; 3],
+        rotation: [i16; 3],
+    },
+    Translate {
+        layer: u8,
+        translation: [i16; 3],
+    },
+    DisplayListWithOffset {
+        layer: u8,
+        translation: [i16; 3],
+        display_list: u32,
+    },
+    Billboard {
+        layer: u8,
+        translation: [i16; 3],
+    },
+    DisplayList {
+        layer: u8,
+        display_list: u32,
+    },
+    Shadow {
+        shadow_type: u16,
+        solidity: u16,
+        scale: u16,
+    },
+    ObjectList,
+    AsmCall {
+        param: u16,
+        function: u32,
+    },
+    Background {
+        id_or_color: u16,
+        function: u32,
+    },
+    Nop1A,
+    Scale {
+        layer: u8,
+        scale: u32,
+    },
+    Nop1E,
+    Nop1F,
+    CullingRadius {
+        radius: i16,
+    },
+    Unknown {
+        opcode: u8,
+        data: Vec<u8>,
+    },
+}
+
+pub fn geo_command_length(opcode: u8) -> usize {
+    match opcode {
+        0x00 | 0x02 | 0x0D | 0x0E | 0x11 | 0x12 | 0x14 | 0x15 | 0x16 | 0x18 | 0x19 | 0x1A
+        | 0x1D | 0x1E => 0x08,
+        0x08 | 0x0A | 0x13 | 0x1C => 0x0C,
+        0x1F => 0x10,
+        0x0F | 0x10 => 0x14,
+        _ => 0x04,
+    }
+}
+
+fn is_typed(opcode: u8) -> bool {
+    matches!(
+        opcode,
+        0x00..=0x05 | 0x08 | 0x0A..=0x0E | 0x10 | 0x11 | 0x13..=0x1A | 0x1D..=0x20
+    )
+}
+
+impl GeoCommandKind {
+    pub fn opcode(&self) -> u8 {
+        use GeoCommandKind::*;
+        match self {
+            BranchAndStore { .. } => 0x00,
+            End => 0x01,
+            Branch { .. } => 0x02,
+            Return => 0x03,
+            OpenNode => 0x04,
+            CloseNode => 0x05,
+            ScreenArea { .. } => 0x08,
+            CameraFrustum { .. } => 0x0A,
+            Start => 0x0B,
+            ZBuffer { .. } => 0x0C,
+            RenderRange { .. } => 0x0D,
+            Switch { .. } => 0x0E,
+            TranslateRotate { .. } => 0x10,
+            Translate { .. } => 0x11,
+            DisplayListWithOffset { .. } => 0x13,
+            Billboard { .. } => 0x14,
+            DisplayList { .. } => 0x15,
+            Shadow { .. } => 0x16,
+            ObjectList => 0x17,
+            AsmCall { .. } => 0x18,
+            Background { .. } => 0x19,
+            Nop1A => 0x1A,
+            Scale { .. } => 0x1D,
+            Nop1E => 0x1E,
+            Nop1F => 0x1F,
+            CullingRadius { .. } => 0x20,
+            Unknown { opcode, .. } => *opcode,
+        }
+    }
+
+    pub fn display_list(&self) -> Option<(u8, u32)> {
+        match self {
+            GeoCommandKind::DisplayListWithOffset {
+                layer,
+                display_list,
+                ..
+            }
+            | GeoCommandKind::DisplayList {
+                layer,
+                display_list,
+            } => Some((*layer, *display_list)),
+            _ => None,
+        }
+    }
+
+    fn decode(cmd: &[u8]) -> Self {
+        use GeoCommandKind::*;
+        let opcode = cmd[0];
+        if !is_typed(opcode) || cmd.len() < geo_command_length(opcode) {
+            return Unknown {
+                opcode,
+                data: cmd[1..].to_vec(),
+            };
+        }
+        let u16_at = |o: usize| u16::from_be_bytes([cmd[o], cmd[o + 1]]);
+        let i16_at = |o: usize| u16_at(o) as i16;
+        let u32_at = |o: usize| u32::from_be_bytes([cmd[o], cmd[o + 1], cmd[o + 2], cmd[o + 3]]);
+        let vec3 = |o: usize| [i16_at(o), i16_at(o + 2), i16_at(o + 4)];
+        match opcode {
+            0x00 => BranchAndStore { target: u32_at(4) },
+            0x01 => End,
+            0x02 => Branch {
+                store_return: cmd[1],
+                target: u32_at(4),
+            },
+            0x03 => Return,
+            0x04 => OpenNode,
+            0x05 => CloseNode,
+            0x08 => ScreenArea {
+                entries: u16_at(2),
+                center: [i16_at(4), i16_at(6)],
+                half_size: [i16_at(8), i16_at(10)],
+            },
+            0x0A => CameraFrustum {
+                fov: i16_at(2),
+                near: i16_at(4),
+                far: i16_at(6),
+                function: u32_at(8),
+            },
+            0x0B => Start,
+            0x0C => ZBuffer { enabled: cmd[1] },
+            0x0D => RenderRange {
+                min: i16_at(4),
+                max: i16_at(6),
+            },
+            0x0E => Switch {
+                param: u16_at(2),
+                function: u32_at(4),
+            },
+            0x10 => TranslateRotate {
+                layer: cmd[1],
+                translation: vec3(4),
+                rotation: vec3(10),
+            },
+            0x11 => Translate {
+                layer: cmd[1],
+                translation: vec3(2),
+            },
+            0x13 => DisplayListWithOffset {
+                layer: cmd[1],
+                translation: vec3(2),
+                display_list: u32_at(8),
+            },
+            0x14 => Billboard {
+                layer: cmd[1],
+                translation: vec3(2),
+            },
+            0x15 => DisplayList {
+                layer: cmd[1],
+                display_list: u32_at(4),
+            },
+            0x16 => Shadow {
+                shadow_type: u16_at(2),
+                solidity: u16_at(4),
+                scale: u16_at(6),
+            },
+            0x17 => ObjectList,
+            0x18 => AsmCall {
+                param: u16_at(2),
+                function: u32_at(4),
+            },
+            0x19 => Background {
+                id_or_color: u16_at(2),
+                function: u32_at(4),
+            },
+            0x1A => Nop1A,
+            0x1D => Scale {
+                layer: cmd[1],
+                scale: u32_at(4),
+            },
+            0x1E => Nop1E,
+            0x1F => Nop1F,
+            0x20 => CullingRadius { radius: i16_at(2) },
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoCommand {
+    pub kind: GeoCommandKind,
+    raw: Vec<u8>,
+}
+
+impl GeoCommand {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.is_empty() {
+            return Err(Quad64CoreError::InvalidData(
+                "geo layout command needs at least 1 byte".into(),
+            ));
+        }
+        Ok(Self {
+            kind: GeoCommandKind::decode(bytes),
+            raw: bytes.to_vec(),
+        })
+    }
+
+    pub fn opcode(&self) -> u8 {
+        self.kind.opcode()
+    }
+
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoLayoutNode {
+    pub seg_address: u32,
+    pub rom_address: Option<u32>,
+    pub command: GeoCommand,
+    pub children: Vec<GeoLayoutNode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoDisplayList {
+    pub address: u32,
+    pub layer: u8,
+    pub offset: [i32; 3],
+    pub scale: u32,
+    pub first_use: bool,
+    pub command_address: u32,
+}
+
+impl GeoDisplayList {
+    pub fn scale_factor(&self) -> f32 {
+        self.scale as f32 / 65536.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoLayout {
+    pub entry: u32,
+    pub area: Option<u8>,
+    pub nodes: Vec<GeoLayoutNode>,
+    pub display_lists: Vec<GeoDisplayList>,
+}
+
+impl GeoLayout {
+    pub fn flatten(&self) -> Vec<&GeoLayoutNode> {
+        fn walk<'a>(nodes: &'a [GeoLayoutNode], out: &mut Vec<&'a GeoLayoutNode>) {
+            for n in nodes {
+                out.push(n);
+                walk(&n.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.nodes, &mut out);
+        out
+    }
+
+    pub fn display_list_addresses(&self) -> impl Iterator<Item = u32> + '_ {
+        self.display_lists
+            .iter()
+            .filter(|d| d.first_use)
+            .map(|d| d.address)
+    }
+}
+
+pub fn parse_geo_layout(banks: &SegmentBanks, entry: u32, area: Option<u8>) -> Result<GeoLayout> {
+    let (layout, err) = parse_geo_layout_partial(banks, entry, area);
+    match err {
+        Some(e) => Err(e),
+        None => Ok(layout),
+    }
+}
+
+pub fn parse_geo_layout_partial(
+    banks: &SegmentBanks,
+    entry: u32,
+    area: Option<u8>,
+) -> (GeoLayout, Option<Quad64CoreError>) {
+    let mut walker = GeoWalker {
+        banks,
+        area,
+        stack: vec![NodeState::default()],
+        builder_offset: [0; 3],
+        scale: DEFAULT_SCALE,
+        seen_offsets: Vec::new(),
+        display_lists: Vec::new(),
+        depth: 0,
+    };
+    let mut nodes = Vec::new();
+    let (seg, off) = split_segmented(entry);
+    let err = walker.parse(seg, off, &mut nodes).err();
+    (
+        GeoLayout {
+            entry,
+            area,
+            nodes,
+            display_lists: walker.display_lists,
+        },
+        err,
+    )
+}
+
+#[derive(Default)]
+struct NodeState {
+    offset: [i32; 3],
+    call_switch: bool,
+}
+
+struct GeoWalker<'a> {
+    banks: &'a SegmentBanks,
+    area: Option<u8>,
+    stack: Vec<NodeState>,
+    builder_offset: [i32; 3],
+    scale: u32,
+    seen_offsets: Vec<u32>,
+    display_lists: Vec<GeoDisplayList>,
+    depth: usize,
+}
+
+fn add3(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn widen(v: [i16; 3]) -> [i32; 3] {
+    v.map(i32::from)
+}
+
+impl GeoWalker<'_> {
+    fn total_offset(&self) -> [i32; 3] {
+        self.stack[1..]
+            .iter()
+            .fold([0; 3], |acc, n| add3(acc, n.offset))
+    }
+
+    fn first_use(&mut self, offset: u32) -> bool {
+        if self.seen_offsets.contains(&offset) {
+            false
+        } else {
+            self.seen_offsets.push(offset);
+            true
+        }
+    }
+
+    fn record(&mut self, layer: u8, address: u32, command_address: u32) {
+        let first_use = self.first_use(address & 0x00FF_FFFF);
+        self.display_lists.push(GeoDisplayList {
+            address,
+            layer,
+            offset: self.builder_offset,
+            scale: self.scale,
+            first_use,
+            command_address,
+        });
+    }
+
+    fn parse(&mut self, seg: u8, mut off: u32, out: &mut Vec<GeoLayoutNode>) -> Result<()> {
+        if seg == 0 {
+            return Ok(());
+        }
+        if self.depth >= MAX_GEO_DEPTH {
+            return Err(Quad64CoreError::InvalidData(format!(
+                "geo layout nesting exceeds {MAX_GEO_DEPTH} at 0x{seg:02X}{off:06X}"
+            )));
+        }
+        let data: Arc<Vec<u8>> = self
+            .banks
+            .data(seg, self.area)
+            .cloned()
+            .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
+        self.depth += 1;
+        let result = self.parse_frame(seg, &mut off, &data, out);
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_frame(
+        &mut self,
+        seg: u8,
+        off: &mut u32,
+        data: &[u8],
+        out: &mut Vec<GeoLayoutNode>,
+    ) -> Result<()> {
+        loop {
+            let o = *off as usize;
+            let opcode = *data.get(o).ok_or(Quad64CoreError::OutOfBounds {
+                offset: o,
+                len: data.len(),
+            })?;
+            let len = geo_command_length(opcode);
+            let command = GeoCommand::parse(&data[o..(o + len).min(data.len())])?;
+            let seg_address = (seg as u32) << 24 | *off;
+            let rom_address = self.banks.resolve_parts(seg, *off, self.area).ok();
+            let mut children = Vec::new();
+            let mut end = false;
+            match &command.kind {
+                GeoCommandKind::BranchAndStore { target } => {
+                    let (s, t) = split_segmented(*target);
+                    self.parse(s, t, &mut children)?;
+                }
+                GeoCommandKind::Branch {
+                    store_return,
+                    target,
+                } => {
+                    let (s, t) = split_segmented(*target);
+                    self.parse(s, t, &mut children)?;
+                    let parent_switch =
+                        self.stack.len() > 1 && self.stack[self.stack.len() - 2].call_switch;
+                    if *store_return == 0x01 && !parent_switch {
+                        let next = *data.get(o + len).ok_or(Quad64CoreError::OutOfBounds {
+                            offset: o + len,
+                            len: data.len(),
+                        })?;
+                        end = next != 0x02 && next != 0x05;
+                    }
+                }
+                GeoCommandKind::End | GeoCommandKind::Return => end = true,
+                GeoCommandKind::OpenNode => self.stack.push(NodeState::default()),
+                GeoCommandKind::CloseNode => {
+                    if self.stack.len() > 1 {
+                        self.stack.pop();
+                    }
+                }
+                GeoCommandKind::Switch { .. } => {
+                    self.stack.last_mut().unwrap().call_switch = true;
+                }
+                GeoCommandKind::DisplayListWithOffset {
+                    layer,
+                    translation,
+                    display_list,
+                } => {
+                    if display_list >> 24 <= 0x20 {
+                        let t = widen(*translation);
+                        self.builder_offset = add3(t, self.total_offset());
+                        if *display_list != 0 {
+                            self.record(*layer, *display_list, seg_address);
+                        } else {
+                            let node = self.stack.last_mut().unwrap();
+                            node.offset = add3(node.offset, t);
+                        }
+                    }
+                }
+                GeoCommandKind::DisplayList {
+                    layer,
+                    display_list,
+                } => {
+                    if display_list >> 24 <= 0x20 {
+                        self.builder_offset = self.total_offset();
+                        self.record(*layer, *display_list, seg_address);
+                    }
+                }
+                GeoCommandKind::Background { .. } => {
+                    self.banks.resolve_parts(seg, *off, self.area)?;
+                }
+                GeoCommandKind::Scale { scale, .. } => self.scale = *scale,
+                GeoCommandKind::Unknown { opcode, .. } => match opcode {
+                    0x01 | 0x03 => end = true,
+                    0x04 => self.stack.push(NodeState::default()),
+                    0x05 => {
+                        if self.stack.len() > 1 {
+                            self.stack.pop();
+                        }
+                    }
+                    0x00 | 0x02 | 0x08 | 0x0A | 0x0C | 0x0D | 0x0E | 0x11 | 0x13 | 0x15 | 0x16
+                    | 0x18 | 0x19 | 0x1D | 0x20 => {
+                        return Err(Quad64CoreError::InvalidData(format!(
+                            "truncated geo layout command 0x{opcode:02X} at 0x{seg_address:08X}"
+                        )));
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            out.push(GeoLayoutNode {
+                seg_address,
+                rom_address,
+                command,
+                children,
+            });
+            if end {
+                return Ok(());
+            }
+            *off = off.wrapping_add(len as u32);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GeoSource {
+    Area(u8),
+    Model(u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelGeoLayout {
+    pub source: GeoSource,
+    pub layout: GeoLayout,
+    pub error: Option<String>,
+}
+
+pub fn parse_level_geo_layouts(
+    rom: &[u8],
+    banks: &mut SegmentBanks,
+    level_id: u16,
+) -> Result<Vec<LevelGeoLayout>> {
+    let mut scratch = banks.clone();
+    let script = parse_level_script_with(rom, &mut scratch, level_id, 0x15, 0)?;
+    let mut replay = Replay {
+        rom,
+        banks,
+        out: Vec::new(),
+    };
+    let data = replay.banks.data(0x15, None).cloned();
+    replay.frame(&script.nodes, data)?;
+    Ok(replay.out)
+}
+
+struct Replay<'a> {
+    rom: &'a [u8],
+    banks: &'a mut SegmentBanks,
+    out: Vec<LevelGeoLayout>,
+}
+
+fn read_u32(data: &[u8], o: usize) -> Option<u32> {
+    data.get(o..o + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+impl Replay<'_> {
+    fn frame(&mut self, nodes: &[LevelScriptNode], data: Option<Arc<Vec<u8>>>) -> Result<()> {
+        let mut area: Option<u8> = None;
+        for node in nodes {
+            match &node.command.kind {
+                CommandKind::Execute { load, .. }
+                | CommandKind::ExitAndExecute { load, .. }
+                | CommandKind::LoadRaw(load) => {
+                    self.banks.load_raw(
+                        self.rom,
+                        load.segment,
+                        load.rom_start,
+                        load.rom_end,
+                        None,
+                    )?;
+                }
+                CommandKind::LoadMio0(load) | CommandKind::LoadMio0Texture(load) => {
+                    self.banks.load_mio0_if_valid(
+                        self.rom,
+                        load.segment,
+                        load.rom_start,
+                        load.rom_end,
+                    )?;
+                }
+                CommandKind::Area {
+                    area: id,
+                    geo_layout,
+                } => {
+                    area = Some(*id);
+                    if let Some(d) = &data {
+                        self.set_area_bank_0e(*id, d)?;
+                    }
+                    let (layout, err) = parse_geo_layout_partial(self.banks, *geo_layout, area);
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                    self.out.push(LevelGeoLayout {
+                        source: GeoSource::Area(*id),
+                        layout,
+                        error: None,
+                    });
+                }
+                CommandKind::EndArea => area = None,
+                CommandKind::LoadModelFromGeo { model, geo_layout } => {
+                    let (seg, _) = split_segmented(*geo_layout);
+                    let (layout, err) = if self.banks.data(seg, area).is_some() {
+                        parse_geo_layout_partial(self.banks, *geo_layout, area)
+                    } else {
+                        (
+                            GeoLayout {
+                                entry: *geo_layout,
+                                area,
+                                nodes: Vec::new(),
+                                display_lists: Vec::new(),
+                            },
+                            None,
+                        )
+                    };
+                    self.out.push(LevelGeoLayout {
+                        source: GeoSource::Model(*model as u8),
+                        layout,
+                        error: err.map(|e| e.to_string()),
+                    });
+                }
+                _ => {}
+            }
+            if let Some(first) = node.children.first() {
+                let (seg, _) = split_segmented(first.seg_address);
+                let child_data = self.banks.data(seg, None).cloned();
+                self.frame(&node.children, child_data)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_area_bank_0e(&mut self, area: u8, data: &[u8]) -> Result<()> {
+        if data.len() < 0x6000 || read_u32(data, 0x5FFC) != Some(PER_AREA_BANK_MAGIC) {
+            return Ok(());
+        }
+        let off = 0x5F00 + area as usize * 0x10;
+        let (Some(start), Some(end)) = (read_u32(data, off), read_u32(data, off + 4)) else {
+            return Ok(());
+        };
+        self.banks.load_raw(self.rom, 0x0E, start, end, Some(area))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::segments::SegmentBank;
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        let hex: String = hex.split_whitespace().collect();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn banks_with(segment: u8, rom_start: u32, data: Vec<u8>) -> SegmentBanks {
+        let mut banks = SegmentBanks::new();
+        banks.insert(
+            segment,
+            SegmentBank {
+                rom_start,
+                is_mio0: false,
+                data: Arc::new(data),
+            },
+            None,
+        );
+        banks
+    }
+
+    fn fixture() -> SegmentBanks {
+        let script = bytes(
+            "20000BB8
+             04000000
+             1D000000 00008000
+             04000000
+             13010064 00000000 00000000
+             15040000 07001000
+             13060000 000A0000 07002000
+             15010000 07001000
+             0E000002 802761D0
+             05000000
+             3C000000
+             00000000 0E00005C
+             05000000
+             01000000
+             0F000000 00000000 00000000 00000000 00000000
+             15050000 07003000
+             03000000",
+        );
+        banks_with(0x0E, 0x40_0000, script)
+    }
+
+    #[test]
+    fn parses_typed_tree_with_branch_children() {
+        let layout = parse_geo_layout(&fixture(), 0x0E00_0000, None).unwrap();
+        let ops: Vec<u8> = layout
+            .flatten()
+            .iter()
+            .map(|n| n.command.opcode())
+            .collect();
+        assert_eq!(
+            ops,
+            vec![
+                0x20, 0x04, 0x1D, 0x04, 0x13, 0x15, 0x13, 0x15, 0x0E, 0x05, 0x3C, 0x00, 0x0F, 0x15,
+                0x03, 0x05, 0x01
+            ]
+        );
+        let branch = &layout.nodes[11];
+        assert_eq!(
+            branch.command.kind,
+            GeoCommandKind::BranchAndStore {
+                target: 0x0E00_005C
+            }
+        );
+        assert_eq!(branch.children.len(), 3);
+        assert_eq!(branch.rom_address, Some(0x40_004C));
+        assert_eq!(
+            layout.nodes[0].command.kind,
+            GeoCommandKind::CullingRadius { radius: 3000 }
+        );
+        assert_eq!(
+            layout.nodes[6].command.kind,
+            GeoCommandKind::DisplayListWithOffset {
+                layer: 6,
+                translation: [0, 10, 0],
+                display_list: 0x0700_2000
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_commands_are_opaque() {
+        let layout = parse_geo_layout(&fixture(), 0x0E00_0000, None).unwrap();
+        let flat = layout.flatten();
+        assert_eq!(
+            flat[10].command.kind,
+            GeoCommandKind::Unknown {
+                opcode: 0x3C,
+                data: bytes("000000")
+            }
+        );
+        assert_eq!(flat[12].command.raw().len(), 0x14);
+        assert!(matches!(
+            flat[12].command.kind,
+            GeoCommandKind::Unknown { opcode: 0x0F, .. }
+        ));
+    }
+
+    #[test]
+    fn enumerates_display_lists_with_offsets_scale_and_dedupe() {
+        let layout = parse_geo_layout(&fixture(), 0x0E00_0000, None).unwrap();
+        let dls: Vec<(u32, u8, [i32; 3], u32, bool)> = layout
+            .display_lists
+            .iter()
+            .map(|d| (d.address, d.layer, d.offset, d.scale, d.first_use))
+            .collect();
+        assert_eq!(
+            dls,
+            vec![
+                (0x0700_1000, 4, [100, 0, 0], 0x8000, true),
+                (0x0700_2000, 6, [100, 10, 0], 0x8000, true),
+                (0x0700_1000, 1, [100, 0, 0], 0x8000, false),
+                (0x0700_3000, 5, [0, 0, 0], 0x8000, true),
+            ]
+        );
+        assert_eq!(
+            layout.display_list_addresses().collect::<Vec<_>>(),
+            vec![0x0700_1000, 0x0700_2000, 0x0700_3000]
+        );
+        assert_eq!(layout.display_lists[1].command_address, 0x0E00_0028);
+    }
+
+    #[test]
+    fn branch_with_flag_ends_unless_followed_by_branch_or_close() {
+        let script = bytes(
+            "02010000 0E000018
+             15010000 07000000
+             01000000 00000000
+             15010000 07000100
+             03000000",
+        );
+        let layout = parse_geo_layout(&banks_with(0x0E, 0, script), 0x0E00_0000, None).unwrap();
+        let ops: Vec<u8> = layout
+            .flatten()
+            .iter()
+            .map(|n| n.command.opcode())
+            .collect();
+        assert_eq!(ops, vec![0x02, 0x15, 0x03]);
+    }
+
+    #[test]
+    fn display_lists_above_segment_0x20_are_skipped() {
+        let script = bytes("15010000 80001000 01000000");
+        let layout = parse_geo_layout(&banks_with(0x0E, 0, script), 0x0E00_0000, None).unwrap();
+        assert!(layout.display_lists.is_empty());
+        assert_eq!(layout.nodes.len(), 2);
+    }
+
+    #[test]
+    fn unmapped_segment_and_running_off_the_end_are_errors() {
+        assert!(parse_geo_layout(&SegmentBanks::new(), 0x0E00_0000, None).is_err());
+        let banks = banks_with(0x0E, 0, bytes("04000000 15010000 07000000"));
+        let (partial, err) = parse_geo_layout_partial(&banks, 0x0E00_0000, None);
+        assert!(err.is_some());
+        assert_eq!(partial.nodes.len(), 2);
+    }
+
+    #[test]
+    fn segment_zero_entry_is_empty() {
+        let layout = parse_geo_layout(&SegmentBanks::new(), 0x0000_1234, None).unwrap();
+        assert!(layout.nodes.is_empty());
+    }
+}

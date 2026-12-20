@@ -7,6 +7,7 @@
 
 use crate::ctx::Ctx;
 
+mod geolayout;
 mod identity;
 mod levelscript;
 mod mio0;
@@ -19,4 +20,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("levelscript", levelscript::run),
     ("texture", texture::run),
     ("segments", segments::run),
+    ("geolayout", geolayout::run),
 ];
