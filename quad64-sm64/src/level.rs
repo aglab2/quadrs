@@ -1,0 +1,782 @@
+use crate::levelscript::{
+    CommandKind, CommandVisit, LEVEL_IDS, LevelScript, parse_level_script_visit,
+};
+use crate::rom::{RomDescriptor, RomRegion};
+use crate::segments::{SegmentBanks, split_segmented};
+use quad64_core::{Quad64CoreError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+pub const MACRO_PRESET_COUNT: usize = 366;
+pub const MACRO_PRESET_FIRST_ID: u16 = 0x1F;
+const MACRO_END_ID: u16 = 0x1E;
+const SPECIAL_TABLE_END: u8 = 0xFF;
+const COLLISION_START: u16 = 0x0040;
+const COLLISION_TRIANGLES_END: u16 = 0x0041;
+const COLLISION_END: u16 = 0x0042;
+const COLLISION_SPECIAL_OBJECTS: u16 = 0x0043;
+const COLLISION_WATER_BOXES: u16 = 0x0044;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetTables {
+    pub macro_table: u32,
+    pub special_table: u32,
+}
+
+impl PresetTables {
+    pub fn for_region(region: RomRegion) -> Self {
+        let (macro_table, special_table) = match region {
+            RomRegion::NorthAmerica => (0xEC7E0, 0xED350),
+            RomRegion::Europe => (0xBD590, 0xBE100),
+            RomRegion::Japan => (0xEB6D0, 0xEC240),
+            RomRegion::JapanShindou => (0xC8D60, 0xC98D0),
+            RomRegion::IQue => (0xCB220, 0xCBD90),
+        };
+        Self {
+            macro_table,
+            special_table,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct ObjectFlags(pub u32);
+
+impl ObjectFlags {
+    pub const NONE: Self = Self(0);
+    pub const POSITION_X: Self = Self(0x1);
+    pub const POSITION_Y: Self = Self(0x2);
+    pub const POSITION_Z: Self = Self(0x4);
+    pub const ROTATION_X: Self = Self(0x8);
+    pub const ROTATION_Y: Self = Self(0x10);
+    pub const ROTATION_Z: Self = Self(0x20);
+    pub const ACT1: Self = Self(0x40);
+    pub const ACT2: Self = Self(0x80);
+    pub const ACT3: Self = Self(0x100);
+    pub const ACT4: Self = Self(0x200);
+    pub const ACT5: Self = Self(0x400);
+    pub const ACT6: Self = Self(0x800);
+    pub const ALL_ACTS: Self = Self(0x1000);
+    pub const BPARAM_1: Self = Self(0x2000);
+    pub const BPARAM_2: Self = Self(0x4000);
+    pub const BPARAM_3: Self = Self(0x8000);
+    pub const BPARAM_4: Self = Self(0x10000);
+    pub const ALL_FLAGS: Self = Self(0x1FFFF);
+    pub const ACTS_1_TO_6: Self = Self(0xFC0);
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for ObjectFlags {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ObjectSource {
+    Cmd24,
+    Cmd39,
+    Cmd2E8,
+    Cmd2E10,
+    Cmd2E12,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ObjectData {
+    pub model_id: u8,
+    pub behavior: u32,
+    pub behavior_params: [u8; 4],
+    pub all_acts: bool,
+    pub acts: [bool; 6],
+    pub position: [i16; 3],
+    pub rotation: [i16; 3],
+}
+
+impl ObjectData {
+    pub fn act_mask(&self) -> u8 {
+        self.acts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| **a)
+            .fold(0, |m, (i, _)| m | (1 << i))
+    }
+
+    pub fn set_act_mask(&mut self, mask: u8) {
+        self.all_acts = mask == 0x1F;
+        for (i, a) in self.acts.iter_mut().enumerate() {
+            *a = mask & (1 << i) != 0;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Object3D {
+    pub address: Option<u32>,
+    pub data: ObjectData,
+}
+
+impl Object3D {
+    pub fn source(&self) -> ObjectSource {
+        ObjectSource::Cmd24
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.address.is_none()
+    }
+
+    pub fn hidden_flags(&self) -> ObjectFlags {
+        if self.data.all_acts {
+            ObjectFlags::ACTS_1_TO_6
+        } else {
+            ObjectFlags::NONE
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroObject {
+    pub address: Option<u32>,
+    pub preset_id: u16,
+    pub data: ObjectData,
+}
+
+impl MacroObject {
+    pub fn source(&self) -> ObjectSource {
+        ObjectSource::Cmd39
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.address.is_none()
+    }
+
+    pub fn hidden_flags(&self) -> ObjectFlags {
+        ObjectFlags::ROTATION_X
+            | ObjectFlags::ROTATION_Z
+            | ObjectFlags::BPARAM_3
+            | ObjectFlags::BPARAM_4
+            | ObjectFlags::ACTS_1_TO_6
+            | ObjectFlags::ALL_ACTS
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecialObject {
+    pub address: Option<u32>,
+    pub preset_id: u16,
+    pub length: u8,
+    pub data: ObjectData,
+}
+
+impl SpecialObject {
+    pub fn source(&self) -> ObjectSource {
+        match self.length {
+            12 => ObjectSource::Cmd2E12,
+            10 => ObjectSource::Cmd2E10,
+            _ => ObjectSource::Cmd2E8,
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.address.is_none()
+    }
+
+    pub fn hidden_flags(&self) -> ObjectFlags {
+        let base = ObjectFlags::ROTATION_X
+            | ObjectFlags::ROTATION_Z
+            | ObjectFlags::BPARAM_3
+            | ObjectFlags::BPARAM_4
+            | ObjectFlags::ACTS_1_TO_6
+            | ObjectFlags::ALL_ACTS;
+        match self.source() {
+            ObjectSource::Cmd2E12 => base,
+            ObjectSource::Cmd2E10 => base | ObjectFlags::BPARAM_1 | ObjectFlags::BPARAM_2,
+            _ => base | ObjectFlags::BPARAM_1 | ObjectFlags::BPARAM_2 | ObjectFlags::ROTATION_Y,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetMacroEntry {
+    pub preset_id: u16,
+    pub model_id: u8,
+    pub behavior: u32,
+    pub behavior_param1: u8,
+    pub behavior_param2: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Area {
+    pub area_id: u8,
+    pub geo_layout: u32,
+    pub objects: Vec<Object3D>,
+    pub macro_objects: Vec<MacroObject>,
+    pub special_objects: Vec<SpecialObject>,
+}
+
+impl Area {
+    pub fn new(area_id: u8, geo_layout: u32) -> Self {
+        Self {
+            area_id,
+            geo_layout,
+            objects: Vec::new(),
+            macro_objects: Vec::new(),
+            special_objects: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Level {
+    pub level_id: u16,
+    pub current_area_id: u16,
+    pub areas: Vec<Area>,
+    pub macro_object_presets: Vec<PresetMacroEntry>,
+    pub special_object_presets_8: Vec<PresetMacroEntry>,
+    pub special_object_presets_10: Vec<PresetMacroEntry>,
+    pub special_object_presets_12: Vec<PresetMacroEntry>,
+    pub script: LevelScript,
+}
+
+impl Level {
+    pub fn has_area(&self, area_id: u16) -> bool {
+        self.areas.iter().any(|a| a.area_id as u16 == area_id)
+    }
+
+    pub fn area(&self, area_id: u16) -> Option<&Area> {
+        self.areas.iter().find(|a| a.area_id as u16 == area_id)
+    }
+
+    pub fn area_mut(&mut self, area_id: u16) -> Option<&mut Area> {
+        self.areas.iter_mut().find(|a| a.area_id as u16 == area_id)
+    }
+
+    pub fn current_area(&self) -> Option<&Area> {
+        current_index(&self.areas, self.current_area_id).map(|i| &self.areas[i])
+    }
+
+    pub fn current_area_mut(&mut self) -> Option<&mut Area> {
+        current_index(&self.areas, self.current_area_id).map(|i| &mut self.areas[i])
+    }
+
+    pub fn model_ids_used_by_objects(&self) -> BTreeSet<u8> {
+        self.areas
+            .iter()
+            .flat_map(|a| {
+                a.objects
+                    .iter()
+                    .map(|o| o.data.model_id)
+                    .chain(a.macro_objects.iter().map(|o| o.data.model_id))
+                    .chain(a.special_objects.iter().map(|o| o.data.model_id))
+            })
+            .filter(|m| *m > 0)
+            .collect()
+    }
+}
+
+fn current_index(areas: &[Area], current: u16) -> Option<usize> {
+    if areas.is_empty() {
+        return None;
+    }
+    Some(
+        areas
+            .iter()
+            .position(|a| a.area_id as u16 == current)
+            .unwrap_or(0),
+    )
+}
+
+pub fn macro_presets(rom: &[u8], tables: PresetTables) -> Result<Vec<PresetMacroEntry>> {
+    (0..MACRO_PRESET_COUNT)
+        .map(|i| {
+            let o = tables.macro_table as usize + i * 8;
+            let e = slice(rom, o, 8)?;
+            Ok(PresetMacroEntry {
+                preset_id: MACRO_PRESET_FIRST_ID + i as u16,
+                model_id: e[5],
+                behavior: be32(e, 0),
+                behavior_param1: e[6],
+                behavior_param2: e[7],
+            })
+        })
+        .collect()
+}
+
+pub fn special_object_length(preset_id: u16) -> u8 {
+    match preset_id {
+        0x65..=0x78 => 10,
+        0x79..=0x7D => 8,
+        0x7E..=0x82 => 10,
+        0x89..=0x8D => 10,
+        0x83..=0x88 => 12,
+        0x40 => 10,
+        0x64 => 12,
+        0xC0 => 8,
+        0xE0 | 0xCD => 12,
+        0x00 => 10,
+        _ => 8,
+    }
+}
+
+pub fn special_preset_entry(rom: &[u8], tables: PresetTables, preset_id: u8) -> Result<[u8; 8]> {
+    let mut o = tables.special_table as usize;
+    loop {
+        let got = *rom
+            .get(o)
+            .ok_or(Quad64CoreError::OutOfBounds { offset: o, len: 1 })?;
+        if got == SPECIAL_TABLE_END {
+            return Ok([0; 8]);
+        }
+        if got == preset_id {
+            let mut out = [0u8; 8];
+            out.copy_from_slice(slice(rom, o, 8)?);
+            return Ok(out);
+        }
+        o += 8;
+    }
+}
+
+fn collision_triangle_len(kind: u16) -> usize {
+    match kind {
+        0x0E | 0x24 | 0x25 | 0x27 | 0x2C | 0x2D | 0x40 => 8,
+        _ => 6,
+    }
+}
+
+pub fn parse_level(rom: &RomDescriptor, banks: &mut SegmentBanks, level_id: u16) -> Result<Level> {
+    parse_level_from(
+        &rom.data,
+        PresetTables::for_region(rom.region),
+        banks,
+        level_id,
+    )
+}
+
+pub fn parse_level_from(
+    rom: &[u8],
+    tables: PresetTables,
+    banks: &mut SegmentBanks,
+    level_id: u16,
+) -> Result<Level> {
+    banks.clear_level();
+    let mut builder = Builder {
+        rom,
+        tables,
+        areas: Vec::new(),
+        current_area_id: 1,
+        presets_8: Vec::new(),
+        presets_10: Vec::new(),
+        presets_12: Vec::new(),
+    };
+    let script =
+        parse_level_script_visit(rom, banks, level_id, 0x15, 0, &mut |v| builder.visit(v))?;
+    let current_area_id = builder
+        .areas
+        .first()
+        .map_or(builder.current_area_id, |a| a.area_id as u16);
+    Ok(Level {
+        level_id,
+        current_area_id,
+        macro_object_presets: macro_presets(rom, tables)?,
+        areas: builder.areas,
+        special_object_presets_8: builder.presets_8,
+        special_object_presets_10: builder.presets_10,
+        special_object_presets_12: builder.presets_12,
+        script,
+    })
+}
+
+pub fn parse_all_levels(rom: &RomDescriptor) -> Result<Vec<Level>> {
+    let mut banks = SegmentBanks::for_rom(rom)?;
+    LEVEL_IDS
+        .iter()
+        .map(|(_, id)| parse_level(rom, &mut banks, *id))
+        .collect()
+}
+
+struct Builder<'a> {
+    rom: &'a [u8],
+    tables: PresetTables,
+    areas: Vec<Area>,
+    current_area_id: u16,
+    presets_8: Vec<PresetMacroEntry>,
+    presets_10: Vec<PresetMacroEntry>,
+    presets_12: Vec<PresetMacroEntry>,
+}
+
+impl Builder<'_> {
+    fn current(&mut self, seg_address: u32) -> Result<&mut Area> {
+        let i = current_index(&self.areas, self.current_area_id).ok_or_else(|| {
+            Quad64CoreError::InvalidData(format!(
+                "object command at 0x{seg_address:08X} outside of any area"
+            ))
+        })?;
+        Ok(&mut self.areas[i])
+    }
+
+    fn visit(&mut self, v: CommandVisit) -> Result<()> {
+        match &v.command.kind {
+            CommandKind::Area { area, geo_layout } => {
+                self.areas.push(Area::new(*area, *geo_layout));
+                self.current_area_id = *area as u16;
+            }
+            CommandKind::Object {
+                acts,
+                model,
+                position,
+                rotation,
+                behavior_params,
+                behavior,
+            } => {
+                let (seg, off) = split_segmented(v.seg_address);
+                let mut data = ObjectData {
+                    model_id: *model,
+                    behavior: *behavior,
+                    behavior_params: *behavior_params,
+                    position: *position,
+                    rotation: *rotation,
+                    ..ObjectData::default()
+                };
+                data.set_act_mask(*acts);
+                let address = v.banks.resolve_parts(seg, off, v.area).ok();
+                self.current(v.seg_address)?
+                    .objects
+                    .push(Object3D { address, data });
+            }
+            CommandKind::MacroObjects { address } => self.macro_objects(&v, *address)?,
+            CommandKind::Terrain { address } => self.special_objects(&v, *address)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn macro_objects(&mut self, v: &CommandVisit, mut pos: u32) -> Result<()> {
+        let (rom, macro_table) = (self.rom, self.tables.macro_table);
+        let area = self.current(v.seg_address)?;
+        area.macro_objects.clear();
+        loop {
+            let data = v.banks.read_padded(pos, 10, None);
+            let first = be16(&data, 0);
+            let id = first & 0x1FF;
+            if id == 0 || id == MACRO_END_ID {
+                break;
+            }
+            let address = v.banks.resolve(pos, v.area).ok();
+            let entry_at = macro_table.wrapping_add((id as u32).wrapping_sub(0x1F).wrapping_mul(8));
+            let entry = padded(rom, entry_at as usize, 8);
+            let pick = |own: u8, default: u8| if own != 0 { own } else { default };
+            area.macro_objects.push(MacroObject {
+                address,
+                preset_id: id,
+                data: ObjectData {
+                    model_id: entry[5],
+                    behavior: be32(&entry, 0),
+                    behavior_params: [pick(data[8], entry[6]), pick(data[9], entry[7]), 0, 0],
+                    position: [
+                        be16(&data, 2) as i16,
+                        be16(&data, 4) as i16,
+                        be16(&data, 6) as i16,
+                    ],
+                    rotation: [0, ((first >> 9) as f64 * 2.8125) as i16, 0],
+                    ..ObjectData::default()
+                },
+            });
+            pos = pos.wrapping_add(10);
+        }
+        Ok(())
+    }
+
+    fn special_objects(&mut self, v: &CommandVisit, address: u32) -> Result<()> {
+        let (segment, mut off) = split_segmented(address);
+        let data = v
+            .banks
+            .data(segment, v.area)
+            .ok_or(Quad64CoreError::UnmappedSegment { segment })?
+            .clone();
+        let mut off_u = off as usize;
+        if be16_at(&data, off_u)? != COLLISION_START {
+            return Ok(());
+        }
+        let num_verts = be16_at(&data, off_u + 2)? as usize;
+        off_u += 4 + num_verts * 6;
+        loop {
+            let sub = be16_at(&data, off_u)?;
+            if sub == COLLISION_TRIANGLES_END {
+                break;
+            }
+            let num_tri = be16_at(&data, off_u + 2)? as usize;
+            off_u += 4 + num_tri * collision_triangle_len(sub);
+        }
+        off_u += 2;
+        loop {
+            match be16_at(&data, off_u)? {
+                COLLISION_END => break,
+                COLLISION_SPECIAL_OBJECTS => {
+                    let num_obj = be16_at(&data, off_u + 2)?;
+                    off_u += 4;
+                    for _ in 0..num_obj {
+                        off = off_u as u32;
+                        let preset_id = be16_at(&data, off_u)?;
+                        let entry = special_preset_entry(self.rom, self.tables, preset_id as u8)?;
+                        let length = special_object_length(preset_id);
+                        let rec = slice(&data, off_u, length as usize)?;
+                        let behavior = be32(&entry, 4);
+                        let mut obj = SpecialObject {
+                            address: v.banks.resolve_parts(segment, off, v.area).ok(),
+                            preset_id,
+                            length,
+                            data: ObjectData {
+                                model_id: entry[3],
+                                behavior,
+                                behavior_params: [entry[1], entry[2], 0, 0],
+                                position: [
+                                    be16(rec, 2) as i16,
+                                    be16(rec, 4) as i16,
+                                    be16(rec, 6) as i16,
+                                ],
+                                ..ObjectData::default()
+                            },
+                        };
+                        let preset = |bp1, bp2| PresetMacroEntry {
+                            preset_id,
+                            model_id: entry[3],
+                            behavior,
+                            behavior_param1: bp1,
+                            behavior_param2: bp2,
+                        };
+                        if length > 8 {
+                            obj.data.rotation[1] = (be16(rec, 8) as f64 * 1.40625) as i32 as i16;
+                            if length > 10 {
+                                obj.data.behavior_params[0] = rec[10];
+                                obj.data.behavior_params[1] = rec[11];
+                                self.presets_12.push(preset(rec[10], rec[11]));
+                            } else {
+                                self.presets_10.push(preset(0, 0));
+                            }
+                        } else {
+                            self.presets_8.push(preset(0, 0));
+                        }
+                        if behavior != 0 {
+                            self.current(v.seg_address)?.special_objects.push(obj);
+                        }
+                        off_u += length as usize;
+                    }
+                }
+                COLLISION_WATER_BOXES => {
+                    let n = be16_at(&data, off_u + 2)? as usize;
+                    off_u += 4 + n * 0xC;
+                }
+                other => {
+                    return Err(Quad64CoreError::InvalidData(format!(
+                        "unknown collision sub-command 0x{other:04X} at 0x{segment:02X}{off_u:06X}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn slice(data: &[u8], o: usize, len: usize) -> Result<&[u8]> {
+    data.get(o..o + len)
+        .ok_or(Quad64CoreError::OutOfBounds { offset: o, len })
+}
+
+fn padded(data: &[u8], o: usize, len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    if o < data.len() {
+        let src = &data[o..(o + len).min(data.len())];
+        out[..src.len()].copy_from_slice(src);
+    }
+    out
+}
+
+fn be16(d: &[u8], o: usize) -> u16 {
+    u16::from_be_bytes([d[o], d[o + 1]])
+}
+
+fn be16_at(d: &[u8], o: usize) -> Result<u16> {
+    slice(d, o, 2).map(|b| be16(b, 0))
+}
+
+fn be32(d: &[u8], o: usize) -> u32 {
+    u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn put(rom: &mut [u8], at: usize, s: &str) {
+        let b = hex(s);
+        rom[at..at + b.len()].copy_from_slice(&b);
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x80_0000];
+        rom[0] = 0x80;
+        rom[1] = 0x37;
+        rom[0x3E] = 0x50;
+        let seg15 = 0x28CEE0;
+        put(&mut rom, seg15, "0C0C0002 00000009 15000010 02040000");
+        put(
+            &mut rom,
+            seg15 + 0x10,
+            "170C0007 00400000 00401000
+             1F080100 0E000000
+             24181F36 05B00300 01BE0000 01460000 00030000 13004868
+             2418033C FF000000 00000000 00000000 00000000 13003AA4
+             2E080000 07000100
+             39080000 07000200
+             1F080200 0E000100
+             20040000
+             02040000",
+        );
+        put(
+            &mut rom,
+            0x40_0100,
+            "0040 0001 0000 0000 0000
+             0000 0001 0000 0000 0000
+             0041
+             0043 0003
+             0079 0010 0020 0030
+             0065 FFFF 0002 0003 0040
+             0099 0001 0001 0001
+             0044 0001 000000000000000000000000
+             0042",
+        );
+        put(
+            &mut rom,
+            0x40_0200,
+            "2020 0001 0002 0003 0005 2021 FFFF 0000 0000 0707 001E",
+        );
+        put(&mut rom, 0xBD590 + 8, "13003000 0033 4455");
+        put(&mut rom, 0xBD590 + 16, "13003100 0034 0000");
+        put(&mut rom, 0xBE100, "79AABB1C 13001000 650000 22 13002000 FF");
+        rom
+    }
+
+    fn level() -> Level {
+        let rom = fixture();
+        let mut banks = SegmentBanks::for_rom_bytes(&rom, RomRegion::Europe).unwrap();
+        parse_level_from(
+            &rom,
+            PresetTables::for_region(RomRegion::Europe),
+            &mut banks,
+            9,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn parses_areas_and_regular_objects() {
+        let l = level();
+        assert_eq!(l.level_id, 9);
+        assert_eq!(l.current_area_id, 1);
+        assert_eq!(l.areas.len(), 2);
+        assert_eq!(l.areas[1].area_id, 2);
+        let a = &l.areas[0];
+        assert_eq!(a.geo_layout, 0x0E00_0000);
+        assert_eq!(a.objects.len(), 2);
+        let o = &a.objects[0];
+        assert_eq!(o.address, Some(0x28CEE0 + 0x10 + 0x14));
+        assert_eq!(o.data.model_id, 0x36);
+        assert_eq!(o.data.behavior, 0x1300_4868);
+        assert_eq!(o.data.position, [1456, 768, 446]);
+        assert_eq!(o.data.rotation, [0, 326, 0]);
+        assert_eq!(o.data.behavior_params, [0, 3, 0, 0]);
+        assert!(o.data.all_acts);
+        assert_eq!(o.data.act_mask(), 0x1F);
+        assert_eq!(o.hidden_flags(), ObjectFlags::ACTS_1_TO_6);
+        let o = &a.objects[1];
+        assert!(!o.data.all_acts);
+        assert_eq!(o.data.acts, [true, true, false, false, false, false]);
+        assert_eq!(o.data.position, [-256, 0, 0]);
+        assert_eq!(o.source(), ObjectSource::Cmd24);
+    }
+
+    #[test]
+    fn parses_macro_objects_with_preset_defaults() {
+        let l = level();
+        let m = &l.areas[0].macro_objects;
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0].address, Some(0x40_0200));
+        assert_eq!(m[0].preset_id, 0x20);
+        assert_eq!(m[0].data.model_id, 0x33);
+        assert_eq!(m[0].data.behavior, 0x1300_3000);
+        assert_eq!(m[0].data.position, [1, 2, 3]);
+        assert_eq!(m[0].data.rotation, [0, 45, 0]);
+        assert_eq!(m[0].data.behavior_params, [0x44, 0x05, 0, 0]);
+        assert_eq!(m[1].preset_id, 0x21);
+        assert_eq!(m[1].data.behavior_params, [0x07, 0x07, 0, 0]);
+        assert_eq!(m[1].data.position, [-1, 0, 0]);
+        assert_eq!(l.macro_object_presets.len(), MACRO_PRESET_COUNT);
+        assert_eq!(l.macro_object_presets[1].preset_id, 0x20);
+        assert_eq!(l.macro_object_presets[1].behavior_param1, 0x44);
+    }
+
+    #[test]
+    fn parses_special_objects_after_collision() {
+        let l = level();
+        let s = &l.areas[0].special_objects;
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].preset_id, 0x79);
+        assert_eq!(s[0].length, 8);
+        assert_eq!(s[0].address, Some(0x40_0100 + 0x1A));
+        assert_eq!(s[0].data.model_id, 0x1C);
+        assert_eq!(s[0].data.behavior, 0x1300_1000);
+        assert_eq!(s[0].data.behavior_params, [0xAA, 0xBB, 0, 0]);
+        assert_eq!(s[0].data.position, [0x10, 0x20, 0x30]);
+        assert_eq!(s[0].source(), ObjectSource::Cmd2E8);
+        assert!(s[0].hidden_flags().contains(ObjectFlags::ROTATION_Y));
+        assert_eq!(s[1].preset_id, 0x65);
+        assert_eq!(s[1].length, 10);
+        assert_eq!(s[1].data.rotation, [0, 90, 0]);
+        assert_eq!(s[1].data.position, [-1, 2, 3]);
+        assert_eq!(s[1].source(), ObjectSource::Cmd2E10);
+        assert_eq!(l.special_object_presets_8.len(), 2);
+        assert_eq!(l.special_object_presets_10.len(), 1);
+        assert_eq!(l.special_object_presets_8[1].behavior, 0);
+    }
+
+    #[test]
+    fn special_lengths_match_original_table() {
+        assert_eq!(special_object_length(0x00), 10);
+        assert_eq!(special_object_length(0x40), 10);
+        assert_eq!(special_object_length(0x64), 12);
+        assert_eq!(special_object_length(0x78), 10);
+        assert_eq!(special_object_length(0x7D), 8);
+        assert_eq!(special_object_length(0x89), 10);
+        assert_eq!(special_object_length(0x88), 12);
+        assert_eq!(special_object_length(0xCD), 12);
+        assert_eq!(special_object_length(0xC0), 8);
+        assert_eq!(special_object_length(0x1234), 8);
+    }
+
+    #[test]
+    fn unknown_collision_subcommand_is_an_error() {
+        let mut rom = fixture();
+        put(&mut rom, 0x40_0100 + 0x34, "0050");
+        let mut banks = SegmentBanks::for_rom_bytes(&rom, RomRegion::Europe).unwrap();
+        assert!(
+            parse_level_from(
+                &rom,
+                PresetTables::for_region(RomRegion::Europe),
+                &mut banks,
+                9
+            )
+            .is_err()
+        );
+    }
+}
