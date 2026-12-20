@@ -1,0 +1,6 @@
+../../../orig/src/MIO0/libmio0.cs
+../../../orig/src/AssemblyReader.cs
+../../../orig/src/Scripts/Fast3DScripts.cs
+../../../orig/src/Scripts/ModelBuilder.cs
+../../../orig/src/Scripts/TextureFormats.cs
+../../../orig/src/Viewer/ModelTexture.cs

@@ -8,6 +8,7 @@
 use crate::ctx::Ctx;
 
 mod behavior;
+mod fast3d;
 mod geolayout;
 mod identity;
 mod levelscript;
@@ -29,4 +30,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("behavior", behavior::run),
     ("geolayout", geolayout::run),
     ("mutation", mutation::run),
+    ("fast3d", fast3d::run),
 ];
