@@ -1,3 +1,4 @@
+use crate::layout::LayoutState;
 use crate::menu::MenuAction;
 use crate::service::RomService;
 use std::path::Path;
@@ -13,6 +14,7 @@ pub struct AppState {
     pub service: RomService,
     pub status: String,
     pub renderer: Option<RendererInfo>,
+    pub layout: LayoutState,
     pub quit_requested: bool,
 }
 
@@ -49,6 +51,7 @@ impl AppState {
                 self.service.close();
                 self.status = "No ROM loaded".into();
             }
+            MenuAction::ShowView(view) => self.layout.central = view,
             MenuAction::Quit => self.quit_requested = true,
         }
     }
@@ -57,6 +60,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::CentralView;
 
     #[test]
     fn starts_without_rom() {
@@ -67,6 +71,7 @@ mod tests {
         assert!(state.service.area_summary().is_err());
         assert_eq!(state.status, "No ROM loaded");
         assert!(state.renderer.is_none());
+        assert_eq!(state.layout, LayoutState::default());
         assert!(!state.quit_requested);
     }
 
@@ -91,6 +96,10 @@ mod tests {
         state.apply(MenuAction::CloseRom);
         assert!(!state.service.is_loaded());
         assert_eq!(state.status, "No ROM loaded");
+        state.apply(MenuAction::ShowView(CentralView::Textures));
+        assert_eq!(state.layout.central, CentralView::Textures);
+        state.apply(MenuAction::ShowView(CentralView::ScriptDumps));
+        assert_eq!(state.layout.central, CentralView::ScriptDumps);
         state.apply(MenuAction::Quit);
         assert!(state.quit_requested);
     }

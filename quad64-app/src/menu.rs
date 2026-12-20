@@ -1,8 +1,10 @@
+use crate::layout::CentralView;
 use eframe::egui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     CloseRom,
+    ShowView(CentralView),
     Quit,
 }
 
@@ -35,8 +37,15 @@ pub fn menu_bar(ui: &mut egui::Ui, rom_loaded: bool) -> Option<MenuAction> {
         ui.menu_button("View", |ui| {
             ui.add_enabled(false, egui::Button::new("Select Level"));
             ui.add_enabled(false, egui::Button::new("Select Area"));
-            ui.add_enabled(false, egui::Button::new("Textures"));
-            ui.add_enabled(false, egui::Button::new("Script Dumps"));
+            if ui.button("3D View").clicked() {
+                action = Some(MenuAction::ShowView(CentralView::Viewport));
+            }
+            if ui.button("Textures").clicked() {
+                action = Some(MenuAction::ShowView(CentralView::Textures));
+            }
+            if ui.button("Script Dumps").clicked() {
+                action = Some(MenuAction::ShowView(CentralView::ScriptDumps));
+            }
             ui.add_enabled(false, egui::Button::new("ROM Info"));
         });
     });

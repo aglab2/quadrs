@@ -1,4 +1,5 @@
-use crate::menu::menu_bar;
+use crate::layout::{MIN_WINDOW_SIZE, WINDOW_SIZE};
+use crate::panels::compose;
 use crate::state::{AppState, RendererInfo};
 use eframe::egui;
 use std::path::PathBuf;
@@ -29,22 +30,7 @@ impl Quad64App {
 
 impl eframe::App for Quad64App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("menu_bar").show(ui, |ui| {
-            if let Some(action) = menu_bar(ui, self.state.service.is_loaded()) {
-                self.state.apply(action);
-            }
-        });
-        egui::Panel::bottom("status_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.state.status);
-                if let Some(r) = &self.state.renderer {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(format!("wgpu {} | {}", r.backend, r.adapter));
-                    });
-                }
-            });
-        });
-        egui::CentralPanel::default().show(ui, |_| {});
+        compose(ui, &mut self.state);
         if self.state.quit_requested {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -56,7 +42,8 @@ pub fn native_options() -> eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_TITLE)
-            .with_inner_size([1280.0, 800.0]),
+            .with_inner_size(WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE),
         ..Default::default()
     }
 }
