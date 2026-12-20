@@ -5,6 +5,7 @@ pub mod geolayout;
 pub mod level;
 pub mod levelscript;
 pub mod mio0;
+pub mod mutation;
 pub mod rom;
 pub mod segments;
 pub mod texture;
@@ -36,6 +37,10 @@ pub use levelscript::{
     LevelScript, LevelScriptCommand, LevelScriptNode, SegmentLoad, WarpNode, LEVEL_IDS,
 };
 pub use mio0::{decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0, Mio0Header};
+pub use mutation::{
+    decode_macro_rotation, decode_special_rotation, encode_macro_rotation, encode_special_rotation,
+    RomBuffer, RomPatch, RomWrite,
+};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
 pub use segments::{
     find_segment_02, is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented,

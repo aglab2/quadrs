@@ -12,6 +12,7 @@ mod geolayout;
 mod identity;
 mod levelscript;
 mod mio0;
+mod mutation;
 mod objects;
 mod segments;
 mod texture;
@@ -27,4 +28,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("objects", objects::run),
     ("behavior", behavior::run),
     ("geolayout", geolayout::run),
+    ("mutation", mutation::run),
 ];
