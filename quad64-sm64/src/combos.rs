@@ -329,10 +329,9 @@ mod tests {
         assert_eq!(na.entries().len(), 497);
         assert_eq!(na.entries()[0].name, "[!] Box");
         assert!(na.without_model().all(|c| c.model_id == 0));
-        assert!(
-            na.by_model(0xD4, 0x1600_0E84)
-                .any(|c| c.name == "1-up Mushroom")
-        );
+        assert!(na
+            .by_model(0xD4, 0x1600_0E84)
+            .any(|c| c.name == "1-up Mushroom"));
     }
 
     #[test]
@@ -344,22 +343,18 @@ mod tests {
         assert_eq!(names.entries().len(), 2);
         assert_eq!(names.name(0x1300_0010), Some("a"));
         assert_eq!(names.name(42), Some("b"));
-        assert!(
-            BehaviorNames::from_json_str(r#"{"BehaviorNames":[{"Name":"a","Behavior":"zz"}]}"#)
-                .is_err()
-        );
-        assert!(
-            BehaviorNames::from_json_str("{}")
-                .unwrap()
-                .entries()
-                .is_empty()
-        );
-        assert!(
-            BehaviorNames::from_path("/nonexistent/BehaviorNames.json")
-                .unwrap()
-                .entries()
-                .is_empty()
-        );
+        assert!(BehaviorNames::from_json_str(
+            r#"{"BehaviorNames":[{"Name":"a","Behavior":"zz"}]}"#
+        )
+        .is_err());
+        assert!(BehaviorNames::from_json_str("{}")
+            .unwrap()
+            .entries()
+            .is_empty());
+        assert!(BehaviorNames::from_path("/nonexistent/BehaviorNames.json")
+            .unwrap()
+            .entries()
+            .is_empty());
         assert_eq!(
             undefined_combo_name(0x54, 0x1300_472C),
             "Undefined Combo (0x54, 0x1300472C)"

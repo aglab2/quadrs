@@ -116,8 +116,8 @@ pub fn encode_mio0(data: &[u8]) -> Result<Vec<u8>> {
         if let Some((distance, length)) = best_match(data, pos) {
             let distance_minus_one = distance - 1;
             let length_code = length - 3;
-            let code = (((length_code & 0x0F) as u8) << 4)
-                | ((distance_minus_one >> 8) & 0x0F) as u8;
+            let code =
+                (((length_code & 0x0F) as u8) << 4) | ((distance_minus_one >> 8) & 0x0F) as u8;
             let low = (distance_minus_one & 0xFF) as u8;
 
             symbols.push(false);
@@ -151,8 +151,7 @@ pub fn encode_mio0(data: &[u8]) -> Result<Vec<u8>> {
         }
     }
 
-    output[header.comp_offset..header.comp_offset + comp_data.len()]
-        .copy_from_slice(&comp_data);
+    output[header.comp_offset..header.comp_offset + comp_data.len()].copy_from_slice(&comp_data);
     output[header.uncomp_offset..header.uncomp_offset + uncomp_data.len()]
         .copy_from_slice(&uncomp_data);
 

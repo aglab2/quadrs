@@ -171,7 +171,11 @@ pub fn decode_texture(
         TextureFormat::OneBpp => {
             for i in 0..count / 8 {
                 for x in 0..8 {
-                    let v = if (data[i] >> (7 - x)) & 1 != 0 { 0xFF } else { 0 };
+                    let v = if (data[i] >> (7 - x)) & 1 != 0 {
+                        0xFF
+                    } else {
+                        0
+                    };
                     let pos = (i * 8 + x) * 4;
                     grey(&mut px[pos..pos + 4], v, v);
                 }
@@ -201,13 +205,25 @@ pub fn decode_texture(
         TextureFormat::Ia4 => {
             for i in 0..count / 2 {
                 let b = data[i];
-                grey(&mut px[i * 8..i * 8 + 4], (b >> 5) * 32, ((b >> 4) & 1) * 255);
-                grey(&mut px[i * 8 + 4..i * 8 + 8], ((b >> 1) & 7) * 32, (b & 1) * 255);
+                grey(
+                    &mut px[i * 8..i * 8 + 4],
+                    (b >> 5) * 32,
+                    ((b >> 4) & 1) * 255,
+                );
+                grey(
+                    &mut px[i * 8 + 4..i * 8 + 8],
+                    ((b >> 1) & 7) * 32,
+                    (b & 1) * 255,
+                );
             }
         }
         TextureFormat::Ia8 => {
             for i in 0..count {
-                grey(&mut px[i * 4..i * 4 + 4], (data[i] >> 4) * 16, (data[i] & 0xF) * 16);
+                grey(
+                    &mut px[i * 4..i * 4 + 4],
+                    (data[i] >> 4) * 16,
+                    (data[i] & 0xF) * 16,
+                );
             }
         }
         TextureFormat::Ia16 => {
@@ -251,7 +267,11 @@ pub fn encode_texture(format: TextureFormat, rgba: &[u8]) -> Result<Vec<u8>> {
         TextureFormat::OneBpp => (0..n / 8)
             .map(|i| {
                 (0..8).fold(0u8, |acc, x| {
-                    acc | if pixels[i * 8 + x][3] > 0 { 1 << (7 - x) } else { 0 }
+                    acc | if pixels[i * 8 + x][3] > 0 {
+                        1 << (7 - x)
+                    } else {
+                        0
+                    }
                 })
             })
             .collect(),
@@ -327,13 +347,20 @@ pub fn encode_ci(format: TextureFormat, rgba: &[u8], palette: &[u16]) -> Result<
     let indices = rgba
         .chunks_exact(4)
         .map(|p| {
-            colors.iter().position(|c| c == p).map(|i| i as u8).ok_or_else(|| {
-                Quad64CoreError::InvalidData(format!("pixel {p:?} is not in the CI palette"))
-            })
+            colors
+                .iter()
+                .position(|c| c == p)
+                .map(|i| i as u8)
+                .ok_or_else(|| {
+                    Quad64CoreError::InvalidData(format!("pixel {p:?} is not in the CI palette"))
+                })
         })
         .collect::<Result<Vec<u8>>>()?;
     Ok(match format {
-        TextureFormat::Ci4 => indices.chunks(2).map(|c| (c[0] << 4) | c.get(1).copied().unwrap_or(0)).collect(),
+        TextureFormat::Ci4 => indices
+            .chunks(2)
+            .map(|c| (c[0] << 4) | c.get(1).copied().unwrap_or(0))
+            .collect(),
         _ => indices,
     })
 }
@@ -346,7 +373,9 @@ mod tests {
     const H: usize = 8;
 
     fn fixture(len: usize) -> Vec<u8> {
-        (0..len).map(|i| (i * 37 + (i >> 3) * 11 + 5) as u8).collect()
+        (0..len)
+            .map(|i| (i * 37 + (i >> 3) * 11 + 5) as u8)
+            .collect()
     }
 
     fn distinct_palette() -> Vec<u16> {
@@ -399,7 +428,10 @@ mod tests {
     fn encoder_quirks_match_original() {
         let white = [255u8, 255, 255, 255, 255, 255, 255, 255];
         assert_eq!(encode_texture(TextureFormat::Ia4, &white).unwrap(), [0x11]);
-        assert_eq!(encode_texture(TextureFormat::Ia8, &white[..4]).unwrap(), [0x00]);
+        assert_eq!(
+            encode_texture(TextureFormat::Ia8, &white[..4]).unwrap(),
+            [0x00]
+        );
         assert_eq!(encode_texture(TextureFormat::I4, &white).unwrap(), [0x00]);
     }
 

@@ -1,4 +1,4 @@
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{split_segmented, SegmentBanks};
 use quad64_core::{Quad64CoreError, Result};
 
 const MAX_CALL_DEPTH: usize = 64;

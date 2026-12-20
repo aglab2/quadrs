@@ -1,5 +1,5 @@
 use crate::rom::{RomDescriptor, RomRegion};
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{split_segmented, SegmentBanks};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -958,8 +958,12 @@ impl Walker<'_> {
                     rom_address = self.rom_address(seg, off, area);
                 }
                 CommandKind::LoadMio0(load) | CommandKind::LoadMio0Texture(load) => {
-                    self.banks
-                        .load_mio0_if_valid(self.rom, load.segment, load.rom_start, load.rom_end)?;
+                    self.banks.load_mio0_if_valid(
+                        self.rom,
+                        load.segment,
+                        load.rom_start,
+                        load.rom_end,
+                    )?;
                     rom_address = self.rom_address(seg, off, area);
                 }
                 CommandKind::Area { area: id, .. } => {

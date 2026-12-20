@@ -1,4 +1,4 @@
-use crate::levelscript::{CommandKind, LEVEL_IDS, LevelScript, parse_level_script_with};
+use crate::levelscript::{parse_level_script_with, CommandKind, LevelScript, LEVEL_IDS};
 use crate::rom::RomDescriptor;
 use crate::segments::SegmentBanks;
 use quad64_core::{Quad64CoreError, Result};

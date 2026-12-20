@@ -1,8 +1,8 @@
 use crate::levelscript::{
-    CommandKind, CommandVisit, LEVEL_IDS, LevelScript, parse_level_script_visit,
+    parse_level_script_visit, CommandKind, CommandVisit, LevelScript, LEVEL_IDS,
 };
 use crate::rom::{RomDescriptor, RomRegion};
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{split_segmented, SegmentBanks};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -769,14 +769,12 @@ mod tests {
         let mut rom = fixture();
         put(&mut rom, 0x40_0100 + 0x34, "0050");
         let mut banks = SegmentBanks::for_rom_bytes(&rom, RomRegion::Europe).unwrap();
-        assert!(
-            parse_level_from(
-                &rom,
-                PresetTables::for_region(RomRegion::Europe),
-                &mut banks,
-                9
-            )
-            .is_err()
-        );
+        assert!(parse_level_from(
+            &rom,
+            PresetTables::for_region(RomRegion::Europe),
+            &mut banks,
+            9
+        )
+        .is_err());
     }
 }
