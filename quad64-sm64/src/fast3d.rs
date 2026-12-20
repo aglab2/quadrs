@@ -1,0 +1,1684 @@
+use crate::geolayout::{GeoLayout, parse_geo_layout_partial};
+use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
+use crate::segments::{SegmentBanks, split_segmented};
+use crate::texture::{TextureFormat, decode_texture, format_to_string};
+use quad64_core::{Quad64CoreError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub const MAX_DISPLAY_LIST_DEPTH: usize = 300;
+pub const MAX_DISPLAY_LIST_COMMANDS: usize = 1 << 20;
+pub const DISPLAY_LIST_MODEL_LAYER: u8 = 1;
+const PER_AREA_BANK_MAGIC: u32 = 0x4BC9_189A;
+const SOLID_COMBINE: u64 = 0xFCFF_FFFF_FFFE_793C;
+const EMPTY_MATRIX: u64 = 0x0101_0101_0101_0101;
+const G_LIGHTING: u32 = 0x20000;
+const G_TEXTURE_GEN: u32 = 0x40000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fast3DCommandKind {
+    Noop {
+        word: u32,
+    },
+    Matrix {
+        params: u8,
+        size: u16,
+        address: u32,
+    },
+    MoveMem {
+        index: u8,
+        size: u16,
+        address: u32,
+    },
+    Vertex {
+        packed: u8,
+        length: u16,
+        address: u32,
+    },
+    DisplayList {
+        mode: u8,
+        address: u32,
+    },
+    ClearGeometryMode {
+        mode: u32,
+    },
+    SetGeometryMode {
+        mode: u32,
+    },
+    EndDisplayList,
+    SetOtherModeL {
+        shift: u8,
+        length: u8,
+        data: u32,
+    },
+    SetOtherModeH {
+        shift: u8,
+        length: u8,
+        data: u32,
+    },
+    Texture {
+        params: u16,
+        scale_s: u16,
+        scale_t: u16,
+    },
+    MoveWord {
+        offset: u16,
+        index: u8,
+        data: u32,
+    },
+    PopMatrix {
+        params: u32,
+    },
+    CullDisplayList {
+        first: u16,
+        last: u16,
+    },
+    Triangle1 {
+        flag: u8,
+        v0: u8,
+        v1: u8,
+        v2: u8,
+    },
+    TextureRectangle {
+        w0: u32,
+        w1: u32,
+    },
+    TextureRectangleFlip {
+        w0: u32,
+        w1: u32,
+    },
+    LoadSync,
+    PipeSync,
+    TileSync,
+    FullSync,
+    SetKeyGb {
+        w0: u32,
+        w1: u32,
+    },
+    SetKeyR {
+        w0: u32,
+        w1: u32,
+    },
+    SetConvert {
+        w0: u32,
+        w1: u32,
+    },
+    SetScissor {
+        w0: u32,
+        w1: u32,
+    },
+    SetPrimDepth {
+        z: u16,
+        dz: u16,
+    },
+    RdpSetOtherMode {
+        w0: u32,
+        w1: u32,
+    },
+    LoadTlut {
+        tile: u8,
+        colors: u16,
+    },
+    SetTileSize {
+        uls: u16,
+        ult: u16,
+        tile: u8,
+        lrs: u16,
+        lrt: u16,
+    },
+    LoadBlock {
+        uls: u16,
+        ult: u16,
+        tile: u8,
+        texels: u16,
+        dxt: u16,
+    },
+    SetTile {
+        format: u8,
+        line_tmem: u16,
+        params: u32,
+    },
+    FillRect {
+        w0: u32,
+        w1: u32,
+    },
+    SetFillColor {
+        color: u32,
+    },
+    SetFogColor {
+        rgba: [u8; 4],
+    },
+    SetBlendColor {
+        rgba: [u8; 4],
+    },
+    SetPrimColor {
+        min_level: u8,
+        lod_fraction: u8,
+        rgba: [u8; 4],
+    },
+    SetEnvColor {
+        rgba: [u8; 4],
+    },
+    SetCombine {
+        mux: u64,
+    },
+    SetTextureImage {
+        format: u8,
+        width: u16,
+        address: u32,
+    },
+    SetDepthImage {
+        address: u32,
+    },
+    SetColorImage {
+        format: u8,
+        width: u16,
+        address: u32,
+    },
+    Unknown {
+        opcode: u8,
+    },
+}
+
+fn be16(b: &[u8; 8], o: usize) -> u16 {
+    u16::from_be_bytes([b[o], b[o + 1]])
+}
+
+fn be32(b: &[u8; 8], o: usize) -> u32 {
+    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+fn rgba(b: &[u8; 8]) -> [u8; 4] {
+    [b[4], b[5], b[6], b[7]]
+}
+
+impl Fast3DCommandKind {
+    pub fn decode(b: &[u8; 8]) -> Self {
+        use Fast3DCommandKind::*;
+        let w0 = be32(b, 0);
+        let w1 = be32(b, 4);
+        match b[0] {
+            0x00 => Noop { word: w0 },
+            0x01 => Matrix {
+                params: b[1],
+                size: be16(b, 2),
+                address: w1,
+            },
+            0x03 => MoveMem {
+                index: b[1],
+                size: be16(b, 2),
+                address: w1,
+            },
+            0x04 => Vertex {
+                packed: b[1],
+                length: be16(b, 2),
+                address: w1,
+            },
+            0x06 => DisplayList {
+                mode: b[1],
+                address: w1,
+            },
+            0xB6 => ClearGeometryMode { mode: w1 },
+            0xB7 => SetGeometryMode { mode: w1 },
+            0xB8 => EndDisplayList,
+            0xB9 => SetOtherModeL {
+                shift: b[2],
+                length: b[3],
+                data: w1,
+            },
+            0xBA => SetOtherModeH {
+                shift: b[2],
+                length: b[3],
+                data: w1,
+            },
+            0xBB => Texture {
+                params: be16(b, 2),
+                scale_s: be16(b, 4),
+                scale_t: be16(b, 6),
+            },
+            0xBC => MoveWord {
+                offset: be16(b, 1),
+                index: b[3],
+                data: w1,
+            },
+            0xBD => PopMatrix { params: w1 },
+            0xBE => CullDisplayList {
+                first: be16(b, 2),
+                last: be16(b, 6),
+            },
+            0xBF => Triangle1 {
+                flag: b[4],
+                v0: b[5],
+                v1: b[6],
+                v2: b[7],
+            },
+            0xE4 => TextureRectangle { w0, w1 },
+            0xE5 => TextureRectangleFlip { w0, w1 },
+            0xE6 => LoadSync,
+            0xE7 => PipeSync,
+            0xE8 => TileSync,
+            0xE9 => FullSync,
+            0xEA => SetKeyGb { w0, w1 },
+            0xEB => SetKeyR { w0, w1 },
+            0xEC => SetConvert { w0, w1 },
+            0xED => SetScissor { w0, w1 },
+            0xEE => SetPrimDepth {
+                z: be16(b, 4),
+                dz: be16(b, 6),
+            },
+            0xEF => RdpSetOtherMode { w0, w1 },
+            0xF0 => LoadTlut {
+                tile: b[4],
+                colors: (be16(b, 5) >> 6) + 1,
+            },
+            0xF2 => SetTileSize {
+                uls: ((w0 >> 12) & 0xFFF) as u16,
+                ult: (w0 & 0xFFF) as u16,
+                tile: b[4],
+                lrs: ((w1 >> 12) & 0xFFF) as u16,
+                lrt: (w1 & 0xFFF) as u16,
+            },
+            0xF3 => LoadBlock {
+                uls: ((w0 >> 12) & 0xFFF) as u16,
+                ult: (w0 & 0xFFF) as u16,
+                tile: b[4],
+                texels: ((w1 >> 12) & 0xFFF) as u16,
+                dxt: (w1 & 0xFFF) as u16,
+            },
+            0xF5 => SetTile {
+                format: b[1],
+                line_tmem: be16(b, 2),
+                params: w1,
+            },
+            0xF6 => FillRect { w0, w1 },
+            0xF7 => SetFillColor { color: w1 },
+            0xF8 => SetFogColor { rgba: rgba(b) },
+            0xF9 => SetBlendColor { rgba: rgba(b) },
+            0xFA => SetPrimColor {
+                min_level: b[2],
+                lod_fraction: b[3],
+                rgba: rgba(b),
+            },
+            0xFB => SetEnvColor { rgba: rgba(b) },
+            0xFC => SetCombine {
+                mux: u64::from_be_bytes(*b) & 0x00FF_FFFF_FFFF_FFFF,
+            },
+            0xFD => SetTextureImage {
+                format: b[1],
+                width: be16(b, 2),
+                address: w1,
+            },
+            0xFE => SetDepthImage { address: w1 },
+            0xFF => SetColorImage {
+                format: b[1],
+                width: be16(b, 2),
+                address: w1,
+            },
+            opcode => Unknown { opcode },
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Fast3DCommandKind::Unknown { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fast3DCommand {
+    pub kind: Fast3DCommandKind,
+    raw: [u8; 8],
+}
+
+impl Fast3DCommand {
+    pub fn parse(raw: [u8; 8]) -> Self {
+        Self {
+            kind: Fast3DCommandKind::decode(&raw),
+            raw,
+        }
+    }
+
+    pub fn opcode(&self) -> u8 {
+        self.raw[0]
+    }
+
+    pub fn raw(&self) -> &[u8; 8] {
+        &self.raw
+    }
+
+    pub fn word0(&self) -> u32 {
+        be32(&self.raw, 0)
+    }
+
+    pub fn word1(&self) -> u32 {
+        be32(&self.raw, 4)
+    }
+
+    pub fn vertex_count(&self) -> Option<usize> {
+        match self.kind {
+            Fast3DCommandKind::Vertex { length, .. } => Some(length as usize / 0x10),
+            _ => None,
+        }
+    }
+
+    pub fn triangle_indices(&self) -> Option<[usize; 3]> {
+        match self.kind {
+            Fast3DCommandKind::Triangle1 { v0, v1, v2, .. } => {
+                Some([v0, v1, v2].map(|v| v as usize / 0x0A))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn tile_size(&self) -> Option<(u16, u16)> {
+        match self.kind {
+            Fast3DCommandKind::SetTileSize { .. } => {
+                let b = &self.raw;
+                let w = ((((b[5] as u16) << 8) | (b[6] as u16 & 0xF0)) >> 6) + 1;
+                let h = ((((b[6] as u16 & 0x0F) << 8) | b[7] as u16) >> 2) + 1;
+                Some((w, h))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fast3DEnd {
+    EndDisplayList,
+    Branch,
+    OutOfData,
+    UnknownCommand,
+    NonZeroNoop,
+    EmptyMatrix,
+    MissingVertexSegment,
+    UnmappedSegment,
+    NullSegment,
+    DepthLimit,
+    CommandLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fast3DNode {
+    pub seg_address: u32,
+    pub rom_address: Option<u32>,
+    pub command: Fast3DCommand,
+    pub call: Option<DisplayList>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayList {
+    pub address: u32,
+    pub area: Option<u8>,
+    pub nodes: Vec<Fast3DNode>,
+    pub end: Fast3DEnd,
+    pub stop: Option<Box<Fast3DNode>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextureReference {
+    pub command_address: u32,
+    pub address: u32,
+    pub format: u8,
+    pub width: u16,
+}
+
+impl TextureReference {
+    pub fn format_name(&self) -> String {
+        let f = self.format & 0xF8;
+        format_to_string(f >> 5, f >> 3)
+    }
+}
+
+impl DisplayList {
+    pub fn flatten(&self) -> Vec<&Fast3DNode> {
+        fn walk<'a>(dl: &'a DisplayList, out: &mut Vec<&'a Fast3DNode>) {
+            for n in &dl.nodes {
+                out.push(n);
+                if let Some(child) = &n.call {
+                    walk(child, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+
+    pub fn texture_references(&self) -> Vec<TextureReference> {
+        self.flatten()
+            .into_iter()
+            .filter_map(|n| match n.command.kind {
+                Fast3DCommandKind::SetTextureImage {
+                    format,
+                    width,
+                    address,
+                } => Some(TextureReference {
+                    command_address: n.seg_address,
+                    address,
+                    format,
+                    width,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn stops(&self) -> Vec<&Fast3DNode> {
+        fn walk<'a>(dl: &'a DisplayList, out: &mut Vec<&'a Fast3DNode>) {
+            for n in &dl.nodes {
+                if let Some(child) = &n.call {
+                    walk(child, out);
+                }
+            }
+            if let Some(s) = &dl.stop {
+                out.push(s);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+}
+
+pub fn parse_display_list(banks: &SegmentBanks, address: u32, area: Option<u8>) -> DisplayList {
+    let mut parser = Parser {
+        banks,
+        area,
+        commands: 0,
+    };
+    let (seg, off) = split_segmented(address);
+    parser.parse(seg, off, 0)
+}
+
+struct Parser<'a> {
+    banks: &'a SegmentBanks,
+    area: Option<u8>,
+    commands: usize,
+}
+
+impl Parser<'_> {
+    fn list(&self, seg: u8, off: u32, nodes: Vec<Fast3DNode>, end: Fast3DEnd) -> DisplayList {
+        DisplayList {
+            address: ((seg as u32) << 24) | off,
+            area: self.area,
+            nodes,
+            end,
+            stop: None,
+        }
+    }
+
+    fn parse(&mut self, seg: u8, start: u32, depth: usize) -> DisplayList {
+        if seg == 0 {
+            return self.list(seg, start, Vec::new(), Fast3DEnd::NullSegment);
+        }
+        if depth >= MAX_DISPLAY_LIST_DEPTH {
+            return self.list(seg, start, Vec::new(), Fast3DEnd::DepthLimit);
+        }
+        let Some(data) = self.banks.data(seg, self.area).cloned() else {
+            return self.list(seg, start, Vec::new(), Fast3DEnd::UnmappedSegment);
+        };
+        let mut nodes = Vec::new();
+        let mut off = start;
+        loop {
+            if off as u64 + 8 > data.len() as u64 {
+                return self.list(seg, start, nodes, Fast3DEnd::OutOfData);
+            }
+            if self.commands >= MAX_DISPLAY_LIST_COMMANDS {
+                return self.list(seg, start, nodes, Fast3DEnd::CommandLimit);
+            }
+            self.commands += 1;
+            let o = off as usize;
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&data[o..o + 8]);
+            let command = Fast3DCommand::parse(raw);
+            let mut node = Fast3DNode {
+                seg_address: ((seg as u32) << 24) | off,
+                rom_address: self.banks.resolve_parts(seg, off, self.area).ok(),
+                command,
+                call: None,
+            };
+            let stop = match command.kind {
+                Fast3DCommandKind::Unknown { .. } => Some(Fast3DEnd::UnknownCommand),
+                Fast3DCommandKind::Noop { word } if word != 0 => Some(Fast3DEnd::NonZeroNoop),
+                Fast3DCommandKind::Matrix { .. } if u64::from_be_bytes(raw) == EMPTY_MATRIX => {
+                    Some(Fast3DEnd::EmptyMatrix)
+                }
+                Fast3DCommandKind::Vertex { address, .. }
+                    if self.banks.data((address >> 24) as u8, self.area).is_none() =>
+                {
+                    Some(Fast3DEnd::MissingVertexSegment)
+                }
+                _ => None,
+            };
+            if let Some(end) = stop {
+                let mut dl = self.list(seg, start, nodes, end);
+                dl.stop = Some(Box::new(node));
+                return dl;
+            }
+            match command.kind {
+                Fast3DCommandKind::DisplayList { mode, address } => {
+                    let (cs, co) = split_segmented(address);
+                    node.call = Some(self.parse(cs, co, depth + 1));
+                    nodes.push(node);
+                    if mode == 1 {
+                        return self.list(seg, start, nodes, Fast3DEnd::Branch);
+                    }
+                }
+                Fast3DCommandKind::EndDisplayList => {
+                    nodes.push(node);
+                    return self.list(seg, start, nodes, Fast3DEnd::EndDisplayList);
+                }
+                _ => nodes.push(node),
+            }
+            off = off.wrapping_add(8);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TextureWrap {
+    Repeat,
+    MirroredRepeat,
+    ClampToEdge,
+}
+
+impl TextureWrap {
+    fn from_flag(flag: u8) -> Self {
+        match flag {
+            1 => Self::MirroredRepeat,
+            2 => Self::ClampToEdge,
+            _ => Self::Repeat,
+        }
+    }
+
+    pub fn gl_enum(self) -> u32 {
+        match self {
+            Self::Repeat => 0x2901,
+            Self::MirroredRepeat => 0x8370,
+            Self::ClampToEdge => 0x812F,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelTexture {
+    pub address: u32,
+    pub format: Option<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub wrap_s: TextureWrap,
+    pub wrap_t: TextureWrap,
+}
+
+impl ModelTexture {
+    pub fn texture_format(&self) -> Option<TextureFormat> {
+        self.format.map(TextureFormat::from_byte)
+    }
+
+    fn solid(color: u32, address: u32, wrap_s: TextureWrap, wrap_t: TextureWrap) -> Self {
+        let [a, r, g, b] = color.to_be_bytes();
+        Self {
+            address,
+            format: None,
+            width: 1,
+            height: 1,
+            rgba: vec![r, g, b, a],
+            wrap_s,
+            wrap_t,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mesh {
+    pub texture: ModelTexture,
+    pub positions: Vec<[f32; 3]>,
+    pub tex_coords: Vec<[f32; 2]>,
+    pub colors: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
+    pub triangle_layers: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fog {
+    pub color: [u8; 3],
+    pub rom_locations: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fast3DModel {
+    pub meshes: Vec<Mesh>,
+    pub triangle_count: usize,
+    pub fog: Option<Fog>,
+}
+
+impl Fast3DModel {
+    pub fn textures(&self) -> impl Iterator<Item = &ModelTexture> {
+        self.meshes
+            .iter()
+            .map(|m| &m.texture)
+            .filter(|t| t.address != 0)
+    }
+
+    pub fn meshes_for_layer(&self, layer: u8) -> impl Iterator<Item = (&Mesh, Vec<u32>)> {
+        self.meshes.iter().filter_map(move |m| {
+            let idx: Vec<u32> = m
+                .indices
+                .chunks_exact(3)
+                .zip(&m.triangle_layers)
+                .filter(|(_, l)| **l == layer)
+                .flat_map(|(t, _)| t.iter().copied())
+                .collect();
+            (!idx.is_empty()).then_some((m, idx))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RawVertex {
+    x: i16,
+    y: i16,
+    z: i16,
+    f: i16,
+    u: i16,
+    v: i16,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+#[derive(Debug, Clone)]
+struct TempMaterial {
+    w: u16,
+    h: u16,
+    seg_off: u32,
+    color: u32,
+    format: u8,
+    geometry_mode: u32,
+    tex_scale: [f32; 2],
+    wrap_s: TextureWrap,
+    wrap_t: TextureWrap,
+    palette: [u16; 256],
+}
+
+impl Default for TempMaterial {
+    fn default() -> Self {
+        Self {
+            w: 0,
+            h: 0,
+            seg_off: 0,
+            color: 0xFFFF_FFFF,
+            format: 0x10,
+            geometry_mode: 0x22205,
+            tex_scale: [1.0, 1.0],
+            wrap_s: TextureWrap::Repeat,
+            wrap_t: TextureWrap::Repeat,
+            palette: [0; 256],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Fast3DState {
+    material: TempMaterial,
+    vertices: [RawVertex; 16],
+}
+
+impl Fast3DState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct TempMesh {
+    positions: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    layers: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelBuilder {
+    pub offset: [f32; 3],
+    pub scale: f32,
+    pub layer: u8,
+    processing_texture: bool,
+    current_material: Option<usize>,
+    triangle_count: usize,
+    textures: Vec<ModelTexture>,
+    meshes: Vec<TempMesh>,
+    fog: Option<Fog>,
+}
+
+impl Default for ModelBuilder {
+    fn default() -> Self {
+        Self {
+            offset: [0.0; 3],
+            scale: 1.0,
+            layer: DISPLAY_LIST_MODEL_LAYER,
+            processing_texture: false,
+            current_material: None,
+            triangle_count: 0,
+            textures: Vec::new(),
+            meshes: Vec::new(),
+            fog: None,
+        }
+    }
+}
+
+fn invalid(msg: String) -> Quad64CoreError {
+    Quad64CoreError::InvalidData(msg)
+}
+
+fn sub_array_safe(data: &[u8], off: usize, size: usize) -> Vec<u8> {
+    if data.len() <= off {
+        return vec![0; size];
+    }
+    data[off..data.len().min(off + size)].to_vec()
+}
+
+fn light_color(color: u32) -> [f32; 4] {
+    [
+        ((color >> 16) & 0xFF) as f32 / 256.0,
+        ((color >> 8) & 0xFF) as f32 / 256.0,
+        (color & 0xFF) as f32 / 256.0,
+        1.0,
+    ]
+}
+
+fn key_bits(v: &[f32]) -> impl Iterator<Item = u32> + '_ {
+    v.iter().map(|f| (f + 0.0).to_bits())
+}
+
+impl ModelBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        self.triangle_count
+    }
+
+    pub fn add_display_list(
+        &mut self,
+        banks: &SegmentBanks,
+        state: &mut Fast3DState,
+        dl: &DisplayList,
+    ) -> Result<()> {
+        for node in &dl.nodes {
+            self.command(banks, state, node, dl.area)?;
+        }
+        if dl.end == Fast3DEnd::MissingVertexSegment {
+            self.switch_texture_status(banks, state, false, dl.area);
+        }
+        Ok(())
+    }
+
+    fn command(
+        &mut self,
+        banks: &SegmentBanks,
+        st: &mut Fast3DState,
+        node: &Fast3DNode,
+        area: Option<u8>,
+    ) -> Result<()> {
+        use Fast3DCommandKind::*;
+        let cmd = &node.command;
+        let raw = cmd.raw();
+        match cmd.kind {
+            MoveMem { index, address, .. } => {
+                self.switch_texture_status(banks, st, true, area);
+                if index == 0x86 {
+                    let (seg, off) = split_segmented(address);
+                    let data = banks
+                        .data(seg, area)
+                        .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
+                    let off = off as usize;
+                    let col = if data.len() < off + 4 {
+                        [0; 4]
+                    } else {
+                        [data[off], data[off + 1], data[off + 2], data[off + 3]]
+                    };
+                    st.material.color =
+                        u32::from_be_bytes([0, col[0], col[1], col[2]]) | 0xFF00_0000;
+                }
+            }
+            Vertex {
+                length, address, ..
+            } => {
+                self.switch_texture_status(banks, st, false, area);
+                load_vertices(banks, st, length, address, area)?;
+            }
+            DisplayList { .. } => {
+                if let Some(child) = &node.call {
+                    self.add_display_list(banks, st, child)?;
+                }
+            }
+            ClearGeometryMode { mode } => st.material.geometry_mode &= !mode,
+            SetGeometryMode { mode } => st.material.geometry_mode |= mode,
+            Texture {
+                scale_s, scale_t, ..
+            } => {
+                let m = &mut st.material;
+                if m.geometry_mode & G_TEXTURE_GEN == G_TEXTURE_GEN {
+                    let fix = |v: u16| match v {
+                        31 => 32,
+                        62 => 64,
+                        v => v,
+                    };
+                    m.w = fix(scale_s >> 6);
+                    m.h = fix(scale_t >> 6);
+                } else {
+                    let s = |v: u16| {
+                        if v != 0xFFFF { v as f32 / 65536.0 } else { 1.0 }
+                    };
+                    m.tex_scale = [s(scale_s), s(scale_t)];
+                }
+            }
+            Triangle1 { .. } => {
+                self.switch_texture_status(banks, st, false, area);
+                self.triangle(st, cmd)?;
+            }
+            LoadTlut { colors, .. } => {
+                let (seg, off) = split_segmented(st.material.seg_off);
+                let data = banks
+                    .data(seg, area)
+                    .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
+                for i in 0..colors as usize {
+                    let o = off as usize + i * 2;
+                    let (Some(hi), Some(lo)) = (data.get(o), data.get(o + 1)) else {
+                        return Err(Quad64CoreError::OutOfBounds { offset: o, len: 2 });
+                    };
+                    let slot = st.material.palette.get_mut(i).ok_or_else(|| {
+                        invalid(format!("G_LOADTLUT loads {colors} colors (max 256)"))
+                    })?;
+                    *slot = u16::from_be_bytes([*hi, *lo]);
+                }
+            }
+            SetTileSize { .. } => {
+                self.switch_texture_status(banks, st, true, area);
+                if let Some((w, h)) = cmd.tile_size() {
+                    st.material.w = w;
+                    st.material.h = h;
+                }
+            }
+            SetTile { format, params, .. } => {
+                if params != 0x0700_0000 {
+                    if raw[4] == 0 {
+                        st.material.format = format;
+                    }
+                    st.material.wrap_t = TextureWrap::from_flag((raw[5] >> 2) & 0x2);
+                    st.material.wrap_s = TextureWrap::from_flag(raw[6] & 0x2);
+                }
+            }
+            SetFogColor { rgba } => {
+                let (seg, off) = split_segmented(node.seg_address);
+                let loc = banks.segment_start(seg, area).wrapping_add(off);
+                let fog = self.fog.get_or_insert_with(|| Fog {
+                    color: [0; 3],
+                    rom_locations: Vec::new(),
+                });
+                fog.color = [rgba[0], rgba[1], rgba[2]];
+                fog.rom_locations.push(loc);
+            }
+            SetCombine { .. } => {
+                if u64::from_be_bytes(*raw) == SOLID_COMBINE {
+                    st.material.seg_off = 0;
+                    self.switch_texture_status(banks, st, true, area);
+                }
+            }
+            SetTextureImage { address, .. } => {
+                self.switch_texture_status(banks, st, true, area);
+                st.material.seg_off = address;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn triangle(&mut self, st: &Fast3DState, cmd: &Fast3DCommand) -> Result<()> {
+        self.triangle_count += 1;
+        let Some(idx) = cmd.triangle_indices() else {
+            return Ok(());
+        };
+        let mut verts = [RawVertex::default(); 3];
+        for (slot, i) in verts.iter_mut().zip(idx) {
+            *slot = *st
+                .vertices
+                .get(i)
+                .ok_or_else(|| invalid(format!("triangle vertex index {i} out of range")))?;
+        }
+        let m = &st.material;
+        for v in verts {
+            let pos = [v.x as f32, v.y as f32, v.z as f32];
+            let uv = [v.u as f32 * m.tex_scale[0], v.v as f32 * m.tex_scale[1]];
+            let color = if m.geometry_mode & G_LIGHTING != 0 {
+                light_color(m.color)
+            } else {
+                [
+                    v.r as f32 / 255.0,
+                    v.g as f32 / 255.0,
+                    v.b as f32 / 255.0,
+                    1.0,
+                ]
+            };
+            self.add_temp_vertex(pos, uv, color);
+        }
+        let layer = self.layer;
+        if let Some(i) = self.current_material {
+            self.meshes[i].layers.push(layer);
+        }
+        Ok(())
+    }
+
+    fn add_temp_vertex(&mut self, pos: [f32; 3], uv: [f32; 2], color: [f32; 4]) {
+        let mut p = [
+            pos[0] + self.offset[0],
+            pos[1] + self.offset[1],
+            pos[2] + self.offset[2],
+        ];
+        if self.scale != 1.0 {
+            p = p.map(|c| c * self.scale);
+        }
+        let i = match self.current_material {
+            Some(i) => i,
+            None => self.add_texture(ModelTexture::solid(
+                0xFFFF_FFFF,
+                0,
+                TextureWrap::Repeat,
+                TextureWrap::Repeat,
+            )),
+        };
+        let m = &mut self.meshes[i];
+        m.positions.push(p);
+        m.uvs.push(uv);
+        m.colors.push(color);
+    }
+
+    fn add_texture(&mut self, texture: ModelTexture) -> usize {
+        let i = self.textures.len();
+        self.current_material = Some(i);
+        self.textures.push(texture);
+        self.meshes.push(TempMesh::default());
+        i
+    }
+
+    fn has_texture(&mut self, address: u32) -> bool {
+        match self.textures.iter().position(|t| t.address == address) {
+            Some(i) => {
+                self.current_material = Some(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn switch_texture_status(
+        &mut self,
+        banks: &SegmentBanks,
+        st: &Fast3DState,
+        status: bool,
+        area: Option<u8>,
+    ) {
+        if self.processing_texture == status {
+            return;
+        }
+        let m = &st.material;
+        if !status && !self.has_texture(m.seg_off) {
+            let texture = if m.seg_off != 0 && m.w != 0 && m.h != 0 {
+                decode_material(banks, m, area)
+            } else {
+                ModelTexture::solid(m.color, m.seg_off, m.wrap_s, m.wrap_t)
+            };
+            self.add_texture(texture);
+        }
+        self.processing_texture = status;
+    }
+
+    pub fn build(self) -> Fast3DModel {
+        let meshes = self
+            .textures
+            .into_iter()
+            .zip(self.meshes)
+            .map(|(texture, temp)| build_mesh(texture, temp))
+            .collect();
+        Fast3DModel {
+            meshes,
+            triangle_count: self.triangle_count,
+            fog: self.fog,
+        }
+    }
+}
+
+fn decode_material(banks: &SegmentBanks, m: &TempMaterial, area: Option<u8>) -> ModelTexture {
+    let (w, h) = (m.w as usize, m.h as usize);
+    let size = w * h * 4;
+    let (seg, off) = split_segmented(m.seg_off);
+    let data = match banks.data(seg, area) {
+        Some(d) => sub_array_safe(d, off as usize, size),
+        None => vec![0; size],
+    };
+    let rgba = decode_texture(TextureFormat::from_byte(m.format), &data, w, h, &m.palette)
+        .unwrap_or_else(|_| vec![0; size]);
+    ModelTexture {
+        address: m.seg_off,
+        format: Some(m.format),
+        width: w as u32,
+        height: h as u32,
+        rgba,
+        wrap_s: m.wrap_s,
+        wrap_t: m.wrap_t,
+    }
+}
+
+fn load_vertices(
+    banks: &SegmentBanks,
+    st: &mut Fast3DState,
+    length: u16,
+    address: u32,
+    area: Option<u8>,
+) -> Result<()> {
+    let amount = length as usize / 0x10;
+    let (seg, off) = split_segmented(address);
+    let data = banks
+        .data(seg, area)
+        .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
+    let v = sub_array_safe(data, off as usize, amount * 0x10);
+    let byte = |i: usize| {
+        v.get(i)
+            .copied()
+            .ok_or(Quad64CoreError::OutOfBounds { offset: i, len: 1 })
+    };
+    let half =
+        |hi: usize, lo: usize| -> Result<i16> { Ok(i16::from_be_bytes([byte(hi)?, byte(lo)?])) };
+    for i in 0..amount {
+        let vert = st
+            .vertices
+            .get_mut(i)
+            .ok_or_else(|| invalid(format!("F3D_VTX loads {amount} vertices (max 16)")))?;
+        let b = i * 0x10;
+        vert.x = half(b, b + 1)?;
+        vert.y = half(b + 2, b + 3)?;
+        vert.z = half(b + 4, b + 5)?;
+        vert.f = half(b + 9, b + 7)?;
+        vert.u = half(b + 8, b + 9)?;
+        vert.v = half(b + 10, b + 11)?;
+        vert.r = byte(b + 12)?;
+        vert.g = byte(b + 13)?;
+        vert.b = byte(b + 14)?;
+        vert.a = byte(b + 15)?;
+    }
+    Ok(())
+}
+
+fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
+    let sx = texture.width as f32 * 32.0;
+    let sy = texture.height as f32 * 32.0;
+    let mut seen: HashMap<Vec<u32>, u32> = HashMap::new();
+    let mut mesh = Mesh {
+        texture,
+        positions: Vec::new(),
+        tex_coords: Vec::new(),
+        colors: Vec::new(),
+        indices: Vec::new(),
+        triangle_layers: temp.layers,
+    };
+    for ((p, uv), c) in temp.positions.iter().zip(&temp.uvs).zip(&temp.colors) {
+        let key = |uv: &[f32; 2]| -> Vec<u32> {
+            key_bits(p).chain(key_bits(uv)).chain(key_bits(c)).collect()
+        };
+        if let Some(&i) = seen.get(&key(uv)) {
+            mesh.indices.push(i);
+            continue;
+        }
+        let norm = [uv[0] / sx, uv[1] / sy];
+        let i = mesh.positions.len() as u32;
+        mesh.positions.push(*p);
+        mesh.tex_coords.push(norm);
+        mesh.colors.push(*c);
+        mesh.indices.push(i);
+        seen.entry(key(&norm)).or_insert(i);
+    }
+    mesh
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelDisplayList {
+    pub layer: u8,
+    pub offset: [i32; 3],
+    pub scale: u32,
+    pub display_list: DisplayList,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelSource {
+    Area(u8),
+    GeoModel(u8),
+    DisplayListModel(u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LevelModel {
+    pub source: ModelSource,
+    pub entry: u32,
+    pub area: Option<u8>,
+    pub geo_layout: Option<GeoLayout>,
+    pub display_lists: Vec<ModelDisplayList>,
+    pub model: Fast3DModel,
+    pub error: Option<String>,
+}
+
+impl LevelModel {
+    pub fn texture_references(&self) -> Vec<TextureReference> {
+        self.display_lists
+            .iter()
+            .flat_map(|d| d.display_list.texture_references())
+            .collect()
+    }
+}
+
+pub fn build_geo_model(
+    banks: &SegmentBanks,
+    state: &mut Fast3DState,
+    layout: &GeoLayout,
+) -> (Fast3DModel, Vec<ModelDisplayList>, Option<Quad64CoreError>) {
+    let mut builder = ModelBuilder::new();
+    let mut lists = Vec::new();
+    let mut err = None;
+    for d in layout.display_lists.iter().filter(|d| d.first_use) {
+        builder.offset = d.offset.map(|c| c as f32);
+        builder.scale = d.scale_factor();
+        builder.layer = d.layer;
+        let dl = parse_display_list(banks, d.address, layout.area);
+        let res = builder.add_display_list(banks, state, &dl);
+        lists.push(ModelDisplayList {
+            layer: d.layer,
+            offset: d.offset,
+            scale: d.scale,
+            display_list: dl,
+        });
+        if let Err(e) = res {
+            err = Some(e);
+            break;
+        }
+    }
+    (builder.build(), lists, err)
+}
+
+pub fn build_display_list_model(
+    banks: &SegmentBanks,
+    state: &mut Fast3DState,
+    address: u32,
+    area: Option<u8>,
+) -> (Fast3DModel, ModelDisplayList, Option<Quad64CoreError>) {
+    let mut builder = ModelBuilder::new();
+    let dl = parse_display_list(banks, address, area);
+    let err = builder.add_display_list(banks, state, &dl).err();
+    (
+        builder.build(),
+        ModelDisplayList {
+            layer: DISPLAY_LIST_MODEL_LAYER,
+            offset: [0; 3],
+            scale: 0x10000,
+            display_list: dl,
+        },
+        err,
+    )
+}
+
+pub fn parse_level_models(
+    rom: &[u8],
+    banks: &mut SegmentBanks,
+    level_id: u16,
+) -> Result<Vec<LevelModel>> {
+    let mut scratch = banks.clone();
+    let script = parse_level_script_with(rom, &mut scratch, level_id, 0x15, 0)?;
+    let mut replay = Replay {
+        rom,
+        banks,
+        state: Fast3DState::new(),
+        out: Vec::new(),
+    };
+    let data = replay.banks.data(0x15, None).cloned();
+    replay.frame(&script.nodes, data)?;
+    Ok(replay.out)
+}
+
+struct Replay<'a> {
+    rom: &'a [u8],
+    banks: &'a mut SegmentBanks,
+    state: Fast3DState,
+    out: Vec<LevelModel>,
+}
+
+fn read_u32(data: &[u8], o: usize) -> Option<u32> {
+    data.get(o..o + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+impl Replay<'_> {
+    fn frame(&mut self, nodes: &[LevelScriptNode], data: Option<Arc<Vec<u8>>>) -> Result<()> {
+        let mut area: Option<u8> = None;
+        for node in nodes {
+            match &node.command.kind {
+                CommandKind::Execute { load, .. }
+                | CommandKind::ExitAndExecute { load, .. }
+                | CommandKind::LoadRaw(load) => {
+                    self.banks.load_raw(
+                        self.rom,
+                        load.segment,
+                        load.rom_start,
+                        load.rom_end,
+                        None,
+                    )?;
+                }
+                CommandKind::LoadMio0(load) | CommandKind::LoadMio0Texture(load) => {
+                    self.banks.load_mio0_if_valid(
+                        self.rom,
+                        load.segment,
+                        load.rom_start,
+                        load.rom_end,
+                    )?;
+                }
+                CommandKind::Area {
+                    area: id,
+                    geo_layout,
+                } => {
+                    area = Some(*id);
+                    if let Some(d) = &data {
+                        self.set_area_bank_0e(*id, d)?;
+                    }
+                    let (layout, err) = parse_geo_layout_partial(self.banks, *geo_layout, area);
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                    let (model, display_lists, err) =
+                        build_geo_model(self.banks, &mut self.state, &layout);
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                    self.out.push(LevelModel {
+                        source: ModelSource::Area(*id),
+                        entry: *geo_layout,
+                        area,
+                        geo_layout: Some(layout),
+                        display_lists,
+                        model,
+                        error: None,
+                    });
+                }
+                CommandKind::EndArea => area = None,
+                CommandKind::LoadModelFromDl {
+                    model,
+                    display_list,
+                } => {
+                    let (seg, _) = split_segmented(*display_list);
+                    let mut entry = LevelModel {
+                        source: ModelSource::DisplayListModel(*model as u8),
+                        entry: *display_list,
+                        area,
+                        geo_layout: None,
+                        display_lists: Vec::new(),
+                        model: Fast3DModel::default(),
+                        error: None,
+                    };
+                    if self.banks.data(seg, area).is_some() {
+                        let (m, dl, err) = build_display_list_model(
+                            self.banks,
+                            &mut self.state,
+                            *display_list,
+                            area,
+                        );
+                        if let Some(e) = err {
+                            return Err(e);
+                        }
+                        entry.model = m;
+                        entry.display_lists.push(dl);
+                    }
+                    self.out.push(entry);
+                }
+                CommandKind::LoadModelFromGeo { model, geo_layout } => {
+                    let (seg, _) = split_segmented(*geo_layout);
+                    let mut entry = LevelModel {
+                        source: ModelSource::GeoModel(*model as u8),
+                        entry: *geo_layout,
+                        area,
+                        geo_layout: None,
+                        display_lists: Vec::new(),
+                        model: Fast3DModel::default(),
+                        error: None,
+                    };
+                    if self.banks.data(seg, area).is_some() {
+                        let (layout, geo_err) =
+                            parse_geo_layout_partial(self.banks, *geo_layout, area);
+                        let (m, dls, f3d_err) =
+                            build_geo_model(self.banks, &mut self.state, &layout);
+                        entry.model = m;
+                        entry.display_lists = dls;
+                        entry.error = f3d_err.or(geo_err).map(|e| e.to_string());
+                        entry.geo_layout = Some(layout);
+                    }
+                    self.out.push(entry);
+                }
+                _ => {}
+            }
+            if let Some(first) = node.children.first() {
+                let (seg, _) = split_segmented(first.seg_address);
+                let child_data = self.banks.data(seg, None).cloned();
+                self.frame(&node.children, child_data)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_area_bank_0e(&mut self, area: u8, data: &[u8]) -> Result<()> {
+        if data.len() < 0x6000 || read_u32(data, 0x5FFC) != Some(PER_AREA_BANK_MAGIC) {
+            return Ok(());
+        }
+        let off = 0x5F00 + area as usize * 0x10;
+        let (Some(start), Some(end)) = (read_u32(data, off), read_u32(data, off + 4)) else {
+            return Ok(());
+        };
+        self.banks.load_raw(self.rom, 0x0E, start, end, Some(area))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::levelscript::LEVEL_IDS;
+    use crate::rom::RomDescriptor;
+    use crate::segments::SegmentBank;
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        let hex: String = hex.split_whitespace().collect();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn cmd(hex: &str) -> Fast3DCommand {
+        Fast3DCommand::parse(bytes(hex).try_into().unwrap())
+    }
+
+    fn banks_with(segment: u8, rom_start: u32, data: Vec<u8>) -> SegmentBanks {
+        let mut banks = SegmentBanks::new();
+        banks.insert(
+            segment,
+            SegmentBank {
+                rom_start,
+                is_mio0: false,
+                data: Arc::new(data),
+            },
+            None,
+        );
+        banks
+    }
+
+    #[test]
+    fn decodes_every_original_opcode_into_typed_variant() {
+        let opcodes = [
+            0x00, 0x01, 0x03, 0x04, 0x06, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE,
+            0xBF, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE, 0xEF, 0xF0,
+            0xF2, 0xF3, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
+        ];
+        for op in 0..=255u8 {
+            let c = Fast3DCommand::parse([op, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(c.kind.is_known(), opcodes.contains(&op), "opcode {op:02X}");
+            assert_eq!(c.opcode(), op);
+        }
+        assert_eq!(
+            cmd("04F00100 07000000").kind,
+            Fast3DCommandKind::Vertex {
+                packed: 0xF0,
+                length: 0x100,
+                address: 0x0700_0000
+            }
+        );
+        assert_eq!(cmd("04F00100 07000000").vertex_count(), Some(16));
+        assert_eq!(cmd("BF000000 000A141E").triangle_indices(), Some([1, 2, 3]));
+        assert_eq!(cmd("F2000000 0007C07C").tile_size(), Some((32, 32)));
+        assert_eq!(
+            cmd("F0000000 0703C000").kind,
+            Fast3DCommandKind::LoadTlut {
+                tile: 7,
+                colors: 16
+            }
+        );
+        assert_eq!(
+            cmd("FD100000 09001000").kind,
+            Fast3DCommandKind::SetTextureImage {
+                format: 0x10,
+                width: 0,
+                address: 0x0900_1000
+            }
+        );
+        assert_eq!(
+            cmd("FCFFFFFF FFFE793C").kind,
+            Fast3DCommandKind::SetCombine {
+                mux: 0x00FF_FFFF_FFFE_793C
+            }
+        );
+        assert_eq!(
+            cmd("E1000000 00000000").kind,
+            Fast3DCommandKind::Unknown { opcode: 0xE1 }
+        );
+    }
+
+    fn fixture() -> SegmentBanks {
+        let mut data = bytes(
+            "FD100000 07000200
+             F5100000 07000000
+             B6000000 00020000
+             F3000000 073FF100
+             E7000000 00000000
+             F5101000 00090200
+             F2000000 0007C07C
+             04300040 07000100
+             BF000000 00000A14
+             BF000000 000A141E
+             06000000 07000060
+             06010000 07000068
+             B8000000 00000000
+             00000000 00000000
+             E7000000 00000000
+             FB000000 FFFFFFFF
+             E1000000 00000000",
+        );
+        data.resize(0x100, 0);
+        data.extend_from_slice(&bytes(
+            "0000 0000 0000 0000 0000 0000 FF0000FF
+             0064 0000 0000 0000 0400 0000 00FF00FF
+             0064 0064 0000 0000 0400 0400 0000FFFF
+             0000 0064 0000 0000 0000 0400 FFFFFFFF",
+        ));
+        data.resize(0x200, 0);
+        data.extend((0..32 * 32).flat_map(|i: u16| (i | 1).to_be_bytes()));
+        banks_with(0x07, 0x1000, data)
+    }
+
+    #[test]
+    fn parses_tree_with_calls_branches_and_preserved_stops() {
+        let banks = fixture();
+        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        assert_eq!(dl.end, Fast3DEnd::Branch);
+        assert_eq!(dl.nodes.len(), 12);
+        assert_eq!(dl.nodes[0].rom_address, Some(0x1000));
+        let call = dl.nodes[10].call.as_ref().unwrap();
+        assert_eq!(call.address, 0x0700_0060);
+        assert_eq!(call.end, Fast3DEnd::EndDisplayList);
+        assert_eq!(call.nodes.len(), 1);
+        let branch = dl.nodes[11].call.as_ref().unwrap();
+        assert_eq!(branch.end, Fast3DEnd::UnknownCommand);
+        assert_eq!(branch.nodes.len(), 3);
+        let stop = branch.stop.as_ref().unwrap();
+        assert_eq!(
+            stop.command.kind,
+            Fast3DCommandKind::Unknown { opcode: 0xE1 }
+        );
+        assert_eq!(stop.seg_address, 0x0700_0080);
+        assert_eq!(dl.flatten().len(), 16);
+        assert_eq!(dl.stops().len(), 1);
+        let refs = dl.texture_references();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].address, 0x0700_0200);
+        assert_eq!(refs[0].command_address, 0x0700_0000);
+        assert_eq!(refs[0].format_name(), "RGBA16");
+    }
+
+    #[test]
+    fn terminators_match_original() {
+        let banks = banks_with(0x07, 0, bytes("E7000000 00000000 00000001 00000000"));
+        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        assert_eq!(dl.end, Fast3DEnd::NonZeroNoop);
+        assert_eq!(dl.nodes.len(), 1);
+        let banks = banks_with(0x07, 0, bytes("0101010101010101"));
+        assert_eq!(
+            parse_display_list(&banks, 0x0700_0000, None).end,
+            Fast3DEnd::EmptyMatrix
+        );
+        let banks = banks_with(0x07, 0, bytes("04300040 09000000"));
+        assert_eq!(
+            parse_display_list(&banks, 0x0700_0000, None).end,
+            Fast3DEnd::MissingVertexSegment
+        );
+        let banks = banks_with(0x07, 0, bytes("E7000000 00000000"));
+        assert_eq!(
+            parse_display_list(&banks, 0x0700_0000, None).end,
+            Fast3DEnd::OutOfData
+        );
+        assert_eq!(
+            parse_display_list(&banks, 0x0800_0000, None).end,
+            Fast3DEnd::UnmappedSegment
+        );
+        let banks = banks_with(0x07, 0, bytes("06000000 07000000"));
+        let mut depth = 0;
+        let mut dl = parse_display_list(&banks, 0x0700_0000, None);
+        while let Some(child) = dl.nodes.first().and_then(|n| n.call.clone()) {
+            depth += 1;
+            dl = child;
+        }
+        assert_eq!(depth, MAX_DISPLAY_LIST_DEPTH);
+        assert_eq!(dl.end, Fast3DEnd::DepthLimit);
+    }
+
+    #[test]
+    fn builds_textured_model_with_layers() {
+        let banks = fixture();
+        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let mut state = Fast3DState::new();
+        let mut builder = ModelBuilder::new();
+        builder.layer = 4;
+        builder.offset = [10.0, 0.0, 0.0];
+        builder.add_display_list(&banks, &mut state, &dl).unwrap();
+        let model = builder.build();
+        assert_eq!(model.triangle_count, 2);
+        assert_eq!(model.meshes.len(), 1);
+        let m = &model.meshes[0];
+        assert_eq!(m.texture.address, 0x0700_0200);
+        assert_eq!((m.texture.width, m.texture.height), (32, 32));
+        assert_eq!(m.texture.wrap_s, TextureWrap::ClampToEdge);
+        assert_eq!(m.texture.wrap_t, TextureWrap::ClampToEdge);
+        assert_eq!(&m.texture.rgba[..4], &[0, 0, 0, 0xFF]);
+        assert_eq!(m.triangle_layers, vec![4, 4]);
+        assert_eq!(m.positions.len(), 6);
+        assert_eq!(m.indices, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(m.positions[1], [110.0, 0.0, 0.0]);
+        assert_eq!(m.tex_coords[1], [1.0, 0.0]);
+        assert_eq!(m.colors[0], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(model.meshes_for_layer(4).count(), 1);
+        assert_eq!(model.meshes_for_layer(1).count(), 0);
+        assert_eq!(model.textures().count(), 1);
+    }
+
+    #[test]
+    fn lighting_colors_and_solid_material() {
+        let mut data = bytes(
+            "03860010 07000040
+             B7000000 00020000
+             04100010 07000050
+             BF000000 00000000
+             B8000000 00000000",
+        );
+        data.resize(0x40, 0);
+        data.extend_from_slice(&bytes("80402000 00000000 00000000 00000000"));
+        data.extend_from_slice(&bytes("0001 0002 0003 0000 0000 0000 00000000"));
+        let banks = banks_with(0x07, 0, data);
+        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let mut builder = ModelBuilder::new();
+        builder
+            .add_display_list(&banks, &mut Fast3DState::new(), &dl)
+            .unwrap();
+        let model = builder.build();
+        let m = &model.meshes[0];
+        assert_eq!(m.texture.address, 0);
+        assert_eq!(m.texture.rgba, vec![0x80, 0x40, 0x20, 0xFF]);
+        assert_eq!(m.colors[0], [0.5, 0.25, 0.125, 1.0]);
+        assert_eq!(m.positions, vec![[1.0, 2.0, 3.0]]);
+        assert_eq!(m.indices, vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn too_many_vertices_is_an_error_like_original() {
+        let mut data = bytes("04000110 07000010");
+        data.resize(0x10 + 0x110, 0);
+        let banks = banks_with(0x07, 0, data);
+        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let mut builder = ModelBuilder::new();
+        assert!(
+            builder
+                .add_display_list(&banks, &mut Fast3DState::new(), &dl)
+                .is_err()
+        );
+    }
+
+    fn rom() -> Option<RomDescriptor> {
+        let path = std::env::var_os("QUAD64_ROM")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64").into());
+        RomDescriptor::from_bytes(std::fs::read(path).ok()?).ok()
+    }
+
+    #[test]
+    fn fixture_rom_display_lists() {
+        let Some(rom) = rom() else {
+            eprintln!("skipping: no fixture ROM (set QUAD64_ROM)");
+            return;
+        };
+        let mut banks = SegmentBanks::for_rom(&rom).unwrap();
+        let (_, bob) = LEVEL_IDS
+            .iter()
+            .find(|(_, id)| *id == 0x09)
+            .copied()
+            .unwrap();
+        let models = parse_level_models(&rom.data, &mut banks, bob).unwrap();
+        let area = models
+            .iter()
+            .find(|m| m.source == ModelSource::Area(1))
+            .unwrap();
+        assert!(area.error.is_none());
+        assert!(area.model.triangle_count > 1000);
+        assert!(area.model.textures().count() > 10);
+        for d in &area.display_lists {
+            assert!(d.display_list.stops().is_empty());
+            for n in d.display_list.flatten() {
+                assert!(n.command.kind.is_known());
+                let a = n.rom_address.unwrap() as usize;
+                assert_eq!(&rom.data[a..a + 8], n.command.raw());
+            }
+        }
+        let refs = area.texture_references();
+        for t in area.model.textures() {
+            assert!(refs.iter().any(|r| r.address == t.address));
+            assert_eq!(t.rgba.len(), (t.width * t.height * 4) as usize);
+        }
+        for m in &area.model.meshes {
+            assert_eq!(m.indices.len(), m.triangle_layers.len() * 3);
+            assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
+        }
+    }
+}

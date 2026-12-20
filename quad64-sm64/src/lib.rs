@@ -1,6 +1,7 @@
 pub mod assembly;
 pub mod behavior;
 pub mod combos;
+pub mod fast3d;
 pub mod geolayout;
 pub mod level;
 pub mod levelscript;
@@ -18,6 +19,13 @@ pub use behavior::{
 pub use combos::{
     behavior_names_file_name, object_combos_file_name, undefined_combo_name, BehaviorNameEntry,
     BehaviorNames, ObjectCombo, ObjectCombos, BEHAVIOR_NAMES_FILE, UNDEFINED_BEHAVIOR,
+};
+pub use fast3d::{
+    build_display_list_model, build_geo_model, parse_display_list, parse_level_models,
+    DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd, Fast3DModel, Fast3DNode,
+    Fast3DState, Fog, LevelModel, Mesh, ModelBuilder, ModelDisplayList, ModelSource,
+    ModelTexture, TextureReference, TextureWrap, DISPLAY_LIST_MODEL_LAYER,
+    MAX_DISPLAY_LIST_COMMANDS, MAX_DISPLAY_LIST_DEPTH,
 };
 pub use geolayout::{
     geo_command_length, parse_geo_layout, parse_geo_layout_partial, parse_level_geo_layouts,
