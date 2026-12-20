@@ -8,6 +8,7 @@
 use crate::ctx::Ctx;
 
 mod behavior;
+mod geolayout;
 mod identity;
 mod levelscript;
 mod mio0;
@@ -25,4 +26,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("warps", warps::run),
     ("objects", objects::run),
     ("behavior", behavior::run),
+    ("geolayout", geolayout::run),
 ];

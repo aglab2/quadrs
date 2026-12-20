@@ -2,6 +2,7 @@ pub mod assembly;
 pub mod level;
 pub mod behavior;
 pub mod combos;
+pub mod geolayout;
 pub mod levelscript;
 pub mod mio0;
 pub mod rom;
@@ -17,6 +18,9 @@ pub use level::{
     macro_presets, parse_all_levels, parse_level, parse_level_from, special_object_length, special_preset_entry,
     Area, Level, MacroObject, Object3D, ObjectData, ObjectFlags, ObjectSource, PresetMacroEntry, PresetTables,
     SpecialObject, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID,
+pub use geolayout::{
+    geo_command_length, parse_geo_layout, parse_geo_layout_partial, parse_level_geo_layouts, GeoCommand,
+    GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode, GeoSource, LevelGeoLayout,
 };
 pub use mio0::{decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0, Mio0Header};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
