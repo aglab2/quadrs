@@ -11,3 +11,4 @@
 - [ ] `BehaviorNames.json` loaded and queryable by behavior pointer
 - [ ] `ObjectCombos_<REGION>.json` loaded and queryable; correct file selected per `RomDescriptor` region
 - [ ] Tests verify name and combo lookups for at least one object per region
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

@@ -9,3 +9,4 @@
 - [ ] Write-back for all three object types and all three warp types
 - [ ] Byte-diff tests: make a known edit, assert the patched buffer matches a golden fixture
 - [ ] No silent data loss for fields not explicitly modified
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

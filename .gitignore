@@ -1,3 +1,6 @@
 /target
 /orig
-/skills
+/skills/*.z64
+/*.v64
+/*.n64
+/*.z64

@@ -10,3 +10,4 @@
 - [ ] Segment 0x02 and 0x15 initialization behavior matches current Quad64
 - [ ] Resolving an unmapped segment returns a typed `Error` rather than panicking
 - [ ] Tests covering normal load/resolve flow and the 0x02/0x15 edge cases
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

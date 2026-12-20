@@ -9,3 +9,4 @@ path = "src/lib.rs"
 [dependencies]
 quad64-core = { version = "0.1.0", path = "../quad64-core" }
 serde = { version = "1.0.229", features = ["derive"] }
+sha1 = "0.11.0"

@@ -1,0 +1,49 @@
+# Real-ROM testing
+
+Unit tests on synthetic bytes only prove the code agrees with itself. `rom_verify` checks what we
+extract from a **real ROM** against ground truth that does not come from the Rust code:
+
+1. publicly known ROM facts (hash, header, CRCs), hard-coded in `checks/identity.rs`;
+2. **golden files** produced by the ORIGINAL C# Quad64 code in `orig/` (the oracle).
+
+Run: `cargo run --release -p quad64-sm64 --bin rom_verify [ROM] [--only AREA]`
+(ROM defaults to `$QUAD64_ROM`, else `baserom.us.z64` in the repo root; it is gitignored, never commit ROMs.)
+Exit 0 = all pass. A missing golden file is a FAIL, never a skip.
+
+## Layout
+
+| Piece | Path |
+|---|---|
+| Check registry (one line per area) | `quad64-sm64/src/bin/rom_verify/checks/mod.rs` |
+| One check per area | `quad64-sm64/src/bin/rom_verify/checks/<area>.rs` |
+| Shared helpers (`Ctx`, `golden`, `sha1_hex`, `be32`) | `quad64-sm64/src/bin/rom_verify/ctx.rs` |
+| Golden data (committed, tab-separated, first column = key) | `quad64-sm64/golden/<area>.tsv` |
+| Oracle program (C#, wraps original code) | `tools/oracle/<area>/Oracle.cs` + `sources.txt` |
+| Regenerate golden | `tools/oracle/gen_golden.sh <area> <rom>` |
+
+`mio0` is the worked example: read `tools/oracle/mio0/Oracle.cs` and `checks/mio0.rs` side by side.
+
+## Recipe: adding an area (do this in every ticket that extracts data from a ROM)
+
+1. **Oracle.** Create `tools/oracle/<area>/Oracle.cs` with a `Main(string[] args)` that loads `args[0]`
+   (the ROM), drives the original Quad64 class (e.g. `ROM.cs`, `LevelScripts`), and prints one TSV row per
+   extracted item; first column is a stable key (e.g. hex offset, or `level:area:index`). List the `orig/`
+   source files it needs in `sources.txt` (paths relative to the area dir). If an original class pulls in
+   WinForms/OpenTK, copy the minimal logic into the oracle *verbatim* rather than re-deriving it.
+2. **Generate.** `tools/oracle/gen_golden.sh <area> baserom.us.z64`; commit `golden/<area>.tsv`.
+   Eyeball a few rows against what you know about SM64 (level IDs, object counts); the oracle is
+   authoritative but a harness bug is still possible.
+3. **Check.** Create `checks/<area>.rs` with `pub fn run(ctx: &mut Ctx)`: call the Rust API on `ctx.rom`,
+   compare to `ctx.golden("<area>")` row by row. Compare the *full* extracted data (or a sha1 of it),
+   not just counts. Register it in `checks/mod.rs`.
+4. **Prove it can fail.** Corrupt a byte the check depends on (copy the ROM to the scratchpad) and confirm
+   `rom_verify` reports FAIL. Don't skip this; a check that cannot fail is worthless.
+5. **Ticket.** Tick the "real-ROM verification" checkbox only when 1-4 are done.
+
+Never generate expected values from the Rust code under test. If the oracle cannot be run for some item,
+use a documented known-good constant (with source) instead, and say so in the check.
+
+## Other regions / ROM types
+
+Same recipe: the oracle runs on any ROM, so generate goldens per ROM (`golden/<rom-id>/<area>.tsv`,
+and pass the golden dir as the second positional argument). Current goldens are US only.

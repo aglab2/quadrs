@@ -10,3 +10,4 @@
 - [ ] Decode produces a normalized RGBA `Vec<u8>`
 - [ ] Encode accepts an RGBA `Vec<u8>` and emits format-specific bytes
 - [ ] Round-trip identity tests for each format using fixture pixel data
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

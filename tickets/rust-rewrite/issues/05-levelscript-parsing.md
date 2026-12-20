@@ -10,3 +10,4 @@
 - [ ] Unrecognized commands are preserved as `Unknown { opcode, data }` variants
 - [ ] Command tree can be serialized back to bytes (identity round-trip for unmodified trees)
 - [ ] Parser tested against fixture ROMs for NA and at least one other region
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

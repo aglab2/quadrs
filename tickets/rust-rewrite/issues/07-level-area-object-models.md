@@ -9,3 +9,4 @@
 - [ ] `Level`, `Area`, `Object3D` (regular), `MacroObject`, `SpecialObject` structs with all fields present in the current C# `Object3D` and related classes
 - [ ] Parser populates structs from segment-resolved byte ranges
 - [ ] Tests verify field values against known fixture ROMs
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

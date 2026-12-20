@@ -15,3 +15,4 @@
 - [ ] `save(session)` and `save_as(session, path, endian)` operations
 - [ ] All operations return typed `Result`; no panics on bad input
 - [ ] Integration test exercises the full open→edit→save→reopen cycle
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

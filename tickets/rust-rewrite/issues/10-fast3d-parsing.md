@@ -10,3 +10,4 @@
 - [ ] Unknown commands preserved as opaque nodes
 - [ ] Texture image reference enumeration exposed for the texture editor
 - [ ] Tests against fixture ROM display-list data
+- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM
