@@ -1,5 +1,7 @@
 pub mod assembly;
 pub mod level;
+pub mod behavior;
+pub mod combos;
 pub mod levelscript;
 pub mod mio0;
 pub mod rom;
@@ -18,6 +20,14 @@ pub use level::{
 };
 pub use mio0::{decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0, Mio0Header};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
+pub use behavior::{
+    behavior_command_length, behavior_field_offset, decode_behavior_command, parse_behavior_script, BehaviorCommand,
+    BehaviorCommandKind, BehaviorScript,
+};
+pub use combos::{
+    behavior_names_file_name, object_combos_file_name, undefined_combo_name, BehaviorNameEntry, BehaviorNames,
+    ObjectCombo, ObjectCombos, BEHAVIOR_NAMES_FILE, UNDEFINED_BEHAVIOR,
+};
 pub use assembly::{find_jals_in_function, JalCall};
 pub use segments::{
     find_segment_02, is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented, Segment02Info,

@@ -7,6 +7,7 @@
 
 use crate::ctx::Ctx;
 
+mod behavior;
 mod identity;
 mod levelscript;
 mod mio0;
@@ -23,4 +24,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("segments", segments::run),
     ("warps", warps::run),
     ("objects", objects::run),
+    ("behavior", behavior::run),
 ];
