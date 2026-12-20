@@ -272,6 +272,29 @@ impl SegmentBanks {
             .ok_or(Quad64CoreError::OutOfBounds { offset: start, len })
     }
 
+    pub fn write(&mut self, address: u32, bytes: &[u8], area: Option<u8>) -> Result<()> {
+        let (segment, offset) = split_segmented(address);
+        let in_area = area.is_some_and(|a| {
+            self.per_area
+                .get(&a)
+                .is_some_and(|m| m.contains_key(&segment))
+        });
+        let bank = match area {
+            Some(a) if in_area => self.per_area.get_mut(&a).and_then(|m| m.get_mut(&segment)),
+            _ => self.global.get_mut(&segment),
+        }
+        .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
+        let start = offset as usize;
+        Arc::make_mut(&mut bank.data)
+            .get_mut(start..start + bytes.len())
+            .ok_or(Quad64CoreError::OutOfBounds {
+                offset: start,
+                len: bytes.len(),
+            })?
+            .copy_from_slice(bytes);
+        Ok(())
+    }
+
     pub fn read_padded(&self, address: u32, len: usize, area: Option<u8>) -> Vec<u8> {
         let (segment, offset) = split_segmented(address);
         let mut out = vec![0u8; len];

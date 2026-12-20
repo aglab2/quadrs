@@ -1,6 +1,6 @@
 use quad64_core::{Quad64CoreError, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TextureFormat {
     OneBpp,
     Rgba16,

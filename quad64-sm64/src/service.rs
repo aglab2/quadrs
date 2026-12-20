@@ -1,0 +1,969 @@
+use crate::behavior::{BehaviorScript, parse_behavior_script};
+use crate::combos::{BehaviorNames, ObjectCombos};
+use crate::fast3d::{DisplayList, LevelModel, ModelSource, parse_level_models};
+use crate::geolayout::{GeoLayout, GeoSource};
+use crate::level::{
+    Area, Level, MacroObject, Object3D, ObjectData, PresetTables, SpecialObject, parse_level_from,
+};
+use crate::levelscript::{LEVEL_IDS, LevelScript};
+use crate::mutation::{RomBuffer, RomPatch, RomWrite};
+use crate::rom::{
+    RomFormat, RomKind, RomRegion, detect_format, detect_kind, detect_region,
+    normalize_to_big_endian,
+};
+use crate::segments::{SegmentBanks, split_segmented};
+use crate::texture::{TextureFormat, decode_texture, encode_texture};
+use crate::warps::{AreaWarps, InstantWarp, PaintingWarp, Warp, warps_from_script};
+use quad64_core::Quad64CoreError;
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+
+const ROM_HEADER_SIZE: usize = 0x40;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServiceError {
+    #[error(transparent)]
+    Core(#[from] Quad64CoreError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("no level is loaded")]
+    NoLevelLoaded,
+    #[error("level 0x{0:02X} has no area 0x{1:02X}")]
+    UnknownArea(u16, u8),
+    #[error("object {0:?} does not exist")]
+    ObjectNotFound(ObjectRef),
+    #[error("warp {0:?} does not exist")]
+    WarpNotFound(WarpRef),
+    #[error("expected a {expected:?} but got a {got:?}")]
+    KindMismatch { expected: String, got: String },
+    #[error("item lives in MIO0-compressed data and cannot be edited")]
+    ReadOnly,
+    #[error("the session has no file path; use save_as")]
+    NoPath,
+    #[error("texture at 0x{0:08X} lives in a MIO0-compressed segment and cannot be replaced")]
+    CompressedTexture(u32),
+    #[error("{0} texture import is not supported")]
+    UnsupportedTextureFormat(&'static str),
+    #[error("RGBA buffer is {got} bytes, expected {expected} for the texture size")]
+    TextureSize { expected: usize, got: usize },
+    #[error("no script found for {0}")]
+    ScriptNotFound(String),
+}
+
+pub type ServiceResult<T> = std::result::Result<T, ServiceError>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomMetadata {
+    pub path: Option<PathBuf>,
+    pub format: RomFormat,
+    pub region: RomRegion,
+    pub kind: RomKind,
+    pub internal_name: String,
+    pub game_code: String,
+    pub crc1: u32,
+    pub crc2: u32,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ObjectKind {
+    Regular,
+    Macro,
+    Special,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ObjectRef {
+    pub area_id: u8,
+    pub kind: ObjectKind,
+    pub index: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LevelObject {
+    Regular(Object3D),
+    Macro(MacroObject),
+    Special(SpecialObject),
+}
+
+impl LevelObject {
+    pub fn kind(&self) -> ObjectKind {
+        match self {
+            Self::Regular(_) => ObjectKind::Regular,
+            Self::Macro(_) => ObjectKind::Macro,
+            Self::Special(_) => ObjectKind::Special,
+        }
+    }
+
+    pub fn address(&self) -> Option<u32> {
+        match self {
+            Self::Regular(o) => o.address,
+            Self::Macro(o) => o.address,
+            Self::Special(o) => o.address,
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.address().is_none()
+    }
+
+    pub fn data(&self) -> &ObjectData {
+        match self {
+            Self::Regular(o) => &o.data,
+            Self::Macro(o) => &o.data,
+            Self::Special(o) => &o.data,
+        }
+    }
+
+    pub fn data_mut(&mut self) -> &mut ObjectData {
+        match self {
+            Self::Regular(o) => &mut o.data,
+            Self::Macro(o) => &mut o.data,
+            Self::Special(o) => &mut o.data,
+        }
+    }
+
+    fn set_address(&mut self, address: Option<u32>) {
+        match self {
+            Self::Regular(o) => o.address = address,
+            Self::Macro(o) => o.address = address,
+            Self::Special(o) => o.address = address,
+        }
+    }
+
+    fn patch(&self, rom: &[u8]) -> Option<RomPatch> {
+        match self {
+            Self::Regular(o) => o.patch(rom),
+            Self::Macro(o) => o.patch(rom),
+            Self::Special(o) => o.patch(rom),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectEntry {
+    pub id: ObjectRef,
+    pub object: LevelObject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WarpKind {
+    Normal,
+    Painting,
+    Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WarpRef {
+    pub area_id: u8,
+    pub kind: WarpKind,
+    pub index: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LevelWarp {
+    Normal(Warp),
+    Painting(PaintingWarp),
+    Instant(InstantWarp),
+}
+
+impl LevelWarp {
+    pub fn kind(&self) -> WarpKind {
+        match self {
+            Self::Normal(_) => WarpKind::Normal,
+            Self::Painting(_) => WarpKind::Painting,
+            Self::Instant(_) => WarpKind::Instant,
+        }
+    }
+
+    pub fn address(&self) -> Option<u32> {
+        match self {
+            Self::Normal(w) => w.rom_address,
+            Self::Painting(w) => w.rom_address,
+            Self::Instant(w) => w.rom_address,
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.address().is_none()
+    }
+
+    fn set_address(&mut self, address: Option<u32>) {
+        match self {
+            Self::Normal(w) => w.rom_address = address,
+            Self::Painting(w) => w.rom_address = address,
+            Self::Instant(w) => w.rom_address = address,
+        }
+    }
+
+    fn patch(&self, rom: &[u8]) -> Option<RomPatch> {
+        match self {
+            Self::Normal(w) => w.patch(rom),
+            Self::Painting(w) => w.patch(rom),
+            Self::Instant(w) => w.patch(rom),
+        }
+    }
+}
+
+impl std::fmt::Display for LevelWarp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Normal(w) => w.fmt(f),
+            Self::Painting(w) => w.fmt(f),
+            Self::Instant(w) => w.fmt(f),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarpEntry {
+    pub id: WarpRef,
+    pub warp: LevelWarp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelInfo {
+    pub name: &'static str,
+    pub level_id: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextureInfo {
+    pub address: u32,
+    pub rom_address: Option<u32>,
+    pub format: TextureFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl TextureInfo {
+    pub fn is_editable(&self) -> bool {
+        self.rom_address.is_some() && !self.format.is_ci()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScriptKind {
+    LevelScript,
+    GeoLayout,
+    Fast3D,
+    Behavior,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DumpEntry {
+    pub seg_address: u32,
+    pub rom_address: Option<u32>,
+    pub bytes: Vec<u8>,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptDump {
+    pub kind: ScriptKind,
+    pub entries: Vec<DumpEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DumpOptions {
+    pub rom_address: bool,
+    pub seg_address: bool,
+    pub comments: bool,
+    pub indent: bool,
+}
+
+impl Default for DumpOptions {
+    fn default() -> Self {
+        Self {
+            rom_address: true,
+            seg_address: false,
+            comments: true,
+            indent: true,
+        }
+    }
+}
+
+impl ScriptDump {
+    pub fn from_level_script(script: &LevelScript) -> Self {
+        Self {
+            kind: ScriptKind::LevelScript,
+            entries: script
+                .flatten()
+                .into_iter()
+                .map(|n| DumpEntry {
+                    seg_address: n.seg_address,
+                    rom_address: n.rom_address,
+                    bytes: n.command.to_bytes(),
+                    description: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn from_geo_layout(layout: &GeoLayout) -> Self {
+        Self {
+            kind: ScriptKind::GeoLayout,
+            entries: layout
+                .flatten()
+                .into_iter()
+                .map(|n| DumpEntry {
+                    seg_address: n.seg_address,
+                    rom_address: n.rom_address,
+                    bytes: n.command.raw().to_vec(),
+                    description: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn from_display_list(display_list: &DisplayList) -> Self {
+        Self {
+            kind: ScriptKind::Fast3D,
+            entries: display_list
+                .flatten()
+                .into_iter()
+                .map(|n| DumpEntry {
+                    seg_address: n.seg_address,
+                    rom_address: n.rom_address,
+                    bytes: n.command.raw().to_vec(),
+                    description: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn from_behavior(script: &BehaviorScript) -> Self {
+        Self {
+            kind: ScriptKind::Behavior,
+            entries: script
+                .commands
+                .iter()
+                .map(|c| DumpEntry {
+                    seg_address: c.seg_address,
+                    rom_address: c.rom_address,
+                    bytes: c.bytes.clone(),
+                    description: c.description(),
+                })
+                .collect(),
+        }
+    }
+
+    fn indent_delta(&self, opcode: u8, indent: usize) -> isize {
+        match (self.kind, opcode) {
+            (ScriptKind::LevelScript, 0x00 | 0x01 | 0x06 | 0x1B | 0x1F) => 1,
+            (ScriptKind::LevelScript, 0x02 | 0x07 | 0x1D | 0x20) => -1,
+            (ScriptKind::GeoLayout, 0x02 | 0x04) => 1,
+            (ScriptKind::GeoLayout, 0x03 | 0x05) => -1,
+            (ScriptKind::Fast3D, 0x06) => 1,
+            (ScriptKind::Fast3D, 0xB8) if indent > 0 => -1,
+            _ => 0,
+        }
+    }
+
+    pub fn render(&self, options: &DumpOptions) -> String {
+        let mut out = String::new();
+        let mut indent: isize = 0;
+        for e in &self.entries {
+            let rom = e
+                .rom_address
+                .map_or_else(|| "--------".to_string(), |a| format!("{a:08X}"));
+            match (options.rom_address, options.seg_address) {
+                (true, true) => {
+                    let _ = write!(out, "[{rom} / {:08X}] ", e.seg_address);
+                }
+                (true, false) => {
+                    let _ = write!(out, "[{rom}] ");
+                }
+                (false, true) => {
+                    let _ = write!(out, "[{:08X}] ", e.seg_address);
+                }
+                (false, false) => {}
+            }
+            if options.indent {
+                out.push_str(&"   ".repeat(indent.max(0) as usize));
+                let opcode = e.bytes.first().copied().unwrap_or(0);
+                indent += self.indent_delta(opcode, indent.max(0) as usize);
+            }
+            for b in &e.bytes {
+                let _ = write!(out, "{b:02X} ");
+            }
+            if options.comments {
+                let _ = write!(out, "// {}", e.description);
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedLevel {
+    pub level: Level,
+    pub warps: Vec<AreaWarps>,
+    pub models: Vec<LevelModel>,
+    pub banks: SegmentBanks,
+}
+
+impl LoadedLevel {
+    pub fn level_id(&self) -> u16 {
+        self.level.level_id
+    }
+
+    pub fn current_area_id(&self) -> u8 {
+        self.level.current_area_id as u8
+    }
+
+    pub fn area_ids(&self) -> Vec<u8> {
+        self.level.areas.iter().map(|a| a.area_id).collect()
+    }
+
+    pub fn area(&self, area_id: u8) -> Option<&Area> {
+        self.level.area(area_id as u16)
+    }
+
+    pub fn model(&self, source: GeoSource) -> Option<&LevelModel> {
+        self.models.iter().rev().find(|m| match (source, m.source) {
+            (GeoSource::Area(a), ModelSource::Area(b)) => a == b,
+            (GeoSource::Model(a), ModelSource::GeoModel(b) | ModelSource::DisplayListModel(b)) => {
+                a == b
+            }
+            _ => false,
+        })
+    }
+
+    pub fn area_model(&self, area_id: u8) -> Option<&LevelModel> {
+        self.model(GeoSource::Area(area_id))
+    }
+
+    fn has_area(&self, area_id: u8) -> bool {
+        self.level.has_area(area_id as u16) || self.warps.iter().any(|w| w.area_id == area_id)
+    }
+}
+
+pub struct RomSession {
+    path: Option<PathBuf>,
+    format: RomFormat,
+    region: RomRegion,
+    buffer: RomBuffer,
+    base_banks: SegmentBanks,
+    level: Option<LoadedLevel>,
+    behavior_names: BehaviorNames,
+    object_combos: ObjectCombos,
+}
+
+pub fn open_rom<P: AsRef<Path>>(path: P) -> ServiceResult<RomSession> {
+    RomSession::open(path)
+}
+
+impl RomSession {
+    pub fn open<P: AsRef<Path>>(path: P) -> ServiceResult<Self> {
+        let path = path.as_ref();
+        let mut session = Self::from_bytes(fs::read(path)?)?;
+        session.path = Some(path.to_path_buf());
+        Ok(session)
+    }
+
+    pub fn from_bytes(mut data: Vec<u8>) -> ServiceResult<Self> {
+        if data.len() < ROM_HEADER_SIZE {
+            return Err(Quad64CoreError::InvalidData(format!(
+                "ROM too small: {} bytes; minimum {ROM_HEADER_SIZE} bytes required",
+                data.len()
+            ))
+            .into());
+        }
+        let format = detect_format(&data)?;
+        normalize_to_big_endian(&mut data, format);
+        let region = detect_region(&data)?;
+        let base_banks = SegmentBanks::for_rom_bytes(&data, region)?;
+        let behavior_names = BehaviorNames::bundled();
+        let object_combos = ObjectCombos::bundled(region, &behavior_names);
+        Ok(Self {
+            path: None,
+            format,
+            region,
+            buffer: RomBuffer::new(data),
+            base_banks,
+            level: None,
+            behavior_names,
+            object_combos,
+        })
+    }
+
+    pub fn metadata(&self) -> RomMetadata {
+        let d = self.buffer.data();
+        let be32 = |o: usize| u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        RomMetadata {
+            path: self.path.clone(),
+            format: self.format,
+            region: self.region,
+            kind: detect_kind(d),
+            internal_name: String::from_utf8_lossy(&d[0x20..0x34]).into_owned(),
+            game_code: String::from_utf8_lossy(&d[0x3B..0x3F]).into_owned(),
+            crc1: be32(0x10),
+            crc2: be32(0x14),
+            size: d.len(),
+        }
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn data(&self) -> &[u8] {
+        self.buffer.data()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.buffer.is_dirty()
+    }
+
+    pub fn behavior_names(&self) -> &BehaviorNames {
+        &self.behavior_names
+    }
+
+    pub fn object_combos(&self) -> &ObjectCombos {
+        &self.object_combos
+    }
+
+    pub fn list_levels(&self) -> Vec<LevelInfo> {
+        LEVEL_IDS
+            .iter()
+            .map(|&(name, level_id)| LevelInfo { name, level_id })
+            .collect()
+    }
+
+    pub fn load_level(&mut self, level_id: u16) -> ServiceResult<&LoadedLevel> {
+        let loaded = self.parse_level(level_id)?;
+        Ok(self.level.insert(loaded))
+    }
+
+    fn parse_level(&self, level_id: u16) -> ServiceResult<LoadedLevel> {
+        let rom = self.buffer.data();
+        let mut banks = self.base_banks.clone();
+        let level = parse_level_from(
+            rom,
+            PresetTables::for_region(self.region),
+            &mut banks,
+            level_id,
+        )?;
+        let warps = warps_from_script(&level.script)?;
+        let mut banks = self.base_banks.clone();
+        banks.clear_level();
+        let models = parse_level_models(rom, &mut banks, level_id)?;
+        Ok(LoadedLevel {
+            level,
+            warps,
+            models,
+            banks,
+        })
+    }
+
+    pub fn level(&self) -> ServiceResult<&LoadedLevel> {
+        self.level.as_ref().ok_or(ServiceError::NoLevelLoaded)
+    }
+
+    fn level_mut(&mut self) -> ServiceResult<&mut LoadedLevel> {
+        self.level.as_mut().ok_or(ServiceError::NoLevelLoaded)
+    }
+
+    pub fn load_area(&mut self, area_id: u8) -> ServiceResult<&Area> {
+        let loaded = self.level_mut()?;
+        let level_id = loaded.level.level_id;
+        if !loaded.level.has_area(area_id as u16) {
+            return Err(ServiceError::UnknownArea(level_id, area_id));
+        }
+        loaded.level.current_area_id = area_id as u16;
+        loaded
+            .level
+            .current_area()
+            .ok_or(ServiceError::UnknownArea(level_id, area_id))
+    }
+
+    pub fn current_area_id(&self) -> ServiceResult<u8> {
+        Ok(self.level()?.current_area_id())
+    }
+
+    pub fn list_objects(&self, area_id: u8) -> ServiceResult<Vec<ObjectEntry>> {
+        let loaded = self.level()?;
+        let area = loaded
+            .area(area_id)
+            .ok_or(ServiceError::UnknownArea(loaded.level_id(), area_id))?;
+        let entry = |kind, index, object| ObjectEntry {
+            id: ObjectRef {
+                area_id,
+                kind,
+                index,
+            },
+            object,
+        };
+        let regular = area
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| entry(ObjectKind::Regular, i, LevelObject::Regular(*o)));
+        let macros = area
+            .macro_objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| entry(ObjectKind::Macro, i, LevelObject::Macro(*o)));
+        let specials = area
+            .special_objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| entry(ObjectKind::Special, i, LevelObject::Special(*o)));
+        Ok(regular.chain(macros).chain(specials).collect())
+    }
+
+    pub fn object(&self, id: ObjectRef) -> ServiceResult<LevelObject> {
+        let loaded = self.level()?;
+        let area = loaded
+            .area(id.area_id)
+            .ok_or(ServiceError::UnknownArea(loaded.level_id(), id.area_id))?;
+        let found = match id.kind {
+            ObjectKind::Regular => area.objects.get(id.index).map(|o| LevelObject::Regular(*o)),
+            ObjectKind::Macro => area
+                .macro_objects
+                .get(id.index)
+                .map(|o| LevelObject::Macro(*o)),
+            ObjectKind::Special => area
+                .special_objects
+                .get(id.index)
+                .map(|o| LevelObject::Special(*o)),
+        };
+        found.ok_or(ServiceError::ObjectNotFound(id))
+    }
+
+    pub fn edit_object(&mut self, id: ObjectRef, object: LevelObject) -> ServiceResult<()> {
+        let current = self.object(id)?;
+        if object.kind() != id.kind {
+            return Err(ServiceError::KindMismatch {
+                expected: format!("{:?}", id.kind),
+                got: format!("{:?}", object.kind()),
+            });
+        }
+        if current.is_read_only() {
+            return Err(ServiceError::ReadOnly);
+        }
+        let mut object = object;
+        object.set_address(current.address());
+        if let Some(p) = object.patch(self.buffer.data()) {
+            self.buffer.apply(&p)?;
+        }
+        let loaded = self.level_mut()?;
+        let level_id = loaded.level_id();
+        let area = loaded
+            .level
+            .area_mut(id.area_id as u16)
+            .ok_or(ServiceError::UnknownArea(level_id, id.area_id))?;
+        match object {
+            LevelObject::Regular(o) => area.objects[id.index] = o,
+            LevelObject::Macro(o) => area.macro_objects[id.index] = o,
+            LevelObject::Special(o) => area.special_objects[id.index] = o,
+        }
+        Ok(())
+    }
+
+    pub fn list_warps(&self, area_id: u8) -> ServiceResult<Vec<WarpEntry>> {
+        let loaded = self.level()?;
+        if !loaded.has_area(area_id) {
+            return Err(ServiceError::UnknownArea(loaded.level_id(), area_id));
+        }
+        let Some(a) = loaded.warps.iter().find(|w| w.area_id == area_id) else {
+            return Ok(Vec::new());
+        };
+        let entry = |kind, index, warp| WarpEntry {
+            id: WarpRef {
+                area_id,
+                kind,
+                index,
+            },
+            warp,
+        };
+        let normal = a
+            .warps
+            .iter()
+            .enumerate()
+            .map(|(i, w)| entry(WarpKind::Normal, i, LevelWarp::Normal(*w)));
+        let painting = a
+            .painting_warps
+            .iter()
+            .enumerate()
+            .map(|(i, w)| entry(WarpKind::Painting, i, LevelWarp::Painting(*w)));
+        let instant = a
+            .instant_warps
+            .iter()
+            .enumerate()
+            .map(|(i, w)| entry(WarpKind::Instant, i, LevelWarp::Instant(*w)));
+        Ok(normal.chain(painting).chain(instant).collect())
+    }
+
+    pub fn warp(&self, id: WarpRef) -> ServiceResult<LevelWarp> {
+        let loaded = self.level()?;
+        let a = loaded
+            .warps
+            .iter()
+            .find(|w| w.area_id == id.area_id)
+            .ok_or(ServiceError::WarpNotFound(id))?;
+        let found = match id.kind {
+            WarpKind::Normal => a.warps.get(id.index).map(|w| LevelWarp::Normal(*w)),
+            WarpKind::Painting => a
+                .painting_warps
+                .get(id.index)
+                .map(|w| LevelWarp::Painting(*w)),
+            WarpKind::Instant => a
+                .instant_warps
+                .get(id.index)
+                .map(|w| LevelWarp::Instant(*w)),
+        };
+        found.ok_or(ServiceError::WarpNotFound(id))
+    }
+
+    pub fn edit_warp(&mut self, id: WarpRef, warp: LevelWarp) -> ServiceResult<()> {
+        let current = self.warp(id)?;
+        if warp.kind() != id.kind {
+            return Err(ServiceError::KindMismatch {
+                expected: format!("{:?}", id.kind),
+                got: format!("{:?}", warp.kind()),
+            });
+        }
+        if current.is_read_only() {
+            return Err(ServiceError::ReadOnly);
+        }
+        let mut warp = warp;
+        warp.set_address(current.address());
+        if let Some(p) = warp.patch(self.buffer.data()) {
+            self.buffer.apply(&p)?;
+        }
+        let a = self
+            .level_mut()?
+            .warps
+            .iter_mut()
+            .find(|w| w.area_id == id.area_id)
+            .ok_or(ServiceError::WarpNotFound(id))?;
+        match warp {
+            LevelWarp::Normal(w) => a.warps[id.index] = w,
+            LevelWarp::Painting(w) => a.painting_warps[id.index] = w,
+            LevelWarp::Instant(w) => a.instant_warps[id.index] = w,
+        }
+        Ok(())
+    }
+
+    pub fn level_textures(&self) -> ServiceResult<Vec<TextureInfo>> {
+        let loaded = self.level()?;
+        let area = Some(loaded.current_area_id());
+        let mut out: Vec<TextureInfo> = Vec::new();
+        for t in loaded.models.iter().flat_map(|m| m.model.textures()) {
+            let Some(format) = t.texture_format() else {
+                continue;
+            };
+            if out.iter().any(|o| o.address == t.address) {
+                continue;
+            }
+            out.push(TextureInfo {
+                address: t.address,
+                rom_address: loaded.banks.resolve(t.address, area).ok(),
+                format,
+                width: t.width,
+                height: t.height,
+            });
+        }
+        Ok(out)
+    }
+
+    fn texture_banks(&self) -> (&SegmentBanks, Option<u8>) {
+        match &self.level {
+            Some(l) => (&l.banks, Some(l.current_area_id())),
+            None => (&self.base_banks, None),
+        }
+    }
+
+    pub fn texture_decode(
+        &self,
+        address: u32,
+        format: TextureFormat,
+        width: usize,
+        height: usize,
+        palette: &[u16],
+    ) -> ServiceResult<Vec<u8>> {
+        let (banks, area) = self.texture_banks();
+        let data = banks.read(address, format.data_size(width, height), area)?;
+        Ok(decode_texture(format, data, width, height, palette)?)
+    }
+
+    pub fn texture_encode(
+        &mut self,
+        address: u32,
+        format: TextureFormat,
+        width: usize,
+        height: usize,
+        rgba: &[u8],
+    ) -> ServiceResult<()> {
+        if format.is_ci() {
+            return Err(ServiceError::UnsupportedTextureFormat(format.name()));
+        }
+        let expected = width * height * 4;
+        if rgba.len() != expected {
+            return Err(ServiceError::TextureSize {
+                expected,
+                got: rgba.len(),
+            });
+        }
+        let (banks, area) = self.texture_banks();
+        let (segment, _) = split_segmented(address);
+        if banks.is_mio0(segment, area) {
+            return Err(ServiceError::CompressedTexture(address));
+        }
+        let rom_address = banks.resolve(address, area)?;
+        let bytes = encode_texture(format, rgba)?;
+        banks.read(address, bytes.len(), area)?;
+        self.buffer.apply(&RomPatch {
+            address: rom_address,
+            bytes: bytes.clone(),
+        })?;
+        match &mut self.level {
+            Some(l) => {
+                l.banks.write(address, &bytes, area)?;
+                let level_id = l.level_id();
+                let mut banks = self.base_banks.clone();
+                banks.clear_level();
+                let models = parse_level_models(self.buffer.data(), &mut banks, level_id)?;
+                let l = self.level_mut()?;
+                l.models = models;
+                l.banks = banks;
+            }
+            None => self.base_banks.write(address, &bytes, area)?,
+        }
+        Ok(())
+    }
+
+    pub fn dump_levelscript(&self) -> ServiceResult<ScriptDump> {
+        Ok(ScriptDump::from_level_script(&self.level()?.level.script))
+    }
+
+    pub fn dump_geolayout(&self, source: GeoSource) -> ServiceResult<ScriptDump> {
+        self.level()?
+            .model(source)
+            .and_then(|m| m.geo_layout.as_ref())
+            .map(ScriptDump::from_geo_layout)
+            .ok_or_else(|| ServiceError::ScriptNotFound(format!("geo layout of {source:?}")))
+    }
+
+    pub fn fast3d_display_list_count(&self, source: GeoSource) -> ServiceResult<usize> {
+        Ok(self
+            .level()?
+            .model(source)
+            .map_or(0, |m| m.display_lists.len()))
+    }
+
+    pub fn dump_fast3d(&self, source: GeoSource, display_list: usize) -> ServiceResult<ScriptDump> {
+        self.level()?
+            .model(source)
+            .and_then(|m| m.display_lists.get(display_list))
+            .map(|d| ScriptDump::from_display_list(&d.display_list))
+            .ok_or_else(|| {
+                ServiceError::ScriptNotFound(format!("display list {display_list} of {source:?}"))
+            })
+    }
+
+    pub fn dump_behavior(&self, address: u32) -> ServiceResult<ScriptDump> {
+        let script = parse_behavior_script(&self.level()?.banks, address)?;
+        Ok(ScriptDump::from_behavior(&script))
+    }
+
+    pub fn encoded(&self, format: RomFormat) -> Vec<u8> {
+        self.buffer.encoded(format)
+    }
+
+    pub fn save(&mut self) -> ServiceResult<()> {
+        let path = self.path.clone().ok_or(ServiceError::NoPath)?;
+        let mut file = OpenOptions::new().write(true).open(&path)?;
+        self.buffer.write_dirty_to(&mut file, self.format)?;
+        Ok(())
+    }
+
+    pub fn save_as<P: AsRef<Path>>(&mut self, path: P, format: RomFormat) -> ServiceResult<()> {
+        let path = path.as_ref();
+        fs::write(path, self.buffer.encoded(format))?;
+        self.buffer.clear_write_mask();
+        self.format = format;
+        self.path = Some(path.to_path_buf());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_bad_input_without_panicking() {
+        assert!(matches!(
+            RomSession::from_bytes(vec![0; 8]),
+            Err(ServiceError::Core(Quad64CoreError::InvalidData(_)))
+        ));
+        assert!(matches!(
+            RomSession::from_bytes(vec![0x12; 0x1000]),
+            Err(ServiceError::Core(Quad64CoreError::UnsupportedFormat(_)))
+        ));
+        let mut header = vec![0u8; 0x1000];
+        header[0] = 0x80;
+        header[1] = 0x37;
+        header[0x3E] = 0x45;
+        assert!(RomSession::from_bytes(header).is_err());
+        assert!(matches!(
+            open_rom("/nonexistent/quad64/rom.z64"),
+            Err(ServiceError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn dump_render_follows_original_layout() {
+        let dump = ScriptDump {
+            kind: ScriptKind::GeoLayout,
+            entries: vec![
+                DumpEntry {
+                    seg_address: 0x0E00_0000,
+                    rom_address: Some(0x1234),
+                    bytes: vec![0x04, 0x00, 0x00, 0x00],
+                    description: "open".into(),
+                },
+                DumpEntry {
+                    seg_address: 0x0E00_0004,
+                    rom_address: None,
+                    bytes: vec![0x05, 0x00, 0x00, 0x00],
+                    description: "close".into(),
+                },
+                DumpEntry {
+                    seg_address: 0x0E00_0008,
+                    rom_address: Some(0x123C),
+                    bytes: vec![0x01, 0x00, 0x00, 0x00],
+                    description: "end".into(),
+                },
+            ],
+        };
+        let all = DumpOptions {
+            rom_address: true,
+            seg_address: true,
+            comments: true,
+            indent: true,
+        };
+        assert_eq!(
+            dump.render(&all),
+            "[00001234 / 0E000000] 04 00 00 00 // open\n\
+             [-------- / 0E000004]    05 00 00 00 // close\n\
+             [0000123C / 0E000008] 01 00 00 00 // end\n"
+        );
+        let bare = DumpOptions {
+            rom_address: false,
+            seg_address: false,
+            comments: false,
+            indent: false,
+        };
+        assert_eq!(
+            dump.render(&bare),
+            "04 00 00 00 \n05 00 00 00 \n01 00 00 00 \n"
+        );
+    }
+}

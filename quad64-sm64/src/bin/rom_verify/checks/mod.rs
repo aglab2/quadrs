@@ -16,6 +16,7 @@ mod mio0;
 mod mutation;
 mod objects;
 mod segments;
+mod service;
 mod texture;
 mod warps;
 
@@ -31,4 +32,5 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("geolayout", geolayout::run),
     ("mutation", mutation::run),
     ("fast3d", fast3d::run),
+    ("service", service::run),
 ];

@@ -9,6 +9,7 @@ pub mod mio0;
 pub mod mutation;
 pub mod rom;
 pub mod segments;
+pub mod service;
 pub mod texture;
 pub mod warps;
 
@@ -53,6 +54,11 @@ pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
 pub use segments::{
     find_segment_02, is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented,
     Segment02Info, SegmentBank, SegmentBanks, SEG02_DEFAULT_LOCATION,
+};
+pub use service::{
+    open_rom, DumpEntry, DumpOptions, LevelInfo, LevelObject, LevelWarp, LoadedLevel, ObjectEntry,
+    ObjectKind, ObjectRef, RomMetadata, RomSession, ScriptDump, ScriptKind, ServiceError,
+    ServiceResult, TextureInfo, WarpEntry, WarpKind, WarpRef,
 };
 pub use texture::{
     bits_for_format_byte, decode_texture, encode_ci, encode_texture, format_to_string,

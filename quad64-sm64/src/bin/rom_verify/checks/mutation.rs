@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 const KINDS: [&str; 6] = ["O", "M", "S", "W", "P", "I"];
 
-fn mutate_regular(d: &mut ObjectData, k: usize) {
+pub(super) fn mutate_regular(d: &mut ObjectData, k: usize) {
     if k % 5 == 0 {
         d.set_all_acts(true);
     } else {
@@ -26,7 +26,7 @@ fn mutate_regular(d: &mut ObjectData, k: usize) {
     xor_common(d);
 }
 
-fn mutate_placed(preset_id: &mut u16, d: &mut ObjectData, k: usize) {
+pub(super) fn mutate_placed(preset_id: &mut u16, d: &mut ObjectData, k: usize) {
     *preset_id = (*preset_id ^ (k as u16 & 0x3F)) & 0x1FF;
     d.model_id ^= 0x5A;
     d.position[0] ^= 0x1234;
