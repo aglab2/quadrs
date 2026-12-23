@@ -1,6 +1,6 @@
 use crate::levelscript::{CommandKind, LEVEL_IDS, LevelScript, parse_level_script_with};
 use crate::rom::RomDescriptor;
-use crate::segments::SegmentBanks;
+use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -243,7 +243,8 @@ pub fn parse_level_warps_with(
     level_id: u16,
 ) -> Result<Vec<AreaWarps>> {
     banks.clear_level();
-    let script = parse_level_script_with(rom, banks, level_id, 0x15, 0)?;
+    let (segment, offset) = split_segmented(banks.script_entry());
+    let script = parse_level_script_with(rom, banks, level_id, segment, offset)?;
     warps_from_script(&script)
 }
 

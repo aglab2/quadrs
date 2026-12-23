@@ -587,7 +587,7 @@ mod tests {
             0x13,
             SegmentBank {
                 rom_start: 0x1000,
-                is_mio0: false,
+                is_compressed: false,
                 data: Arc::new(data),
             },
             None,

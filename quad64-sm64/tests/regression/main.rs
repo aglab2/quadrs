@@ -413,7 +413,7 @@ fn segments_02_and_15_keep_their_startup_banks_across_levels() {
             assert_eq!(
                 vec![
                     format!("{:08X}", bank.rom_start),
-                    u8::from(bank.is_mio0).to_string(),
+                    u8::from(bank.is_compressed).to_string(),
                     bank.data.len().to_string(),
                     sha1_hex(&bank.data),
                 ],

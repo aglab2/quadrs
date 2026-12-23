@@ -577,7 +577,8 @@ pub fn parse_level_geo_layouts(
     level_id: u16,
 ) -> Result<Vec<LevelGeoLayout>> {
     let mut scratch = banks.clone();
-    let script = parse_level_script_with(rom, &mut scratch, level_id, 0x15, 0)?;
+    let (segment, offset) = split_segmented(banks.script_entry());
+    let script = parse_level_script_with(rom, &mut scratch, level_id, segment, offset)?;
     let mut replay = Replay {
         rom,
         banks,
@@ -616,7 +617,7 @@ impl Replay<'_> {
                     )?;
                 }
                 CommandKind::LoadMio0(load) | CommandKind::LoadMio0Texture(load) => {
-                    self.banks.load_mio0_if_valid(
+                    self.banks.load_compressed(
                         self.rom,
                         load.segment,
                         load.rom_start,
@@ -705,7 +706,7 @@ mod tests {
             segment,
             SegmentBank {
                 rom_start,
-                is_mio0: false,
+                is_compressed: false,
                 data: Arc::new(data),
             },
             None,

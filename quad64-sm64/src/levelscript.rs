@@ -780,7 +780,9 @@ impl LevelScript {
 }
 
 pub fn parse_level_script(rom: &RomDescriptor, level_id: u16) -> Result<LevelScript> {
-    parse_level_script_from(&rom.data, rom.region, level_id, 0x15, 0)
+    let mut banks = SegmentBanks::for_rom(rom)?;
+    let (segment, offset) = split_segmented(banks.script_entry());
+    parse_level_script_with(&rom.data, &mut banks, level_id, segment, offset)
 }
 
 pub fn parse_level_script_from(
@@ -958,7 +960,7 @@ impl Walker<'_> {
                     rom_address = self.rom_address(seg, off, area);
                 }
                 CommandKind::LoadMio0(load) | CommandKind::LoadMio0Texture(load) => {
-                    self.banks.load_mio0_if_valid(
+                    self.banks.load_compressed(
                         self.rom,
                         load.segment,
                         load.rom_start,

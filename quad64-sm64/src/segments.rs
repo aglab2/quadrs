@@ -1,4 +1,6 @@
 use crate::assembly::find_jals_in_function;
+use crate::decomp::{DecompLayout, is_compressed};
+use crate::lz4t::{decode_lz4t, is_lz4t};
 use crate::mio0::decode_mio0;
 use crate::rom::{RomDescriptor, RomRegion};
 use quad64_core::{Quad64CoreError, Result};
@@ -6,12 +8,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const SEG02_DEFAULT_LOCATION: (u32, u32) = (0x108A40, 0x114750);
-const MIO0_MAGIC: u32 = 0x4D49_4F30;
+pub const MIO0_MAGIC: [u8; 4] = *b"MIO0";
+pub const LEVEL_SCRIPT_START: u32 = 0x1500_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentBank {
     pub rom_start: u32,
-    pub is_mio0: bool,
+    pub is_compressed: bool,
     pub data: Arc<Vec<u8>>,
 }
 
@@ -26,6 +29,7 @@ pub struct Segment02Info {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SegmentBanks {
+    decomp: Option<DecompLayout>,
     global: BTreeMap<u8, SegmentBank>,
     per_area: BTreeMap<u8, BTreeMap<u8, SegmentBank>>,
 }
@@ -70,7 +74,7 @@ pub fn find_segment_02(rom: &[u8], region: RomRegion) -> Result<Segment02Info> {
         }
         info.rom_start = a1;
         info.rom_end = a2;
-        if read_u32(rom, a1 as usize)? == MIO0_MAGIC {
+        if read_u32(rom, a1 as usize)?.to_be_bytes() == MIO0_MAGIC {
             info.is_mio0 = true;
             let comp = read_u32(rom, a1 as usize + 0x8)? as i32;
             let uncomp = read_u32(rom, a1 as usize + 0xC)? as i32;
@@ -100,6 +104,12 @@ impl SegmentBanks {
 
     pub fn for_rom_bytes(rom: &[u8], region: RomRegion) -> Result<Self> {
         let mut banks = Self::new();
+        if let Some(layout) = DecompLayout::detect(rom)? {
+            banks.decomp = Some(layout);
+            banks.load_raw(rom, 0x15, layout.scripts.0, layout.scripts.1, None)?;
+            banks.load_compressed(rom, 0x02, layout.segment_02.0, layout.segment_02.1)?;
+            return Ok(banks);
+        }
         let (start, end) = seg15_location(rom, region)?;
         banks.load_raw(rom, 0x15, start, end, None)?;
         let seg02 = find_segment_02(rom, region)?;
@@ -117,6 +127,14 @@ impl SegmentBanks {
             banks.load_raw(rom, 0x02, seg02.rom_start, seg02.rom_end, None)?;
         }
         Ok(banks)
+    }
+
+    pub fn decomp(&self) -> Option<&DecompLayout> {
+        self.decomp.as_ref()
+    }
+
+    pub fn script_entry(&self) -> u32 {
+        self.decomp.map_or(LEVEL_SCRIPT_START, |d| d.script_entry)
     }
 
     pub fn insert(&mut self, segment: u8, bank: SegmentBank, area: Option<u8>) {
@@ -151,7 +169,7 @@ impl SegmentBanks {
             segment,
             SegmentBank {
                 rom_start: start,
-                is_mio0: false,
+                is_compressed: false,
                 data: Arc::new(data.to_vec()),
             },
             area,
@@ -176,7 +194,7 @@ impl SegmentBanks {
         let from = (start as usize).min(rom.len());
         let to = (end as usize).min(rom.len());
         let data = decode_mio0(&rom[from..to])?;
-        let (rom_start, is_mio0) = if fake {
+        let (rom_start, is_compressed) = if fake {
             (start.wrapping_add(uncompressed_offset), false)
         } else {
             (0, true)
@@ -185,7 +203,7 @@ impl SegmentBanks {
             segment,
             SegmentBank {
                 rom_start,
-                is_mio0,
+                is_compressed,
                 data: Arc::new(data),
             },
             area,
@@ -193,19 +211,31 @@ impl SegmentBanks {
         Ok(())
     }
 
-    pub fn load_mio0_if_valid(
-        &mut self,
-        rom: &[u8],
-        segment: u8,
-        start: u32,
-        end: u32,
-    ) -> Result<()> {
+    pub fn load_compressed(&mut self, rom: &[u8], segment: u8, start: u32, end: u32) -> Result<()> {
         let s = start as usize;
         let Some(header) = rom.get(s..s + 0x10) else {
             return Ok(());
         };
-        if header[0..4] != *b"MIO0" {
+        if is_lz4t(header) {
+            let data = decode_lz4t(&rom[s..(end as usize).clamp(s, rom.len())])?;
+            self.insert(
+                segment,
+                SegmentBank {
+                    rom_start: 0,
+                    is_compressed: true,
+                    data: Arc::new(data),
+                },
+                None,
+            );
             return Ok(());
+        }
+        if !is_compressed(header) {
+            return match self.decomp {
+                Some(_) if start < end => Err(Quad64CoreError::UnsupportedFormat(format!(
+                    "compression of segment 0x{segment:02X} at 0x{start:X}"
+                ))),
+                _ => Ok(()),
+            };
         }
         let comp = i32::from_be_bytes([header[8], header[9], header[10], header[11]]);
         let uncomp = i32::from_be_bytes([header[12], header[13], header[14], header[15]]);
@@ -239,8 +269,8 @@ impl SegmentBanks {
         self.bank(segment, area).is_some()
     }
 
-    pub fn is_mio0(&self, segment: u8, area: Option<u8>) -> bool {
-        self.bank(segment, area).is_some_and(|b| b.is_mio0)
+    pub fn is_compressed(&self, segment: u8, area: Option<u8>) -> bool {
+        self.bank(segment, area).is_some_and(|b| b.is_compressed)
     }
 
     pub fn segment_start(&self, segment: u8, area: Option<u8>) -> u32 {
@@ -251,7 +281,7 @@ impl SegmentBanks {
         let bank = self
             .bank(segment, area)
             .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
-        if bank.is_mio0 {
+        if bank.is_compressed {
             return Err(Quad64CoreError::CompressedSegment { segment });
         }
         Ok(bank.rom_start.wrapping_add(offset))
@@ -398,7 +428,7 @@ mod tests {
         let mut rom = vec![0u8; 0x10 + enc.len() + 0x10];
         rom[0x10..0x10 + enc.len()].copy_from_slice(&enc);
         let mut b = SegmentBanks::new();
-        b.load_mio0_if_valid(&rom, 0x08, 0x10, 0x10 + enc.len() as u32)
+        b.load_compressed(&rom, 0x08, 0x10, 0x10 + enc.len() as u32)
             .unwrap();
         assert_eq!(b.data(0x08, None).unwrap().as_slice(), payload.as_slice());
         assert!(matches!(
@@ -414,8 +444,8 @@ mod tests {
         fake[0x34..0x38].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
         fake[0x30] = 0xF0;
         let mut b = SegmentBanks::new();
-        b.load_mio0_if_valid(&fake, 0x08, 0x20, 0x40).unwrap();
-        assert!(!b.is_mio0(0x08, None));
+        b.load_compressed(&fake, 0x08, 0x20, 0x40).unwrap();
+        assert!(!b.is_compressed(0x08, None));
         assert_eq!(b.resolve(0x0800_0000, None).unwrap(), 0x34);
     }
 
@@ -423,7 +453,7 @@ mod tests {
     fn non_mio0_data_is_skipped_by_checked_loader() {
         let rom = rom();
         let mut b = SegmentBanks::new();
-        b.load_mio0_if_valid(&rom, 0x08, 0x10, 0x100).unwrap();
+        b.load_compressed(&rom, 0x08, 0x10, 0x100).unwrap();
         assert!(!b.is_loaded(0x08, None));
     }
 

@@ -374,8 +374,10 @@ pub fn parse_level_from(
         presets_10: Vec::new(),
         presets_12: Vec::new(),
     };
-    let script =
-        parse_level_script_visit(rom, banks, level_id, 0x15, 0, &mut |v| builder.visit(v))?;
+    let (segment, offset) = split_segmented(banks.script_entry());
+    let script = parse_level_script_visit(rom, banks, level_id, segment, offset, &mut |v| {
+        builder.visit(v)
+    })?;
     let current_area_id = builder
         .areas
         .first()

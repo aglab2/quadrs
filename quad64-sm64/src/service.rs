@@ -530,7 +530,9 @@ pub struct RomSession {
 
 fn discover_extra_level_ids(rom: &[u8], base_banks: &SegmentBanks) -> Vec<u16> {
     let mut banks = base_banks.clone();
-    let Ok(script) = parse_level_script_with(rom, &mut banks, STARTUP_LEVEL, 0x15, 0) else {
+    let (segment, offset) = split_segmented(banks.script_entry());
+    let Ok(script) = parse_level_script_with(rom, &mut banks, STARTUP_LEVEL, segment, offset)
+    else {
         return Vec::new();
     };
     script
@@ -967,7 +969,7 @@ impl RomSession {
         }
         let (banks, area) = self.texture_banks();
         let (segment, _) = split_segmented(address);
-        if banks.is_mio0(segment, area) {
+        if banks.is_compressed(segment, area) {
             return Err(ServiceError::CompressedTexture(address));
         }
         let rom_address = banks.resolve(address, area)?;

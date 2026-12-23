@@ -23,6 +23,17 @@ Exit 0 = all pass. A missing golden file is a FAIL, never a skip.
 
 `mio0` is the worked example: read `tools/oracle/mio0/Oracle.cs` and `checks/mio0.rs` side by side.
 
+## Decomp ROMs
+
+The original C# code cannot open HackerSM64 ROMs, so the `decomp` areas use the build that produced the ROM as
+the oracle: linker symbols from `sm64.elf` and the uncompressed files next to every packed segment. The ROM is
+`$QUAD64_DECOMP_ROM`, else `HackerSM64/build/us_n64/sm64.z64`. Golden data belongs to one exact build (its first row
+is the ROM's sha1), so regenerate it after rebuilding (needs `mips-linux-gnu-nm`):
+
+```bash
+python3 tools/oracle/decomp/oracle.py HackerSM64/build/us_n64 > quad64-sm64/golden/decomp.tsv
+```
+
 ## Golden regression suite (`cargo test -p quad64-sm64 --test regression`)
 
 ROM fixtures are supplied out-of-band and never committed. The suite looks for them in:

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 fn bank_row(bank: &SegmentBank, resolved: Option<u32>) -> Vec<String> {
     let mut row = vec![
         format!("{:08X}", bank.rom_start),
-        u8::from(bank.is_mio0).to_string(),
+        u8::from(bank.is_compressed).to_string(),
         bank.data.len().to_string(),
         sha1_hex(&bank.data),
     ];

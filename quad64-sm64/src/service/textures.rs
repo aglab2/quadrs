@@ -362,7 +362,7 @@ impl ScriptSegments<'_> {
                 }
                 0x18 | 0x1A if word(4) < word(8) => {
                     self.banks
-                        .load_mio0_if_valid(self.rom, cmd[3], word(4), word(8))?;
+                        .load_compressed(self.rom, cmd[3], word(4), word(8))?;
                 }
                 _ => {}
             }

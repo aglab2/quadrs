@@ -298,7 +298,7 @@ fn bank_row(s: &mut RomSession, level: u16, segment: u8) -> CaseResult<Vec<Strin
         .ok_or_else(|| format!("segment 0x{segment:02X} is not loaded"))?;
     Ok(vec![
         format!("{:08X}", bank.rom_start),
-        u8::from(bank.is_mio0).to_string(),
+        u8::from(bank.is_compressed).to_string(),
         bank.data.len().to_string(),
         sha1_hex(&bank.data),
     ])

@@ -34,6 +34,25 @@ impl Ctx {
         self.check(name, ok, || format!("got {got:?}, want {want:?}"));
     }
 
+    /// The decomp ROM: `$QUAD64_DECOMP_ROM`, else the HackerSM64 build in the repo root.
+    pub fn decomp_rom(&mut self) -> Option<Vec<u8>> {
+        let path = std::env::var_os("QUAD64_DECOMP_ROM")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../HackerSM64/build/us_n64/sm64.z64"
+                ))
+            });
+        match std::fs::read(&path) {
+            Ok(rom) => Some(rom),
+            Err(e) => {
+                self.check("decomp ROM", false, || format!("{}: {e}", path.display()));
+                None
+            }
+        }
+    }
+
     /// Load `golden/<name>.tsv` produced by `tools/oracle/gen_golden.sh <name> <rom>`.
     /// Returns rows split on tabs, keyed by the first column. A missing file is a hard FAIL
     /// (never a silent skip): it means the check was added without generating its golden data.
