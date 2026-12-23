@@ -28,7 +28,7 @@ pub struct BehaviorNames {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectCombo {
     pub name: String,
-    pub model_id: u8,
+    pub model_id: u16,
     pub model_address: u32,
     pub behavior: u32,
     pub behavior_name: String,
@@ -82,8 +82,8 @@ fn parse_u32(s: &str) -> Result<u32> {
     parse_number(s, |h| u32::from_str_radix(h, 16), |d| d.parse())
 }
 
-fn parse_u8(s: &str) -> Result<u8> {
-    parse_number(s, |h| u8::from_str_radix(h, 16), |d| d.parse())
+fn parse_u16(s: &str) -> Result<u16> {
+    parse_number(s, |h| u16::from_str_radix(h, 16), |d| d.parse())
 }
 
 fn token_string(v: &Value) -> String {
@@ -189,7 +189,7 @@ impl ObjectCombos {
             let opt = |k: &str| e.get(k).map(token_string);
             entries.push(ObjectCombo {
                 name: token_string(name),
-                model_id: parse_u8(&token_string(model_id))?,
+                model_id: parse_u16(&token_string(model_id))?,
                 model_address: parse_u32(&token_string(model_address))?,
                 behavior,
                 behavior_name: names.name_or_undefined(behavior).to_string(),
@@ -233,7 +233,11 @@ impl ObjectCombos {
         self.entries.iter().filter(move |c| c.behavior == behavior)
     }
 
-    pub fn by_model(&self, model_id: u8, model_address: u32) -> impl Iterator<Item = &ObjectCombo> {
+    pub fn by_model(
+        &self,
+        model_id: u16,
+        model_address: u32,
+    ) -> impl Iterator<Item = &ObjectCombo> {
         self.entries
             .iter()
             .filter(move |c| c.model_id == model_id && c.model_address == model_address)
@@ -243,7 +247,7 @@ impl ObjectCombos {
         self.entries.iter().filter(|c| c.model_id == 0)
     }
 
-    pub fn find(&self, model_id: u8, model_address: u32, behavior: u32) -> Option<&ObjectCombo> {
+    pub fn find(&self, model_id: u16, model_address: u32, behavior: u32) -> Option<&ObjectCombo> {
         self.entries.iter().find(|c| {
             c.model_id == model_id && c.behavior == behavior && c.model_address == model_address
         })
@@ -272,7 +276,7 @@ impl ObjectCombos {
     pub fn rename(
         &mut self,
         names: &BehaviorNames,
-        model_id: u8,
+        model_id: u16,
         model_address: u32,
         behavior: u32,
         name: &str,
@@ -329,7 +333,7 @@ impl ObjectCombos {
     }
 }
 
-pub fn undefined_combo_name(model_id: u8, behavior: u32) -> String {
+pub fn undefined_combo_name(model_id: u16, behavior: u32) -> String {
     format!("Undefined Combo (0x{model_id:02X}, 0x{behavior:08X})")
 }
 

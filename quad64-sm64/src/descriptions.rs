@@ -1,3 +1,4 @@
+use crate::levelscript::LevelScript;
 use crate::service::ScriptKind;
 use crate::texture::format_to_string;
 use std::fmt::Write as _;
@@ -58,6 +59,7 @@ fn condition(operation: u8, argument: u32, inverse: bool) -> String {
 #[derive(Debug, Clone)]
 pub struct LevelScriptDescriber {
     level_id: u16,
+    decomp: bool,
     current_area: u16,
     areas: Vec<u16>,
 }
@@ -66,8 +68,16 @@ impl LevelScriptDescriber {
     pub fn new(level_id: u16) -> Self {
         Self {
             level_id,
+            decomp: false,
             current_area: 1,
             areas: Vec::new(),
+        }
+    }
+
+    pub fn for_script(script: &LevelScript) -> Self {
+        Self {
+            decomp: script.decomp,
+            ..Self::new(script.level_id)
         }
     }
 
@@ -80,7 +90,11 @@ impl LevelScriptDescriber {
     }
 
     pub fn describe(&mut self, command: &[u8]) -> String {
-        let text = self.text(command);
+        let text = self
+            .decomp
+            .then(|| decomp_level_text(command))
+            .flatten()
+            .or_else(|| self.text(command));
         if let (Some(0x1F), Some(area)) = (byte(command, 0), byte(command, 2)) {
             self.current_area = area as u16;
             self.areas.push(area as u16);
@@ -278,6 +292,61 @@ impl LevelScriptDescriber {
             _ => None,
         }
     }
+}
+
+fn decomp_level_text(c: &[u8]) -> Option<String> {
+    let variable = |id| match id {
+        0 => "save file",
+        1 => "course",
+        2 => "act",
+        3 => "level",
+        4 => "area",
+        _ => "unknown variable",
+    };
+    Some(match byte(c, 0)? {
+        0x18 | 0x1A => format!(
+            "Load Segment 0x{:02X} from compressed data at ROM addr 0x{:08X} to 0x{:08X}",
+            byte(c, 3)?,
+            word(c, 4)?,
+            word(c, 8)?
+        ),
+        0x21 => format!(
+            "Define Model ID 0x{:02X}; Load Fast3D from 0x{:08X}",
+            half(c, 10)?,
+            word(c, 4)?
+        ),
+        0x22 => format!(
+            "Define Model ID 0x{:02X}; Load Geometry layout from 0x{:08X}",
+            half(c, 2)?,
+            word(c, 4)?
+        ),
+        0x28 => format!(
+            "Define Instant warp (To area {},Teleport ({},{},{}), Trigger = collision id 0x{:02X})",
+            byte(c, 3)?,
+            word(c, 4)? as i32,
+            word(c, 8)? as i32,
+            word(c, 12)? as i32,
+            byte(c, 2)? as u32 + 0x1B
+        ),
+        0x36 => format!("Set music (Seq = 0x{:02X})", half(c, 6)?),
+        0x3C if byte(c, 2)? == 0 => {
+            format!("Set the current {} to script_accum", variable(byte(c, 3)?))
+        }
+        0x3C => format!("Set script_accum to the current {}", variable(byte(c, 3)?)),
+        0x3D => "Define a lighting volume".into(),
+        0x3E => format!(
+            "Use the sky background at ROM addr 0x{:08X} to 0x{:08X} in area {}",
+            word(c, 4)?,
+            word(c, 8)?,
+            half(c, 2)?
+        ),
+        0x3F => format!(
+            "Set echo (console = {}, emulator = {})",
+            byte(c, 2)?,
+            byte(c, 3)?
+        ),
+        _ => return None,
+    })
 }
 
 pub fn describe_geo_command(command: &[u8]) -> String {

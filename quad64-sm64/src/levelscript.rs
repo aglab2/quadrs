@@ -37,6 +37,9 @@ pub const LEVEL_IDS: [(&str, u16); 31] = [
     ("[SlC] Peach's Secret Slide", 0x1B),
 ];
 
+pub(crate) const WIDE_OBJECT: usize = 0x1C;
+pub(crate) const WIDE_INSTANT_WARP: usize = 0x10;
+pub(crate) const WIDE_MODEL_FROM_DL: usize = 0x0C;
 const MAX_SCRIPT_DEPTH: usize = 256;
 const PER_AREA_BANK_MAGIC: u32 = 0x4BC9_189A;
 
@@ -150,14 +153,14 @@ pub enum CommandKind {
     },
     Object {
         acts: u8,
-        model: u8,
+        model: u16,
         position: [i16; 3],
         rotation: [i16; 3],
         behavior_params: [u8; 4],
         behavior: u32,
     },
     Mario {
-        model: u8,
+        model: u16,
         behavior_arg: u32,
         behavior: u32,
     },
@@ -166,7 +169,7 @@ pub enum CommandKind {
     InstantWarp {
         trigger: u8,
         dest_area: u8,
-        displacement: [i16; 3],
+        displacement: [i32; 3],
     },
     MarioStart {
         area: u8,
@@ -197,6 +200,11 @@ pub enum CommandKind {
     },
     SetBackgroundMusic {
         preset: u16,
+        sequence: u16,
+    },
+    SetBackgroundMusicWithReverb {
+        preset: u16,
+        reverb: [u8; 2],
         sequence: u16,
     },
     SetMenuMusic {
@@ -269,7 +277,7 @@ impl CommandKind {
             Nop => 0x32,
             Transition { .. } => 0x33,
             Blackout { .. } => 0x34,
-            SetBackgroundMusic { .. } => 0x36,
+            SetBackgroundMusic { .. } | SetBackgroundMusicWithReverb { .. } => 0x36,
             SetMenuMusic { .. } => 0x37,
             MacroObjects { .. } => 0x39,
             JetStream { .. } => 0x3B,
@@ -280,7 +288,20 @@ impl CommandKind {
     pub fn min_len(&self) -> usize {
         match self {
             CommandKind::Unknown { data, .. } => data.len() + 2,
+            CommandKind::SetBackgroundMusicWithReverb { .. } => 8,
             other => typed_min_len(other.opcode()).unwrap_or(4),
+        }
+    }
+
+    fn decode_decomp(cmd: &[u8]) -> Self {
+        let r = Reader(cmd);
+        match cmd[0] {
+            0x36 if cmd.len() >= 8 => Self::SetBackgroundMusicWithReverb {
+                preset: r.u16(2),
+                reverb: [r.u8(4), r.u8(5)],
+                sequence: r.u16(6),
+            },
+            _ => Self::decode(cmd),
         }
     }
 
@@ -370,7 +391,11 @@ impl CommandKind {
             },
             0x20 => EndArea,
             0x21 => LoadModelFromDl {
-                model: r.u16(2),
+                model: r.u16(if cmd.len() >= WIDE_MODEL_FROM_DL {
+                    10
+                } else {
+                    2
+                }),
                 display_list: r.u32(4),
             },
             0x22 => LoadModelFromGeo {
@@ -379,14 +404,18 @@ impl CommandKind {
             },
             0x24 => Object {
                 acts: r.u8(2),
-                model: r.u8(3),
+                model: if cmd.len() >= WIDE_OBJECT {
+                    r.u32(24) as u16
+                } else {
+                    r.u8(3) as u16
+                },
                 position: r.vec3(4),
                 rotation: r.vec3(10),
                 behavior_params: [r.u8(16), r.u8(17), r.u8(18), r.u8(19)],
                 behavior: r.u32(20),
             },
             0x25 => Mario {
-                model: r.u8(3),
+                model: r.u16(2),
                 behavior_arg: r.u32(4),
                 behavior: r.u32(8),
             },
@@ -395,7 +424,11 @@ impl CommandKind {
             0x28 => InstantWarp {
                 trigger: r.u8(2),
                 dest_area: r.u8(3),
-                displacement: r.vec3(4),
+                displacement: if cmd.len() >= WIDE_INSTANT_WARP {
+                    [4, 8, 12].map(|o| r.u32(o) as i32)
+                } else {
+                    r.vec3(4).map(i32::from)
+                },
             },
             0x2B => MarioStart {
                 area: r.u8(2),
@@ -487,9 +520,17 @@ impl CommandKind {
             }
             LoadModelFromDl {
                 model,
-                display_list: address,
+                display_list,
+            } => {
+                let at = if w.0.len() >= WIDE_MODEL_FROM_DL {
+                    10
+                } else {
+                    2
+                };
+                w.u16(at, *model);
+                w.u32(4, *display_list);
             }
-            | LoadModelFromGeo {
+            LoadModelFromGeo {
                 model,
                 geo_layout: address,
             } => {
@@ -505,7 +546,11 @@ impl CommandKind {
                 behavior,
             } => {
                 w.u8(2, *acts);
-                w.u8(3, *model);
+                if w.0.len() >= WIDE_OBJECT {
+                    w.u32(24, *model as u32);
+                } else {
+                    w.u8(3, *model as u8);
+                }
                 w.vec3(4, position);
                 w.vec3(10, rotation);
                 for (i, p) in behavior_params.iter().enumerate() {
@@ -518,7 +563,7 @@ impl CommandKind {
                 behavior_arg,
                 behavior,
             } => {
-                w.u8(3, *model);
+                w.u16(2, *model);
                 w.u32(4, *behavior_arg);
                 w.u32(8, *behavior);
             }
@@ -530,7 +575,13 @@ impl CommandKind {
             } => {
                 w.u8(2, *trigger);
                 w.u8(3, *dest_area);
-                w.vec3(4, displacement);
+                if w.0.len() >= WIDE_INSTANT_WARP {
+                    for (i, v) in displacement.iter().enumerate() {
+                        w.u32(4 + 4 * i, *v as u32);
+                    }
+                } else {
+                    w.vec3(4, &displacement.map(|v| v as i16));
+                }
             }
             MarioStart {
                 area,
@@ -564,6 +615,16 @@ impl CommandKind {
             SetBackgroundMusic { preset, sequence } => {
                 w.u16(2, *preset);
                 w.u16(4, *sequence);
+            }
+            SetBackgroundMusicWithReverb {
+                preset,
+                reverb,
+                sequence,
+            } => {
+                w.u16(2, *preset);
+                w.u8(4, reverb[0]);
+                w.u8(5, reverb[1]);
+                w.u16(6, *sequence);
             }
             SetMenuMusic { sequence } => w.u16(2, *sequence),
             JetStream {
@@ -680,6 +741,12 @@ impl LevelScriptCommand {
         })
     }
 
+    pub fn parse_decomp(bytes: &[u8]) -> Result<Self> {
+        let mut command = Self::parse(bytes)?;
+        command.kind = CommandKind::decode_decomp(bytes);
+        Ok(command)
+    }
+
     pub fn opcode(&self) -> u8 {
         self.kind.opcode()
     }
@@ -744,6 +811,8 @@ pub struct LevelScriptNode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelScript {
     pub level_id: u16,
+    #[serde(default)]
+    pub decomp: bool,
     pub nodes: Vec<LevelScriptNode>,
 }
 
@@ -830,7 +899,11 @@ pub fn parse_level_script_visit(
     };
     let mut nodes = Vec::new();
     walker.parse(segment, offset, &mut nodes)?;
-    Ok(LevelScript { level_id, nodes })
+    Ok(LevelScript {
+        level_id,
+        decomp: banks.decomp().is_some(),
+        nodes,
+    })
 }
 
 fn read_u32(data: &[u8], o: usize) -> Result<u32> {
@@ -904,7 +977,11 @@ impl Walker<'_> {
                 )));
             }
             let cmd = &data[o..(o + len as usize).min(data.len())];
-            let command = LevelScriptCommand::parse(cmd)?;
+            let command = if self.banks.decomp().is_some() {
+                LevelScriptCommand::parse_decomp(cmd)?
+            } else {
+                LevelScriptCommand::parse(cmd)?
+            };
             let seg_address = (seg as u32) << 24 | off;
             (self.visit)(CommandVisit {
                 banks: self.banks,
@@ -1185,5 +1262,58 @@ mod tests {
     fn zero_length_command_is_an_error() {
         let rom = synthetic_rom(0x50, 0x28CEE0, &[0x1D, 0x00], &[]);
         assert!(parse_level_script_from(&rom, RomRegion::Europe, 1, 0x15, 0).is_err());
+    }
+
+    #[test]
+    fn decomp_commands_round_trip() {
+        let object = [
+            0x24, 0x1C, 0x3F, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 1, 2, 3, 4, 0x13, 0, 1, 0, 0,
+            0, 0x12, 0x34,
+        ];
+        let warp = [
+            0x28, 0x10, 1, 2, 0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFE, 0, 0, 0, 5,
+        ];
+        let model = [0x21, 0x0C, 0, 0, 0x04, 0, 0, 0x10, 0, 4, 0x01, 0x23];
+        let geo = [0x22, 0x08, 0x01, 0x23, 0x0C, 0, 0, 0];
+        let music = [0x36, 0x08, 0, 1, 2, 3, 0, 9];
+        let kinds: Vec<CommandKind> = [&object[..], &warp, &model, &geo, &music]
+            .into_iter()
+            .map(|raw| {
+                let c = LevelScriptCommand::parse_decomp(raw).unwrap();
+                assert_eq!(c.to_bytes(), raw);
+                c.kind
+            })
+            .collect();
+        assert!(matches!(
+            kinds[0],
+            CommandKind::Object {
+                model: 0x1234,
+                acts: 0x3F,
+                ..
+            }
+        ));
+        assert!(matches!(
+            kinds[1],
+            CommandKind::InstantWarp {
+                displacement: [0x10000, -2, 5],
+                ..
+            }
+        ));
+        assert!(matches!(
+            kinds[2],
+            CommandKind::LoadModelFromDl { model: 0x123, .. }
+        ));
+        assert!(matches!(
+            kinds[3],
+            CommandKind::LoadModelFromGeo { model: 0x123, .. }
+        ));
+        assert!(matches!(
+            kinds[4],
+            CommandKind::SetBackgroundMusicWithReverb {
+                preset: 1,
+                reverb: [2, 3],
+                sequence: 9
+            }
+        ));
     }
 }

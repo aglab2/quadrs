@@ -105,8 +105,8 @@ pub struct DumpArgs {
     #[arg(long, value_parser = parse_hex_u8, conflicts_with = "model")]
     pub area: Option<u8>,
     /// Model ID (hex) for geo/fast3d
-    #[arg(long, value_parser = parse_hex_u8)]
-    pub model: Option<u8>,
+    #[arg(long, value_parser = parse_hex_u16)]
+    pub model: Option<u16>,
     /// Fast3D display list index (decimal); default dumps every display list of the source
     #[arg(long)]
     pub dl: Option<usize>,
@@ -126,6 +126,10 @@ pub struct DumpArgs {
 
 fn parse_hex_u8(s: &str) -> Result<u8, String> {
     u8::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| format!("{s:?}: {e}"))
+}
+
+fn parse_hex_u16(s: &str) -> Result<u16, String> {
+    u16::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| format!("{s:?}: {e}"))
 }
 
 fn parse_hex_u32(s: &str) -> Result<u32, String> {

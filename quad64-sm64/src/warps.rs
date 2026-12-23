@@ -1,4 +1,6 @@
-use crate::levelscript::{CommandKind, LEVEL_IDS, LevelScript, parse_level_script_with};
+use crate::levelscript::{
+    CommandKind, LEVEL_IDS, LevelScript, WIDE_INSTANT_WARP, parse_level_script_with,
+};
 use crate::rom::RomDescriptor;
 use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
@@ -27,7 +29,8 @@ pub struct PaintingWarp {
 pub struct InstantWarp {
     pub trigger_id: u8,
     pub to_area: u8,
-    pub teleport: [i16; 3],
+    pub teleport: [i32; 3],
+    pub wide: bool,
     pub rom_address: Option<u32>,
 }
 
@@ -113,11 +116,18 @@ impl InstantWarp {
 
     pub fn from_command(cmd: &[u8], rom_address: Option<u32>) -> Result<Self> {
         let b = command::<10>(cmd, Self::OPCODE)?;
-        let h = |o: usize| i16::from_be_bytes([b[o], b[o + 1]]);
+        let wide = cmd.len() >= WIDE_INSTANT_WARP;
+        let h = |o: usize| i16::from_be_bytes([b[o], b[o + 1]]) as i32;
+        let w = |o: usize| i32::from_be_bytes([cmd[o], cmd[o + 1], cmd[o + 2], cmd[o + 3]]);
         Ok(Self {
             trigger_id: b[2],
             to_area: b[3],
-            teleport: [h(4), h(6), h(8)],
+            teleport: if wide {
+                [w(4), w(8), w(12)]
+            } else {
+                [h(4), h(6), h(8)]
+            },
+            wide,
             rom_address,
         })
     }
@@ -126,12 +136,24 @@ impl InstantWarp {
         cmd[2] = self.trigger_id;
         cmd[3] = self.to_area;
         for (i, v) in self.teleport.iter().enumerate() {
-            cmd[4 + 2 * i..6 + 2 * i].copy_from_slice(&v.to_be_bytes());
+            if self.wide {
+                cmd[4 + 4 * i..8 + 4 * i].copy_from_slice(&v.to_be_bytes());
+            } else {
+                cmd[4 + 2 * i..6 + 2 * i].copy_from_slice(&(*v as i16).to_be_bytes());
+            }
         }
     }
 
+    pub fn encoded_len(&self) -> usize {
+        if self.wide { WIDE_INSTANT_WARP } else { 10 }
+    }
+
+    pub fn fits(&self) -> bool {
+        self.wide || self.teleport.iter().all(|v| i16::try_from(*v).is_ok())
+    }
+
     pub fn write_to(&self, rom: &mut [u8]) -> Result<()> {
-        if let Some(dst) = rom_slice(rom, self.rom_address, 10)? {
+        if let Some(dst) = rom_slice(rom, self.rom_address, self.encoded_len())? {
             self.encode_into(dst);
         }
         Ok(())
@@ -300,7 +322,7 @@ mod tests {
             0x28, 0x0C, 0x00, 0x01, 0xFC, 0x18, 0x00, 0x64, 0x80, 0x00, 0x00, 0x00,
         ];
         let i = InstantWarp::from_command(&raw, Some(0)).unwrap();
-        assert_eq!(i.teleport, [-1000, 100, i16::MIN]);
+        assert_eq!(i.teleport, [-1000, 100, i16::MIN.into()]);
         assert_eq!(i.collision_trigger(), 0x1B);
         let mut out = raw;
         i.encode_into(&mut out);

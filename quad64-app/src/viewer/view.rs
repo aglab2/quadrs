@@ -126,7 +126,7 @@ pub fn object_transform(data: &ObjectData, scale: f32) -> Mat4 {
         * Mat4::from_scale(Vec3::splat(scale))
 }
 
-pub fn object_bounds(scene: &Scene, model_id: u8) -> Bounds {
+pub fn object_bounds(scene: &Scene, model_id: u16) -> Bounds {
     scene
         .object_model(model_id)
         .map_or(DEFAULT_BOX, |(_, model)| Bounds {

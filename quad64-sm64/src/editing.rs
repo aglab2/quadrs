@@ -10,7 +10,7 @@ pub struct PresetChoice {
     pub preset: PresetMacroEntry,
 }
 
-fn model_id_of(source: ModelSource) -> Option<u8> {
+fn model_id_of(source: ModelSource) -> Option<u16> {
     match source {
         ModelSource::Area(_) => None,
         ModelSource::GeoModel(id) | ModelSource::DisplayListModel(id) => Some(id),
@@ -18,7 +18,7 @@ fn model_id_of(source: ModelSource) -> Option<u8> {
 }
 
 impl LoadedLevel {
-    pub fn model_address(&self, model_id: u8) -> Option<u32> {
+    pub fn model_address(&self, model_id: u16) -> Option<u32> {
         self.models
             .iter()
             .rev()
@@ -29,7 +29,7 @@ impl LoadedLevel {
     pub fn find_combo<'a>(
         &self,
         combos: &'a ObjectCombos,
-        model_id: u8,
+        model_id: u16,
         behavior: u32,
     ) -> Option<&'a ObjectCombo> {
         combos.find(

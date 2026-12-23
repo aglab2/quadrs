@@ -81,7 +81,7 @@ macro_rules! number {
     )*};
 }
 
-number!(u8, i16, u32);
+number!(u8, i16, u16, i32, u32);
 
 pub fn edit<T: Number>(ui: &mut egui::Ui, value: &mut T, format: NumberFormat) -> egui::Response {
     let mut v = value.get();

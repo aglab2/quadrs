@@ -155,7 +155,7 @@ impl Collector {
         for id in s.level()?.area_ids() {
             self.model(s, &format!("{level:02X}:A{id:02X}"), GeoSource::Area(id))?;
         }
-        for id in 0..=u8::MAX {
+        for id in 0..=0xFF {
             if s.level()?.model(GeoSource::Model(id)).is_some() {
                 self.model(s, &format!("{level:02X}:M{id:02X}"), GeoSource::Model(id))?;
             }

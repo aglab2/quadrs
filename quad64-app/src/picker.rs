@@ -15,7 +15,7 @@ pub enum PickerKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Choice {
     Combo {
-        model_id: u8,
+        model_id: u16,
         model_address: u32,
         behavior: u32,
     },

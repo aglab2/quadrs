@@ -96,13 +96,17 @@ impl ObjectData {
 impl Object3D {
     fn encode(&self, act_byte: u8) -> Vec<u8> {
         let d = &self.data;
-        let mut out = vec![act_byte, d.model_id];
+        let wide = self.has_wide_model();
+        let mut out = vec![act_byte, if wide { 0 } else { d.model_id as u8 }];
         d.position
             .iter()
             .chain(&d.rotation)
             .for_each(|v| put16(&mut out, *v));
         out.extend_from_slice(&d.behavior_params);
         out.extend_from_slice(&d.behavior.to_be_bytes());
+        if wide {
+            out.extend_from_slice(&(d.model_id as u32).to_be_bytes());
+        }
         out
     }
 
@@ -226,7 +230,18 @@ macro_rules! warp_write {
 
 warp_write!(Warp, 6);
 warp_write!(PaintingWarp, 6);
-warp_write!(InstantWarp, 10);
+
+impl RomWrite for InstantWarp {
+    fn rom_address(&self) -> Option<u32> {
+        self.rom_address
+    }
+
+    fn patch_verbatim(&self) -> Option<RomPatch> {
+        let mut cmd = vec![0u8; self.encoded_len()];
+        self.encode_into(&mut cmd);
+        at(self.rom_address, 2, cmd.split_off(2))
+    }
+}
 
 impl Area {
     pub fn write_objects_to(&self, rom: &mut [u8]) -> Result<()> {
@@ -365,7 +380,7 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
-    fn data(model_id: u8, position: [i16; 3], rotation: [i16; 3], bp: [u8; 4]) -> ObjectData {
+    fn data(model_id: u16, position: [i16; 3], rotation: [i16; 3], bp: [u8; 4]) -> ObjectData {
         ObjectData {
             model_id,
             behavior: 0x1300_4868,
@@ -390,6 +405,7 @@ mod tests {
         d.set_act_mask(0x1F);
         let o = Object3D {
             address: Some(0x10),
+            length: 0x18,
             data: d,
         };
         let mut rom = vec![0xEEu8; 0x30];
@@ -412,12 +428,14 @@ mod tests {
         let mut rom = vec![0u8; 64];
         let o = Object3D {
             address: None,
+            length: 0x18,
             data: data(1, [1, 2, 3], [4, 5, 6], [7; 4]),
         };
         let w = InstantWarp {
             trigger_id: 1,
             to_area: 2,
             teleport: [3, 4, 5],
+            wide: false,
             rom_address: None,
         };
         assert!(!o.write_to(&mut rom).unwrap());
@@ -531,6 +549,7 @@ mod tests {
             trigger_id: 0x10,
             to_area: 2,
             teleport: [-1, 0x100, 3],
+            wide: false,
             rom_address: Some(0),
         };
         assert_eq!(

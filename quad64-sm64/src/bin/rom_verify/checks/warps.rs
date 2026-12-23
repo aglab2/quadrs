@@ -104,7 +104,7 @@ pub fn run(r: &mut Ctx) {
                 w.trigger_id ^= 0xA5;
                 w.to_area ^= 0x0F;
                 w.teleport[0] ^= 0x1234;
-                w.teleport[1] ^= 0x8001u16 as i16;
+                w.teleport[1] = (w.teleport[1] as i16 ^ 0x8001u16 as i16).into();
                 w.teleport[2] ^= 0x7F7F;
             }
             if let Err(e) = a.write_to(&mut mutated) {

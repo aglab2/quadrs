@@ -143,15 +143,15 @@ fn unique_textures<'a>(
         .collect()
 }
 
-fn model_id(model: &LevelModel) -> Option<u8> {
+fn model_id(model: &LevelModel) -> Option<u16> {
     match model.source {
         ModelSource::GeoModel(id) | ModelSource::DisplayListModel(id) => Some(id),
         ModelSource::Area(_) => None,
     }
 }
 
-fn defined_models(loaded: &LoadedLevel) -> Vec<(u8, &LevelModel)> {
-    let mut models: Vec<(u8, &LevelModel)> = Vec::new();
+fn defined_models(loaded: &LoadedLevel) -> Vec<(u16, &LevelModel)> {
+    let mut models: Vec<(u16, &LevelModel)> = Vec::new();
     for model in &loaded.models {
         let Some(id) = model_id(model) else {
             continue;
@@ -164,7 +164,7 @@ fn defined_models(loaded: &LoadedLevel) -> Vec<(u8, &LevelModel)> {
     models
 }
 
-fn used_model_ids(loaded: &LoadedLevel) -> Vec<u8> {
+fn used_model_ids(loaded: &LoadedLevel) -> Vec<u16> {
     let mut seen = HashSet::new();
     loaded
         .level

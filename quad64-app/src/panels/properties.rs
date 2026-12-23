@@ -131,6 +131,8 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
         ui.weak("Read-only: stored in MIO0-compressed data");
     }
 
+    let wide_model = matches!(current, LevelObject::Regular(o) if o.has_wide_model());
+
     grid(ui, "object_properties", |ui| {
         let mut rows = Rows {
             ui,
@@ -146,13 +148,17 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
             LevelObject::Special(o) => rows.text("Preset ID", &o.preset_id.to_string()),
         }
         rows.section("Model");
-        rows.number_as(
-            "Model ID",
-            &mut after.model_id,
-            editable && regular,
-            focus == Some(Field::ModelId),
-            state.settings.number_format,
-        );
+        let (enabled, focused) = (editable && regular, focus == Some(Field::ModelId));
+        let format = state.settings.number_format;
+        match u8::try_from(after.model_id) {
+            Ok(mut id) if !wide_model => {
+                rows.number_as("Model ID", &mut id, enabled, focused, format);
+                after.model_id = id.into();
+            }
+            _ => {
+                rows.number_as("Model ID", &mut after.model_id, enabled, focused, format);
+            }
+        }
         rows.section("Position");
         for (i, label) in ["X", "Y", "Z"].into_iter().enumerate() {
             rows.number(label, &mut after.position[i], false);
@@ -267,7 +273,15 @@ fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef, focus: Option<Fiel
                     .into_iter()
                     .enumerate()
                 {
-                    rows.number(label, &mut w.teleport[i], false);
+                    match i16::try_from(w.teleport[i]) {
+                        Ok(mut v) if !w.wide => {
+                            rows.number(label, &mut v, false);
+                            w.teleport[i] = v.into();
+                        }
+                        _ => {
+                            rows.number(label, &mut w.teleport[i], false);
+                        }
+                    }
                 }
             }
         }

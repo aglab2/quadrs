@@ -55,7 +55,7 @@ pub struct AreaModels {
 pub struct Scene {
     pub id: u64,
     pub models: Vec<SceneModel>,
-    pub objects: BTreeMap<u8, usize>,
+    pub objects: BTreeMap<u16, usize>,
     pub areas: BTreeMap<u8, AreaModels>,
 }
 
@@ -243,7 +243,7 @@ impl Scene {
         }
     }
 
-    pub fn object_model(&self, model_id: u8) -> Option<(usize, &SceneModel)> {
+    pub fn object_model(&self, model_id: u16) -> Option<(usize, &SceneModel)> {
         if model_id == 0 {
             return None;
         }

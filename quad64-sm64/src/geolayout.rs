@@ -561,7 +561,7 @@ impl GeoWalker<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GeoSource {
     Area(u8),
-    Model(u8),
+    Model(u16),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,7 +659,7 @@ impl Replay<'_> {
                         )
                     };
                     self.out.push(LevelGeoLayout {
-                        source: GeoSource::Model(*model as u8),
+                        source: GeoSource::Model(self.banks.model_id(*model)),
                         layout,
                         error: err.map(|e| e.to_string()),
                     });

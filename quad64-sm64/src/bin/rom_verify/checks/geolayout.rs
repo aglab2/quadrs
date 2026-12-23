@@ -89,7 +89,7 @@ pub fn run(r: &mut Ctx) {
                 .collect();
             dl_refs += dls.len();
             let (kind, sid) = match lg.source {
-                GeoSource::Area(a) => ("A", a),
+                GeoSource::Area(a) => ("A", a.into()),
                 GeoSource::Model(m) => ("M", m),
             };
             got.insert(

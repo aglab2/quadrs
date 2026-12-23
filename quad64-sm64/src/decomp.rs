@@ -1,10 +1,17 @@
+use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
 use crate::lz4t::is_lz4t;
 use crate::segments::MIO0_MAGIC;
 use quad64_core::{Quad64CoreError, Result};
+use std::collections::BTreeSet;
 
 const CODE_START: usize = 0x1000;
 const SCRIPT_SEGMENT: u8 = 0x15;
 const EXECUTE_LENGTH: u8 = 0x18;
+const BEHAVIOR_SEGMENT: u8 = 0x13;
+const MAX_MACRO_PRESETS: usize = 0x1FF - 0x1E;
+const MIN_MACRO_PRESETS: usize = 300;
+const MIN_SPECIAL_PRESETS: usize = 32;
+const MAX_MODEL_ID: u16 = 0x0FFF;
 const A0: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +19,7 @@ pub struct DecompLayout {
     pub scripts: (u32, u32),
     pub script_entry: u32,
     pub segment_02: (u32, u32),
+    pub presets: PresetTables,
 }
 
 fn words(rom: &[u8], start: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
@@ -78,6 +86,66 @@ fn find_compressed_load(rom: &[u8], segment: u32) -> Option<(u32, u32)> {
     None
 }
 
+fn is_macro_preset(e: &[u8; 8]) -> bool {
+    e[0] == BEHAVIOR_SEGMENT && e[3] & 3 == 0 && u16::from_be_bytes([e[4], e[5]]) <= MAX_MODEL_ID
+}
+
+fn find_macro_presets(rom: &[u8]) -> Option<(u32, usize)> {
+    let run = |phase: usize| {
+        let entries = rom.get(phase..).unwrap_or_default().as_chunks::<8>().0;
+        let mut best = (0, 0);
+        let mut start = 0;
+        for (i, entry) in entries.iter().enumerate() {
+            if !is_macro_preset(entry) {
+                start = i + 1;
+            } else if i + 1 - start > best.1 {
+                best = (phase + start * 8, i + 1 - start);
+            }
+        }
+        best
+    };
+    let (at, count) = [run(0), run(4)].into_iter().max_by_key(|(_, n)| *n)?;
+    (count >= MIN_MACRO_PRESETS).then_some((at as u32, count.min(MAX_MACRO_PRESETS)))
+}
+
+fn find_special_presets(rom: &[u8]) -> Option<u32> {
+    let is_entry = |e: &[u8; DECOMP_SPECIAL_PRESET_SIZE]| {
+        e[1] <= 4
+            && [e[3], e[6], e[7]] == [0; 3]
+            && u16::from_be_bytes([e[4], e[5]]) <= MAX_MODEL_ID
+            && (e[8] == BEHAVIOR_SEGMENT || e[8..] == [0; 4])
+    };
+    words(rom, 0)
+        .filter(|(_, w)| w & 0xFF == 0 && (w >> 16) & 0xFF <= 4)
+        .find_map(|(at, _)| {
+            let entries = rom[at..].as_chunks::<DECOMP_SPECIAL_PRESET_SIZE>().0;
+            let count = entries
+                .iter()
+                .take_while(|e| e[0] != 0xFF && is_entry(e))
+                .count();
+            let unique = || {
+                entries[..count]
+                    .iter()
+                    .map(|e| e[0])
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == count
+            };
+            (count >= MIN_SPECIAL_PRESETS && entries.get(count)?[0] == 0xFF && unique())
+                .then_some(at as u32)
+        })
+}
+
+fn find_presets(rom: &[u8]) -> Option<PresetTables> {
+    let (macro_table, macro_count) = find_macro_presets(rom)?;
+    Some(PresetTables {
+        macro_table,
+        macro_count,
+        special_table: find_special_presets(rom)?,
+        decomp: true,
+    })
+}
+
 impl DecompLayout {
     pub fn detect(rom: &[u8]) -> Result<Option<Self>> {
         let Some((scripts, script_entry)) = find_scripts(rom) else {
@@ -88,10 +156,16 @@ impl DecompLayout {
                 "a decomp ROM whose segment 0x02 is not compressed with LZ4T or MIO0".into(),
             )
         })?;
+        let presets = find_presets(rom).ok_or_else(|| {
+            Quad64CoreError::UnsupportedFormat(
+                "a decomp ROM without macro and special object preset tables".into(),
+            )
+        })?;
         Ok(Some(Self {
             scripts,
             script_entry,
             segment_02,
+            presets,
         }))
     }
 }
@@ -129,6 +203,18 @@ mod tests {
             &[0x0118_0015, 0x3000, 0x3100, 0x1500_0040, 0, 0],
         );
         rom[0x19000..0x19004].copy_from_slice(b"LZ4T");
+        for i in 0..366 {
+            put(&mut rom, 0x4000 + i * 8, &[0x1300_0100, 0x0074_0000]);
+        }
+        for i in 0..40u32 {
+            let at = 0x6000 + i as usize * DECOMP_SPECIAL_PRESET_SIZE;
+            put(&mut rom, at, &[i << 24, 0x0074_0000, 0x1300_4204]);
+        }
+        put(
+            &mut rom,
+            0x6000 + 40 * DECOMP_SPECIAL_PRESET_SIZE,
+            &[0xFF00_0000, 0, 0],
+        );
         rom
     }
 
@@ -140,6 +226,12 @@ mod tests {
                 scripts: (0x3000, 0x3100),
                 script_entry: 0x1500_0040,
                 segment_02: (0x19000, 0x19100),
+                presets: PresetTables {
+                    macro_table: 0x4000,
+                    macro_count: 366,
+                    special_table: 0x6000,
+                    decomp: true,
+                },
             })
         );
     }

@@ -37,7 +37,7 @@ fn rows(key: &str, lm: &LevelModel, stats: &mut Stats, got: &mut BTreeMap<String
     }
     stats.texture_refs += lm.texture_references().len();
     let (kind, id) = match lm.source {
-        ModelSource::Area(a) => ("A", a),
+        ModelSource::Area(a) => ("A", a.into()),
         ModelSource::GeoModel(m) => ("M", m),
         ModelSource::DisplayListModel(m) => ("D", m),
     };

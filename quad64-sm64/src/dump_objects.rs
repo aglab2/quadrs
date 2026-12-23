@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DumpObject {
     pub name: String,
-    pub model_id: u8,
+    pub model_id: u16,
     pub model_address: u32,
     pub behavior: u32,
 }

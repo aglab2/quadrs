@@ -10,6 +10,8 @@ import pathlib
 import subprocess
 import sys
 
+from levels import level_rows
+
 
 def symbols(elf):
     out = subprocess.run(["mips-linux-gnu-nm", elf], check=True, capture_output=True, text=True)
@@ -22,7 +24,7 @@ def symbols(elf):
 
 
 def main():
-    build = pathlib.Path(sys.argv[1])
+    build = pathlib.Path(sys.argv[1]).resolve()
     rom = (build / "sm64.z64").read_bytes()
     sym = symbols(build / "sm64.elf")
 
@@ -44,6 +46,9 @@ def main():
         plain = packed.with_suffix(".bin").read_bytes()
         name = packed.relative_to(build).with_suffix("")
         row(f"block:{at:08X}", len(plain), hashlib.sha1(plain).hexdigest(), name)
+
+    for fields in level_rows(build.parent.parent, build, sym):
+        row(*fields)
 
 
 main()

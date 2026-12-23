@@ -131,7 +131,11 @@ fn set_warp(w: &mut LevelWarp, field: &str, v: i64) -> CliResult<()> {
                 "trigger" => w.trigger_id = fit(field, v)?,
                 "area" => w.to_area = fit(field, v)?,
                 "x" | "y" | "z" => {
-                    w.teleport[(field.as_bytes()[0] - b'x') as usize] = fit_i16(field, v)?
+                    w.teleport[(field.as_bytes()[0] - b'x') as usize] = if w.wide {
+                        fit(field, v)?
+                    } else {
+                        fit_i16(field, v)?.into()
+                    }
                 }
                 _ => return Err(unknown(field, "Instant warp")),
             }

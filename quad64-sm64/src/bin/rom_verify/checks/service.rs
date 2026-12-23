@@ -132,7 +132,7 @@ fn mutate_warp(w: &mut LevelWarp) {
             w.trigger_id ^= 0xA5;
             w.to_area ^= 0x0F;
             w.teleport[0] ^= 0x1234;
-            w.teleport[1] ^= 0x8001u16 as i16;
+            w.teleport[1] = (w.teleport[1] as i16 ^ 0x8001u16 as i16).into();
             w.teleport[2] ^= 0x7F7F;
         }
     }
@@ -293,7 +293,7 @@ fn read_views(r: &mut Ctx, s: &mut RomSession, g: &Goldens) {
         let Ok(level) = s.level() else { continue };
         for (inv, lm) in level.models.iter().enumerate() {
             let (kind, sid) = match lm.source {
-                ModelSource::Area(a) => ("A", a),
+                ModelSource::Area(a) => ("A", a.into()),
                 ModelSource::GeoModel(m) => ("M", m),
                 ModelSource::DisplayListModel(m) => ("D", m),
             };
@@ -354,9 +354,9 @@ fn read_views(r: &mut Ctx, s: &mut RomSession, g: &Goldens) {
                 }
             }
             for ((kind, sid), key) in last {
-                let sid = u8::from_str_radix(&sid, 16).unwrap_or(0);
+                let sid = u16::from_str_radix(&sid, 16).unwrap_or(0);
                 let source = if kind == "A" {
-                    GeoSource::Area(sid)
+                    GeoSource::Area(sid as u8)
                 } else {
                     GeoSource::Model(sid)
                 };

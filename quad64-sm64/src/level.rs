@@ -1,6 +1,6 @@
 use crate::collision::{CollisionMap, CollisionTriangles};
 use crate::levelscript::{
-    CommandKind, CommandVisit, LEVEL_IDS, LevelScript, parse_level_script_visit,
+    CommandKind, CommandVisit, LEVEL_IDS, LevelScript, WIDE_OBJECT, parse_level_script_visit,
 };
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::segments::{SegmentBanks, split_segmented};
@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 pub const MACRO_PRESET_COUNT: usize = 366;
 pub const MACRO_PRESET_FIRST_ID: u16 = 0x1F;
+pub(crate) const DECOMP_SPECIAL_PRESET_SIZE: usize = 12;
 const MACRO_END_ID: u16 = 0x1E;
 const SPECIAL_TABLE_END: u8 = 0xFF;
 const COLLISION_START: u16 = 0x0040;
@@ -21,7 +22,9 @@ const COLLISION_WATER_BOXES: u16 = 0x0044;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetTables {
     pub macro_table: u32,
+    pub macro_count: usize,
     pub special_table: u32,
+    pub decomp: bool,
 }
 
 impl PresetTables {
@@ -35,7 +38,9 @@ impl PresetTables {
         };
         Self {
             macro_table,
+            macro_count: MACRO_PRESET_COUNT,
             special_table,
+            decomp: false,
         }
     }
 }
@@ -88,7 +93,7 @@ pub enum ObjectSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ObjectData {
-    pub model_id: u8,
+    pub model_id: u16,
     pub behavior: u32,
     pub behavior_params: [u8; 4],
     pub all_acts: bool,
@@ -117,10 +122,15 @@ impl ObjectData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Object3D {
     pub address: Option<u32>,
+    pub length: u8,
     pub data: ObjectData,
 }
 
 impl Object3D {
+    pub fn has_wide_model(&self) -> bool {
+        self.length as usize >= WIDE_OBJECT
+    }
+
     pub fn source(&self) -> ObjectSource {
         ObjectSource::Cmd24
     }
@@ -203,7 +213,7 @@ impl SpecialObject {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetMacroEntry {
     pub preset_id: u16,
-    pub model_id: u8,
+    pub model_id: u16,
     pub behavior: u32,
     pub behavior_param1: u8,
     pub behavior_param2: u8,
@@ -265,7 +275,7 @@ impl Level {
         current_index(&self.areas, self.current_area_id).map(|i| &mut self.areas[i])
     }
 
-    pub fn model_ids_used_by_objects(&self) -> BTreeSet<u8> {
+    pub fn model_ids_used_by_objects(&self) -> BTreeSet<u16> {
         self.areas
             .iter()
             .flat_map(|a| {
@@ -293,13 +303,13 @@ fn current_index(areas: &[Area], current: u16) -> Option<usize> {
 }
 
 pub fn macro_presets(rom: &[u8], tables: PresetTables) -> Result<Vec<PresetMacroEntry>> {
-    (0..MACRO_PRESET_COUNT)
+    (0..tables.macro_count)
         .map(|i| {
             let o = tables.macro_table as usize + i * 8;
             let e = slice(rom, o, 8)?;
             Ok(PresetMacroEntry {
                 preset_id: MACRO_PRESET_FIRST_ID + i as u16,
-                model_id: e[5],
+                model_id: be16(e, 4),
                 behavior: be32(e, 0),
                 behavior_param1: e[6],
                 behavior_param2: e[7],
@@ -324,21 +334,68 @@ pub fn special_object_length(preset_id: u16) -> u8 {
     }
 }
 
-pub fn special_preset_entry(rom: &[u8], tables: PresetTables, preset_id: u8) -> Result<[u8; 8]> {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpecialPreset {
+    pub length: Option<u8>,
+    pub model_id: u16,
+    pub behavior: u32,
+    pub behavior_params: [u8; 2],
+}
+
+impl SpecialPreset {
+    fn vanilla(e: &[u8]) -> Self {
+        Self {
+            length: None,
+            model_id: e[3] as u16,
+            behavior: be32(e, 4),
+            behavior_params: [e[1], e[2]],
+        }
+    }
+
+    fn decomp(e: &[u8]) -> Self {
+        let (length, param) = match e[1] {
+            1 => (10, 0),
+            2 => (12, 0),
+            3 => (14, 0),
+            4 => (10, e[2]),
+            _ => (8, 0),
+        };
+        Self {
+            length: Some(length),
+            model_id: be16(e, 4),
+            behavior: be32(e, 8),
+            behavior_params: [0, param],
+        }
+    }
+}
+
+pub fn special_preset_entry(
+    rom: &[u8],
+    tables: PresetTables,
+    preset_id: u8,
+) -> Result<SpecialPreset> {
+    let stride = if tables.decomp {
+        DECOMP_SPECIAL_PRESET_SIZE
+    } else {
+        8
+    };
     let mut o = tables.special_table as usize;
     loop {
         let got = *rom
             .get(o)
             .ok_or(Quad64CoreError::OutOfBounds { offset: o, len: 1 })?;
         if got == SPECIAL_TABLE_END {
-            return Ok([0; 8]);
+            return Ok(SpecialPreset::default());
         }
         if got == preset_id {
-            let mut out = [0u8; 8];
-            out.copy_from_slice(slice(rom, o, 8)?);
-            return Ok(out);
+            let entry = slice(rom, o, stride)?;
+            return Ok(if tables.decomp {
+                SpecialPreset::decomp(entry)
+            } else {
+                SpecialPreset::vanilla(entry)
+            });
         }
-        o += 8;
+        o += stride;
     }
 }
 
@@ -349,13 +406,78 @@ fn collision_triangle_len(kind: u16) -> usize {
     }
 }
 
+fn decomp_collision_surfaces(
+    data: &[u8],
+    start: usize,
+    vertex_count: usize,
+) -> Result<(Vec<CollisionTriangles>, usize)> {
+    let plausible = |(surfaces, end): &(Vec<CollisionTriangles>, usize)| {
+        surfaces
+            .iter()
+            .flat_map(|s| s.indices.iter().flatten())
+            .all(|i| (*i as usize) < vertex_count)
+            && be16_at(data, *end).is_ok_and(|next| {
+                matches!(
+                    next,
+                    COLLISION_END | COLLISION_SPECIAL_OBJECTS | COLLISION_WATER_BOXES
+                )
+            })
+    };
+    let unused_forces_are_zero = |surfaces: &[CollisionTriangles]| {
+        let mut at = start;
+        surfaces.iter().all(|s| {
+            let first = at + 4;
+            at = first + s.indices.len() * 8;
+            collision_triangle_len(s.kind) == 8
+                || (first..at)
+                    .step_by(8)
+                    .all(|t| be16_at(data, t + 6).is_ok_and(|force| force == 0))
+        })
+    };
+    let forced = collision_surfaces(data, start, |_| 8)
+        .ok()
+        .filter(plausible);
+    if let Some(found) = forced
+        .as_ref()
+        .filter(|(surfaces, _)| unused_forces_are_zero(surfaces))
+    {
+        return Ok(found.clone());
+    }
+    match (
+        collision_surfaces(data, start, collision_triangle_len),
+        forced,
+    ) {
+        (Ok(standard), Some(_)) if plausible(&standard) => Ok(standard),
+        (_, Some(forced)) => Ok(forced),
+        (standard, None) => standard,
+    }
+}
+
+fn collision_surfaces(
+    data: &[u8],
+    mut at: usize,
+    triangle_len: impl Fn(u16) -> usize,
+) -> Result<(Vec<CollisionTriangles>, usize)> {
+    let mut surfaces = Vec::new();
+    loop {
+        let kind = be16_at(data, at)?;
+        if kind == COLLISION_TRIANGLES_END {
+            return Ok((surfaces, at + 2));
+        }
+        let count = be16_at(data, at + 2)? as usize;
+        at += 4;
+        let mut indices = Vec::with_capacity(count);
+        for _ in 0..count {
+            let raw = slice(data, at, 6)?;
+            indices.push([be16(raw, 0), be16(raw, 2), be16(raw, 4)]);
+            at += triangle_len(kind);
+        }
+        surfaces.push(CollisionTriangles { kind, indices });
+    }
+}
+
 pub fn parse_level(rom: &RomDescriptor, banks: &mut SegmentBanks, level_id: u16) -> Result<Level> {
-    parse_level_from(
-        &rom.data,
-        PresetTables::for_region(rom.region),
-        banks,
-        level_id,
-    )
+    parse_level_from(&rom.data, banks.preset_tables(rom.region), banks, level_id)
 }
 
 pub fn parse_level_from(
@@ -447,9 +569,11 @@ impl Builder<'_> {
                 };
                 data.set_act_mask(*acts);
                 let address = v.banks.resolve_parts(seg, off, v.area).ok();
-                self.current(v.seg_address)?
-                    .objects
-                    .push(Object3D { address, data });
+                self.current(v.seg_address)?.objects.push(Object3D {
+                    address,
+                    length: v.command.len() as u8,
+                    data,
+                });
             }
             CommandKind::MacroObjects { address } => self.macro_objects(&v, *address)?,
             CommandKind::Terrain { address } => self.special_objects(&v, *address)?,
@@ -477,7 +601,7 @@ impl Builder<'_> {
                 address,
                 preset_id: id,
                 data: ObjectData {
-                    model_id: entry[5],
+                    model_id: be16(&entry, 4),
                     behavior: be32(&entry, 0),
                     behavior_params: [pick(data[8], entry[6]), pick(data[9], entry[7]), 0, 0],
                     position: [
@@ -514,28 +638,14 @@ impl Builder<'_> {
                 .push([be16(raw, 0), be16(raw, 2), be16(raw, 4)].map(|c| c as i16));
             off_u += 6;
         }
-        loop {
-            let sub = be16_at(&data, off_u)?;
-            if sub == COLLISION_TRIANGLES_END {
-                break;
-            }
-            let num_tri = be16_at(&data, off_u + 2)? as usize;
-            off_u += 4;
-            let mut surface = CollisionTriangles {
-                kind: sub,
-                indices: Vec::with_capacity(num_tri),
-            };
-            for _ in 0..num_tri {
-                let raw = slice(&data, off_u, 6)?;
-                surface
-                    .indices
-                    .push([be16(raw, 0), be16(raw, 2), be16(raw, 4)]);
-                off_u += collision_triangle_len(sub);
-            }
-            map.surfaces.push(surface);
-        }
+        let (surfaces, end) = if self.tables.decomp {
+            decomp_collision_surfaces(&data, off_u, num_verts)?
+        } else {
+            collision_surfaces(&data, off_u, collision_triangle_len)?
+        };
+        map.surfaces.extend(surfaces);
         self.current(v.seg_address)?.collision = map;
-        off_u += 2;
+        off_u = end;
         loop {
             match be16_at(&data, off_u)? {
                 COLLISION_END => break,
@@ -546,17 +656,24 @@ impl Builder<'_> {
                         off = off_u as u32;
                         let preset_id = be16_at(&data, off_u)?;
                         let entry = special_preset_entry(self.rom, self.tables, preset_id as u8)?;
-                        let length = special_object_length(preset_id);
+                        let length = entry
+                            .length
+                            .unwrap_or_else(|| special_object_length(preset_id));
                         let rec = slice(&data, off_u, length as usize)?;
-                        let behavior = be32(&entry, 4);
+                        let behavior = entry.behavior;
                         let mut obj = SpecialObject {
                             address: v.banks.resolve_parts(segment, off, v.area).ok(),
                             preset_id,
                             length,
                             data: ObjectData {
-                                model_id: entry[3],
+                                model_id: entry.model_id,
                                 behavior,
-                                behavior_params: [entry[1], entry[2], 0, 0],
+                                behavior_params: [
+                                    entry.behavior_params[0],
+                                    entry.behavior_params[1],
+                                    0,
+                                    0,
+                                ],
                                 position: [
                                     be16(rec, 2) as i16,
                                     be16(rec, 4) as i16,
@@ -567,12 +684,12 @@ impl Builder<'_> {
                         };
                         let preset = |bp1, bp2| PresetMacroEntry {
                             preset_id,
-                            model_id: entry[3],
+                            model_id: entry.model_id,
                             behavior,
                             behavior_param1: bp1,
                             behavior_param2: bp2,
                         };
-                        if length > 8 {
+                        if matches!(length, 10 | 12) {
                             obj.data.rotation[1] = (be16(rec, 8) as f64 * 1.40625) as i32 as i16;
                             if length > 10 {
                                 obj.data.behavior_params[0] = rec[10];
@@ -803,5 +920,41 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn terrain(stride: usize, kinds: &[(u16, u16)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (kind, count) in kinds {
+            out.extend([*kind, *count].map(u16::to_be_bytes).concat());
+            for i in 0..*count {
+                out.extend([i, i + 1, i + 2].map(u16::to_be_bytes).concat());
+                if stride == 8 || collision_triangle_len(*kind) == 8 {
+                    let force = if collision_triangle_len(*kind) == 8 {
+                        0x0102u16
+                    } else {
+                        0
+                    };
+                    out.extend(force.to_be_bytes());
+                }
+            }
+        }
+        out.extend(
+            [COLLISION_TRIANGLES_END, COLLISION_END]
+                .map(u16::to_be_bytes)
+                .concat(),
+        );
+        out
+    }
+
+    #[test]
+    fn decomp_collision_accepts_both_triangle_sizes() {
+        for stride in [6, 8] {
+            let data = terrain(stride, &[(0, 5), (0x2D, 3), (0x14, 7)]);
+            let (surfaces, end) = decomp_collision_surfaces(&data, 0, 9).unwrap();
+            assert_eq!(end, data.len() - 2, "{stride}");
+            let counts: Vec<usize> = surfaces.iter().map(|s| s.indices.len()).collect();
+            assert_eq!(counts, [5, 3, 7]);
+            assert_eq!(surfaces[2].indices[6], [6, 7, 8]);
+        }
     }
 }

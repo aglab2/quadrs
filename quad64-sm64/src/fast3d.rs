@@ -1158,8 +1158,8 @@ pub struct ModelDisplayList {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelSource {
     Area(u8),
-    GeoModel(u8),
-    DisplayListModel(u8),
+    GeoModel(u16),
+    DisplayListModel(u16),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1320,7 +1320,7 @@ impl Replay<'_> {
                 } => {
                     let (seg, _) = split_segmented(*display_list);
                     let mut entry = LevelModel {
-                        source: ModelSource::DisplayListModel(*model as u8),
+                        source: ModelSource::DisplayListModel(self.banks.model_id(*model)),
                         entry: *display_list,
                         area,
                         geo_layout: None,
@@ -1346,7 +1346,7 @@ impl Replay<'_> {
                 CommandKind::LoadModelFromGeo { model, geo_layout } => {
                     let (seg, _) = split_segmented(*geo_layout);
                     let mut entry = LevelModel {
-                        source: ModelSource::GeoModel(*model as u8),
+                        source: ModelSource::GeoModel(self.banks.model_id(*model)),
                         entry: *geo_layout,
                         area,
                         geo_layout: None,

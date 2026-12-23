@@ -1,5 +1,6 @@
 use crate::assembly::find_jals_in_function;
 use crate::decomp::{DecompLayout, is_compressed};
+use crate::level::PresetTables;
 use crate::lz4t::{decode_lz4t, is_lz4t};
 use crate::mio0::decode_mio0;
 use crate::rom::{RomDescriptor, RomRegion};
@@ -131,6 +132,19 @@ impl SegmentBanks {
 
     pub fn decomp(&self) -> Option<&DecompLayout> {
         self.decomp.as_ref()
+    }
+
+    pub fn model_id(&self, model: u16) -> u16 {
+        if self.decomp.is_some() {
+            model
+        } else {
+            model & 0xFF
+        }
+    }
+
+    pub fn preset_tables(&self, region: RomRegion) -> PresetTables {
+        self.decomp
+            .map_or_else(|| PresetTables::for_region(region), |d| d.presets)
     }
 
     pub fn script_entry(&self) -> u32 {

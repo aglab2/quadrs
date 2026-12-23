@@ -268,7 +268,7 @@ impl AppState {
         self.report(result)
     }
 
-    pub fn replace_combo(&mut self, model_id: u8, model_address: u32, behavior: u32) -> bool {
+    pub fn replace_combo(&mut self, model_id: u16, model_address: u32, behavior: u32) -> bool {
         let Some(combo) = self.service.session().and_then(|s| {
             s.object_combos()
                 .find(model_id, model_address, behavior)
@@ -411,6 +411,7 @@ mod tests {
             trigger_id: 0,
             to_area: 1,
             teleport: [0; 3],
+            wide: false,
             rom_address: None,
         });
         let mut target = instant;

@@ -6,7 +6,7 @@ use crate::descriptions::{
 use crate::fast3d::{DisplayList, LevelModel, ModelSource, parse_level_models};
 use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
-    Area, Level, MacroObject, Object3D, ObjectData, PresetTables, SpecialObject, parse_level_from,
+    Area, Level, MacroObject, Object3D, ObjectData, SpecialObject, parse_level_from,
 };
 use crate::levelscript::{LEVEL_IDS, LevelScript, parse_level_script_with};
 use crate::mutation::{RomBuffer, RomPatch, RomWrite};
@@ -351,7 +351,7 @@ impl Default for DumpOptions {
 
 impl ScriptDump {
     pub fn from_level_script(script: &LevelScript) -> Self {
-        let mut describer = LevelScriptDescriber::new(script.level_id);
+        let mut describer = LevelScriptDescriber::for_script(script);
         Self {
             kind: ScriptKind::LevelScript,
             entries: script
@@ -695,13 +695,9 @@ impl RomSession {
 
     fn parse_level(&self, level_id: u16) -> ServiceResult<LoadedLevel> {
         let rom = self.buffer.data();
+        let tables = self.base_banks.preset_tables(self.region);
         let mut banks = self.base_banks.clone();
-        let level = parse_level_from(
-            rom,
-            PresetTables::for_region(self.region),
-            &mut banks,
-            level_id,
-        )?;
+        let level = parse_level_from(rom, tables, &mut banks, level_id)?;
         let warps = warps_from_script(&level.script)?;
         let mut banks = self.base_banks.clone();
         banks.clear_level();
@@ -801,6 +797,16 @@ impl RomSession {
         if current.is_read_only() {
             return Err(ServiceError::ReadOnly);
         }
+        if let LevelObject::Regular(o) = &object
+            && !o.has_wide_model()
+            && o.data.model_id > 0xFF
+        {
+            return Err(Quad64CoreError::InvalidData(format!(
+                "model ID 0x{:X} does not fit into one byte",
+                o.data.model_id
+            ))
+            .into());
+        }
         let mut object = object;
         object.set_address(current.address());
         if let Some(p) = object.patch(self.buffer.data()) {
@@ -886,6 +892,14 @@ impl RomSession {
         }
         if current.is_read_only() {
             return Err(ServiceError::ReadOnly);
+        }
+        if let LevelWarp::Instant(w) = &warp
+            && !w.fits()
+        {
+            return Err(Quad64CoreError::InvalidData(
+                "a teleport distance does not fit into 16 bits".into(),
+            )
+            .into());
         }
         let mut warp = warp;
         warp.set_address(current.address());

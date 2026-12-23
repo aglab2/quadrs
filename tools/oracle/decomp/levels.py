@@ -1,0 +1,164 @@
+"""Level contents of a HackerSM64 tree, read from its C sources instead of from the ROM.
+
+Every levels/*/script.c and leveldata.c goes through the C preprocessor with the level command,
+collision and object macros redefined to print their arguments, so nothing here depends on how the
+commands are encoded in the ROM.
+"""
+
+import hashlib
+import re
+import subprocess
+
+DEFINES = [
+    "VERSION_US=1", "F3DZEX_NON_GBI_2=1", "F3DEX_GBI_2=1", "F3DEX_GBI_SHARED=1", "NO_ERRNO_H=1",
+    "_FINALROM=1", "NDEBUG=1", "LZ4T=1", "TARGET_N64", "_LANGUAGE_C", "N_AUDIO=1", "EEP=1", "EEP4K=1",
+]
+MACROS = {
+    "OBJECT_WITH_ACTS": 10, "OBJECT": 9, "WARP_NODE": 5, "PAINTING_WARP_NODE": 5, "INSTANT_WARP": 5,
+    "AREA": 2, "END_AREA": 0, "TERRAIN": 1, "MACRO_OBJECTS": 1, "JUMP_LINK": 1,
+    "LOAD_MODEL_FROM_GEO": 2, "LOAD_MODEL_FROM_DL": 3,
+    "MACRO_OBJECT": 5, "MACRO_OBJECT_WITH_BEH_PARAM": 6,
+    "SPECIAL_OBJECT": 4, "SPECIAL_OBJECT_WITH_YAW": 5, "SPECIAL_OBJECT_WITH_YAW_AND_PARAM": 6,
+    "COL_VERTEX": 3, "COL_TRI_INIT": 2, "COL_TRI": 3, "COL_TRI_SPECIAL": 4,
+}
+OBJECT_FIELDS = 10
+ALL_ACTS = 0x3F
+
+
+def wrapper(sources):
+    lines = [
+        '#include <ultra64.h>', '#include "sm64.h"', '#include "level_commands.h"',
+        '#include "level_misc_macros.h"', '#include "surface_terrains.h"', '#include "model_ids.h"',
+        '#include "macro_preset_names.h"', '#include "special_preset_names.h"',
+        '#include "special_presets.h"', '#include "macro_presets.h"',
+    ]
+    for name, count in MACROS.items():
+        args = [f"a{i}" for i in range(count)]
+        lines += [f"#undef {name}", f"#define {name}({','.join(args)}) @{name};{';'.join(args)}@"]
+    return "\n".join(lines + [f'#include "{s}"' for s in sources]) + "\n"
+
+
+def preprocess(tree, build, sources):
+    includes = ["include/n64", "include", build, build / "include", "src", ".", "include/hvqm", "include/libc"]
+    command = ["gcc", "-E", "-P", "-nostdinc", "-x", "c", "-Wno-trigraphs", "-w"]
+    command += [f"-I{i}" for i in includes] + [f"-D{d}" for d in DEFINES] + ["-"]
+    out = subprocess.run(command, input=wrapper(sources), cwd=tree, check=True, capture_output=True, text=True)
+    return out.stdout
+
+
+class Source:
+    def __init__(self, text, symbols):
+        self.names = dict(symbols)
+        for body in re.findall(r"\benum\b[^{;]*\{([^}]*)\}", text):
+            value = -1
+            for item in filter(None, (i.strip() for i in body.split(","))):
+                name, _, expression = item.partition("=")
+                value = self.value(expression) if expression.strip() else value + 1
+                self.names[name.strip()] = value
+        self.arrays = {
+            name: [m.group(1).split(";") for m in re.finditer(r"@([^@]*)@", body)]
+            for name, body in re.findall(r"\b(\w+)\s*\[\]\s*=\s*\{(.*?)\};", text, re.S)
+        }
+        self.special = self.table(text, "SpecialObjectPresets")
+        self.macro = self.table(text, "MacroObjectPresets")
+
+    def table(self, text, name):
+        body = re.search(name + r"\s*\[\]\s*=\s*\{(.*?)\};", text, re.S).group(1)
+        return [[self.value(v) for v in row.split(",")] for row in re.findall(r"\{([^}]*)\}", body)]
+
+    def value(self, expression):
+        expression = re.sub(r"\((?:s8|u8|s16|u16|s32|u32|void\s*\*)\)", "", expression)
+        expression = re.sub(r"\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]+\b", r"\1", expression)
+        expression = re.sub(r"\b0+(\d+)\b", r"\1", expression)
+        return int(eval(expression.strip(), {}, self.names))
+
+
+def digest(rows):
+    text = "".join(row + "\n" for row in rows)
+    return [str(len(rows)), hashlib.sha1(text.encode()).hexdigest()]
+
+
+def u(value, bits):
+    return f"{value & ((1 << bits) - 1):0{bits // 4}X}"
+
+
+class Walk:
+    def __init__(self, source):
+        self.s = source
+        self.areas = {}
+        self.area = None
+        self.models = {}
+
+    def run(self, name):
+        for command, *args in self.s.arrays[name]:
+            self.step(command, args)
+
+    def step(self, command, args):
+        v = self.s.value
+        if command == "JUMP_LINK":
+            return self.run(args[0].strip())
+        if command == "AREA":
+            self.area = self.areas.setdefault(
+                v(args[0]), {k: [] for k in ("obj", "macro", "special", "warp", "tri", "vtx")})
+            self.area["geo"] = v(args[1])
+        elif command == "END_AREA":
+            self.area = None
+        elif command.startswith("LOAD_MODEL"):
+            self.models[v(args[0])] = v(args[1])
+        elif command.startswith("OBJECT"):
+            n = [v(a) for a in args] + [ALL_ACTS] * (OBJECT_FIELDS - len(args))
+            fields = [u(n[-1], 8), u(n[0], 16)] + [u(i, 16) for i in n[1:7]] + [u(n[7], 32), u(n[8], 32)]
+            self.area["obj"].append(" ".join(fields))
+        elif command in ("WARP_NODE", "PAINTING_WARP_NODE", "INSTANT_WARP"):
+            n = [v(a) for a in args]
+            kind = command[0]
+            n = n if kind == "I" else n[:4]
+            self.area["warp"].append(f"{kind} " + " ".join(str(i) for i in n))
+        elif command == "MACRO_OBJECTS":
+            for _, *m in self.s.arrays[args[0].strip()]:
+                self.macro([v(a) for a in m])
+        elif command == "TERRAIN":
+            self.terrain(self.s.arrays[args[0].strip()])
+
+    def macro(self, n):
+        behavior, model, _ = self.s.macro[n[0]]
+        self.area["macro"].append(" ".join(
+            [str(n[0] + 0x1F), u(model, 16), u(behavior, 32)] + [u(i, 16) for i in n[2:5]]))
+
+    def terrain(self, rows):
+        kind = None
+        for command, *args in rows:
+            n = [self.s.value(a) for a in args]
+            if command == "COL_VERTEX":
+                self.area["vtx"].append(" ".join(u(i, 16) for i in n))
+            elif command == "COL_TRI_INIT":
+                kind = n[0]
+            elif command.startswith("COL_TRI"):
+                self.area["tri"].append(" ".join(str(i) for i in [kind] + n[:3]))
+            elif command.startswith("SPECIAL_OBJECT"):
+                model, behavior = next((r[3], r[4]) for r in self.s.special if r[0] == n[0])
+                if behavior:
+                    self.area["special"].append(" ".join(
+                        [str(n[0]), u(model, 16), u(behavior, 32)] + [u(i, 16) for i in n[1:4]]))
+
+
+def level_rows(tree, build, symbols):
+    table = (tree / "levels/level_defines.h").read_text()
+    levels = re.findall(r'^DEFINE_LEVEL\(\s*"[^"]*",\s*(\w+),\s*\w+,\s*(\w+)', table, re.M)
+    for level, folder in levels:
+        sources = ["levels/scripts.c", f"levels/{folder}/script.c"]
+        if (tree / f"levels/{folder}/leveldata.c").exists():
+            sources.append(f"levels/{folder}/leveldata.c")
+        source = Source(preprocess(tree, build, sources), symbols)
+        walk = Walk(source)
+        walk.run("level_main_scripts_entry")
+        walk.run(next(n for n in source.arrays if re.fullmatch(r"level_\w+_entry", n) and n != "level_main_scripts_entry"))
+        key = f"{source.names[level]:02X}"
+        yield [f"level:{key}", folder, ",".join(f"{a:02X}" for a in sorted(walk.areas)),
+               *digest([f"{m:04X} {walk.models[m]:08X}" for m in sorted(walk.models)])]
+        for area, data in sorted(walk.areas.items()):
+            row = [f"area:{key}:{area:02X}", u(data["geo"], 32)]
+            for part in ("obj", "macro", "special", "warp", "vtx", "tri"):
+                values = sorted(data[part]) if part == "warp" else data[part]
+                row += digest(values)
+            yield row
