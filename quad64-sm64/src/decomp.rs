@@ -1,3 +1,4 @@
+use crate::fast3d::Microcode;
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
 use crate::lz4t::is_lz4t;
 use crate::segments::MIO0_MAGIC;
@@ -12,6 +13,8 @@ const MAX_MACRO_PRESETS: usize = 0x1FF - 0x1E;
 const MIN_MACRO_PRESETS: usize = 300;
 const MIN_SPECIAL_PRESETS: usize = 32;
 const MAX_MODEL_ID: u16 = 0x0FFF;
+const MICROCODE_NAME: &[u8] = b"RSP Gfx ucode ";
+const FAST3D_NAME: &[u8] = b"RSP SW Version: 2.0";
 const A0: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +23,7 @@ pub struct DecompLayout {
     pub script_entry: u32,
     pub segment_02: (u32, u32),
     pub presets: PresetTables,
+    pub microcode: Microcode,
 }
 
 fn words(rom: &[u8], start: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
@@ -146,6 +150,37 @@ fn find_presets(rom: &[u8]) -> Option<PresetTables> {
     })
 }
 
+fn find_microcode(rom: &[u8]) -> Result<Microcode> {
+    let find = |text: &'static [u8]| {
+        rom.windows(text.len())
+            .enumerate()
+            .filter(move |(_, w)| *w == text)
+            .map(move |(at, _)| &rom[at + text.len()..rom.len().min(at + text.len() + 40)])
+    };
+    let version = |name: &[u8]| {
+        name.windows(3)
+            .find(|w| w[0] == b' ' && w[1].is_ascii_digit() && w[2] == b'.')
+            .map(|w| w[1])
+    };
+    let mut names = find(MICROCODE_NAME).filter(|n| n.starts_with(b"F3D") || n.starts_with(b"L3D"));
+    match names.next() {
+        Some(name) if version(name) == Some(b'2') => Ok(Microcode::F3dex2),
+        Some(name) => {
+            let text = name
+                .iter()
+                .take_while(|b| b.is_ascii_graphic() || **b == b' ');
+            Err(Quad64CoreError::UnsupportedFormat(format!(
+                "microcode {}",
+                text.map(|b| *b as char).collect::<String>()
+            )))
+        }
+        None if find(FAST3D_NAME).next().is_some() => Ok(Microcode::Fast3D),
+        None => Err(Quad64CoreError::UnsupportedFormat(
+            "a decomp ROM without a known graphics microcode".into(),
+        )),
+    }
+}
+
 impl DecompLayout {
     pub fn detect(rom: &[u8]) -> Result<Option<Self>> {
         let Some((scripts, script_entry)) = find_scripts(rom) else {
@@ -166,6 +201,7 @@ impl DecompLayout {
             script_entry,
             segment_02,
             presets,
+            microcode: find_microcode(rom)?,
         }))
     }
 }
@@ -203,6 +239,8 @@ mod tests {
             &[0x0118_0015, 0x3000, 0x3100, 0x1500_0040, 0, 0],
         );
         rom[0x19000..0x19004].copy_from_slice(b"LZ4T");
+        let name = b"RSP Gfx ucode F3DZEX.NoN  fifo 2.08I Yoshitaka";
+        rom[0x1801..0x1801 + name.len()].copy_from_slice(name);
         for i in 0..366 {
             put(&mut rom, 0x4000 + i * 8, &[0x1300_0100, 0x0074_0000]);
         }
@@ -232,6 +270,7 @@ mod tests {
                     special_table: 0x6000,
                     decomp: true,
                 },
+                microcode: Microcode::F3dex2,
             })
         );
     }
@@ -242,6 +281,12 @@ mod tests {
         put(&mut rom, 0x200C, &[0x1500_0100]);
         assert_eq!(DecompLayout::detect(&rom).unwrap(), None);
         assert_eq!(DecompLayout::detect(&[]).unwrap(), None);
+        let mut rom = fixture();
+        rom[0x1801..0x1840].fill(0);
+        assert!(DecompLayout::detect(&rom).is_err());
+        rom[0x1801..0x1801 + FAST3D_NAME.len()].copy_from_slice(FAST3D_NAME);
+        let layout = DecompLayout::detect(&rom).unwrap().unwrap();
+        assert_eq!(layout.microcode, Microcode::Fast3D);
         let mut rom = fixture();
         rom[0x19000] = 0;
         assert!(DecompLayout::detect(&rom).is_err());

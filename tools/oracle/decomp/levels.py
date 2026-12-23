@@ -9,7 +9,18 @@ import hashlib
 import re
 import subprocess
 
+from gfx import GFX_MACROS, gfx_lines
 from scripts import GEO_MACROS, behavior_lines, behavior_text, geo_lines
+
+def symbols(elf):
+    out = subprocess.run(["mips-linux-gnu-nm", elf], check=True, capture_output=True, text=True)
+    table = {}
+    for line in out.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            table[fields[2]] = int(fields[0], 16) & 0xFFFFFFFF
+    return table
+
 
 DEFINES = [
     "VERSION_US=1", "F3DZEX_NON_GBI_2=1", "F3DEX_GBI_2=1", "F3DEX_GBI_SHARED=1", "NO_ERRNO_H=1",
@@ -23,6 +34,7 @@ MACROS = {
     "SPECIAL_OBJECT": 4, "SPECIAL_OBJECT_WITH_YAW": 5, "SPECIAL_OBJECT_WITH_YAW_AND_PARAM": 6,
     "COL_VERTEX": 3, "COL_TRI_INIT": 2, "COL_TRI": 3, "COL_TRI_SPECIAL": 4,
 }
+MACROS |= GFX_MACROS
 MACROS |= {name: len(spec[1]) for name, spec in GEO_MACROS.items()}
 OBJECT_FIELDS = 10
 ALL_ACTS = 0x3F
@@ -77,7 +89,7 @@ class Source:
         return [[self.value(v) for v in row.split(",")] for row in re.findall(r"\{([^}]*)\}", body)]
 
     def value(self, expression):
-        expression = re.sub(r"\((?:s8|u8|s16|u16|s32|u32|void\s*\*)\)", "", expression)
+        expression = re.sub(r"\((?:s8|u8|s16|u16|s32|u32|void\s*\*|Texture\s*\*)\)", "", expression)
         expression = re.sub(r"\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]+\b", r"\1", expression)
         expression = re.sub(r"\b0+(\d+)\b", r"\1", expression)
         return int(eval(expression.strip(), {}, self.names))
@@ -155,19 +167,35 @@ class Walk:
                         [str(n[0]), u(model, 16), u(behavior, 32)] + [u(i, 16) for i in n[1:4]]))
 
 
-def level_rows(tree, build, symbols):
+def display_list_names(source, name):
+    for command, *args in source.arrays[name]:
+        letters = GEO_MACROS[command][1]
+        if "a" in letters:
+            yield from display_list_names(source, args[letters.index("a")].strip())
+        if "d" in letters:
+            yield args[letters.index("d")].strip()
+
+
+def level_rows(tree, build, linked):
     table = (tree / "levels/level_defines.h").read_text()
     levels = re.findall(r'^DEFINE_LEVEL\(\s*"[^"]*",\s*(\w+),\s*\w+,\s*(\w+)', table, re.M)
     geo = sorted(str(p.relative_to(tree)) for p in tree.glob("actors/*_geo.c"))
     models = [p for p in tree.glob("actors/*.c") if not p.name.endswith("_geo.c")]
     geo += [f"actors/{name}" for p in models for name in re.findall(r'#include "(\S+/geo\.inc\.c)"', p.read_text())]
+    shared = dict(linked)
+    for elf in [*build.glob("actors/*.elf"), build / "bin/segment2.elf"]:
+        shared |= {k: v for k, v in symbols(elf).items() if k not in linked}
+    actors = Source(preprocess(tree, build, [str(p.relative_to(tree)) for p in models] + ["bin/segment2.c"]), shared)
+    seen = set()
     for level, folder in levels:
         sources = ["levels/scripts.c", f"levels/{folder}/script.c"]
         if (tree / f"levels/{folder}/leveldata.c").exists():
             sources.append(f"levels/{folder}/leveldata.c")
         if (tree / f"levels/{folder}/geo.c").exists():
             sources.append(f"levels/{folder}/geo.c")
-        source = Source(preprocess(tree, build, sources + geo), symbols)
+        own = build / f"levels/{folder}/leveldata.elf"
+        names = shared | (symbols(own) if own.exists() else {})
+        source = Source(preprocess(tree, build, sources + geo), names)
         walk = Walk(source)
         walk.run("level_main_scripts_entry")
         walk.run(next(n for n in source.arrays if re.fullmatch(r"level_\w+_entry", n) and n != "level_main_scripts_entry"))
@@ -177,6 +205,18 @@ def level_rows(tree, build, symbols):
         for model, name in walk.geo.items():
             if name in source.arrays:
                 yield [f"geo:{key}:{model}", name, *digest(geo_lines(source, name))]
+        lists = set()
+        for name in walk.geo.values():
+            lists |= set(display_list_names(source, name)) if name in source.arrays else {name}
+        for name in sorted(lists):
+            address = source.value(name)
+            if not address:
+                continue
+            count, sha1 = digest(gfx_lines([source, actors], name))
+            row_key = f"f3d:{address:08X}:{sha1[:16]}"
+            if row_key not in seen:
+                seen.add(row_key)
+                yield [row_key, name, count]
         for area, data in sorted(walk.areas.items()):
             row = [f"area:{key}:{area:02X}", u(data["geo"], 32)]
             for part in ("obj", "macro", "special", "warp", "vtx", "tri"):

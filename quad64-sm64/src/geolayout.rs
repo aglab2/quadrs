@@ -507,7 +507,7 @@ struct GeoWalker<'a> {
     builder_offset: [i32; 3],
     child_offset: [i32; 3],
     scale: u32,
-    seen_offsets: Vec<u32>,
+    seen_offsets: Vec<(u32, [i32; 3])>,
     display_lists: Vec<GeoDisplayList>,
     depth: usize,
 }
@@ -527,17 +527,22 @@ impl GeoWalker<'_> {
             .fold([0; 3], |acc, n| add3(acc, n.offset))
     }
 
-    fn first_use(&mut self, offset: u32) -> bool {
-        if self.seen_offsets.contains(&offset) {
+    fn first_use(&mut self, address: u32) -> bool {
+        let key = if self.banks.decomp().is_some() {
+            (address, self.builder_offset)
+        } else {
+            (address & 0x00FF_FFFF, [0; 3])
+        };
+        if self.seen_offsets.contains(&key) {
             false
         } else {
-            self.seen_offsets.push(offset);
+            self.seen_offsets.push(key);
             true
         }
     }
 
     fn record(&mut self, layer: u8, address: u32, command_address: u32) {
-        let first_use = self.first_use(address & 0x00FF_FFFF);
+        let first_use = self.first_use(address);
         self.display_lists.push(GeoDisplayList {
             address,
             layer,

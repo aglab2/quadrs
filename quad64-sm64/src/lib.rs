@@ -38,9 +38,9 @@ pub use editing::PresetChoice;
 pub use fast3d::{
     DISPLAY_LIST_MODEL_LAYER, DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd,
     Fast3DModel, Fast3DNode, Fast3DState, Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS,
-    MAX_DISPLAY_LIST_DEPTH, Mesh, ModelBuilder, ModelDisplayList, ModelSource, ModelTexture,
-    TextureReference, TextureWrap, build_display_list_model, build_geo_model, parse_display_list,
-    parse_level_models,
+    MAX_DISPLAY_LIST_DEPTH, Mesh, Microcode, ModelBuilder, ModelDisplayList, ModelSource,
+    ModelTexture, TextureReference, TextureWrap, build_display_list_model, build_geo_model,
+    parse_display_list, parse_level_models,
 };
 pub use geolayout::{
     GeoCommand, GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode, GeoSource,

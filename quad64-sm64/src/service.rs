@@ -1,10 +1,10 @@
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
 use crate::descriptions::{
-    LevelScriptDescriber, describe_decomp_geo_command, describe_fast3d_command,
-    describe_geo_command, format_command_bytes,
+    LevelScriptDescriber, describe_decomp_geo_command, describe_f3dex2_command,
+    describe_fast3d_command, describe_geo_command, format_command_bytes,
 };
-use crate::fast3d::{DisplayList, LevelModel, ModelSource, parse_level_models};
+use crate::fast3d::{DisplayList, LevelModel, Microcode, ModelSource, parse_level_models};
 use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
     Area, Level, MacroObject, Object3D, ObjectData, SpecialObject, parse_level_from,
@@ -399,7 +399,7 @@ impl ScriptDump {
     pub fn from_display_list(display_list: &DisplayList) -> Self {
         Self {
             kind: ScriptKind::Fast3D,
-            decomp: false,
+            decomp: display_list.microcode == Microcode::F3dex2,
             entries: display_list
                 .flatten()
                 .into_iter()
@@ -407,7 +407,10 @@ impl ScriptDump {
                     seg_address: n.seg_address,
                     rom_address: n.rom_address,
                     bytes: n.command.raw().to_vec(),
-                    description: describe_fast3d_command(n.command.raw()),
+                    description: match display_list.microcode {
+                        Microcode::Fast3D => describe_fast3d_command(n.command.raw()),
+                        Microcode::F3dex2 => describe_f3dex2_command(&n.command),
+                    },
                 })
                 .collect(),
         }
@@ -436,6 +439,9 @@ impl ScriptDump {
             (ScriptKind::LevelScript, 0x02 | 0x07 | 0x1D | 0x20) => -1,
             (ScriptKind::GeoLayout, 0x02 | 0x04) => 1,
             (ScriptKind::GeoLayout, 0x03 | 0x05) => -1,
+            (ScriptKind::Fast3D, 0xDE) if self.decomp => 1,
+            (ScriptKind::Fast3D, 0xDF) if self.decomp && indent > 0 => -1,
+            (ScriptKind::Fast3D, _) if self.decomp => 0,
             (ScriptKind::Fast3D, 0x06) => 1,
             (ScriptKind::Fast3D, 0xB8) if indent > 0 => -1,
             (ScriptKind::Behavior, 0x02 | 0x05 | 0x08) => 1,

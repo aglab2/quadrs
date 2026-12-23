@@ -16,6 +16,30 @@ const EMPTY_MATRIX: u64 = 0x0101_0101_0101_0101;
 const G_LIGHTING: u32 = 0x20000;
 const G_TEXTURE_GEN: u32 = 0x40000;
 
+const FAST3D_VERTEX_LIMIT: usize = 16;
+const F3DEX2_VERTEX_LIMIT: usize = 32;
+const F3DEX2_LIGHT_COLOR: u8 = 0x0A;
+const F3DEX2_LIGHT: u8 = 0x0A;
+const F3DEX2_LIGHT_1_COLOR_OFFSET: u16 = 0;
+const F3DEX2_LIGHT_1_OFFSET: u16 = 0x30;
+const FAST3D_LIGHT_1: u8 = 0x86;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Microcode {
+    #[default]
+    Fast3D,
+    F3dex2,
+}
+
+impl Microcode {
+    fn vertex_limit(self) -> usize {
+        match self {
+            Self::Fast3D => FAST3D_VERTEX_LIMIT,
+            Self::F3dex2 => F3DEX2_VERTEX_LIMIT,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fast3DCommandKind {
     Noop {
@@ -176,6 +200,53 @@ pub enum Fast3DCommandKind {
         width: u16,
         address: u32,
     },
+    IndexedVertex {
+        count: u8,
+        first: u8,
+        address: u32,
+    },
+    IndexedTriangles {
+        first: [u8; 3],
+        second: Option<[u8; 3]>,
+    },
+    GeometryMode {
+        keep: u32,
+        set: u32,
+    },
+    MoveMemOffset {
+        index: u8,
+        offset: u16,
+        size: u16,
+        address: u32,
+    },
+    ModifyVertex {
+        field: u8,
+        vertex: u16,
+        value: u32,
+    },
+    BranchLessZ {
+        vertex: u16,
+        depth: u32,
+    },
+    Line3D {
+        w0: u32,
+    },
+    Special {
+        opcode: u8,
+        w0: u32,
+        w1: u32,
+    },
+    LoadUcode {
+        size: u16,
+        address: u32,
+    },
+    RdpHalf1 {
+        data: u32,
+    },
+    RdpHalf2 {
+        data: u32,
+    },
+    SpNoop,
     Unknown {
         opcode: u8,
     },
@@ -319,6 +390,102 @@ impl Fast3DCommandKind {
         }
     }
 
+    pub fn decode_f3dex2(b: &[u8; 8]) -> Self {
+        use Fast3DCommandKind::*;
+        let (w0, w1) = (be32(b, 0), be32(b, 4));
+        let halved = |o: usize| [b[o] / 2, b[o + 1] / 2, b[o + 2] / 2];
+        match b[0] {
+            0x01 => {
+                let count = (w0 >> 12) as u8;
+                IndexedVertex {
+                    count,
+                    first: (b[3] >> 1).wrapping_sub(count),
+                    address: w1,
+                }
+            }
+            0x02 => ModifyVertex {
+                field: b[1],
+                vertex: be16(b, 2) / 2,
+                value: w1,
+            },
+            0x03 => CullDisplayList {
+                first: be16(b, 2) / 2,
+                last: be16(b, 6) / 2,
+            },
+            0x04 => BranchLessZ {
+                vertex: ((w0 & 0xFFF) / 2) as u16,
+                depth: w1,
+            },
+            0x05 => IndexedTriangles {
+                first: halved(1),
+                second: None,
+            },
+            0x06 | 0x07 => IndexedTriangles {
+                first: halved(1),
+                second: Some(halved(5)),
+            },
+            0x08 => Line3D { w0 },
+            opcode @ 0xD3..=0xD6 => Special { opcode, w0, w1 },
+            0xD7 => Texture {
+                params: be16(b, 2),
+                scale_s: be16(b, 4),
+                scale_t: be16(b, 6),
+            },
+            0xD8 => PopMatrix { params: w1 },
+            0xD9 => GeometryMode {
+                keep: w0 & 0x00FF_FFFF,
+                set: w1,
+            },
+            0xDA => Matrix {
+                params: b[3],
+                size: be16(b, 1),
+                address: w1,
+            },
+            0xDB => MoveWord {
+                offset: be16(b, 2),
+                index: b[1],
+                data: w1,
+            },
+            0xDC => MoveMemOffset {
+                index: b[3],
+                offset: b[2] as u16 * 8,
+                size: ((b[1] >> 3) as u16 + 1) * 8,
+                address: w1,
+            },
+            0xDD => LoadUcode {
+                size: be16(b, 2),
+                address: w1,
+            },
+            0xDE => DisplayList {
+                mode: b[1],
+                address: w1,
+            },
+            0xDF => EndDisplayList,
+            0xE0 => SpNoop,
+            0xE1 => RdpHalf1 { data: w1 },
+            0xE2 | 0xE3 => {
+                let length = b[3].wrapping_add(1);
+                let shift = 32u8.wrapping_sub(length).wrapping_sub(b[2]);
+                if b[0] == 0xE2 {
+                    SetOtherModeL {
+                        shift,
+                        length,
+                        data: w1,
+                    }
+                } else {
+                    SetOtherModeH {
+                        shift,
+                        length,
+                        data: w1,
+                    }
+                }
+            }
+            0xF1 => RdpHalf2 { data: w1 },
+            0x00 | 0xE4..=0xFF => Self::decode(b),
+            opcode => Unknown { opcode },
+        }
+    }
+
     pub fn is_known(&self) -> bool {
         !matches!(self, Fast3DCommandKind::Unknown { .. })
     }
@@ -335,6 +502,16 @@ impl Fast3DCommand {
         Self {
             kind: Fast3DCommandKind::decode(&raw),
             raw,
+        }
+    }
+
+    pub fn parse_with(raw: [u8; 8], microcode: Microcode) -> Self {
+        match microcode {
+            Microcode::Fast3D => Self::parse(raw),
+            Microcode::F3dex2 => Self {
+                kind: Fast3DCommandKind::decode_f3dex2(&raw),
+                raw,
+            },
         }
     }
 
@@ -357,6 +534,7 @@ impl Fast3DCommand {
     pub fn vertex_count(&self) -> Option<usize> {
         match self.kind {
             Fast3DCommandKind::Vertex { length, .. } => Some(length as usize / 0x10),
+            Fast3DCommandKind::IndexedVertex { count, .. } => Some(count as usize),
             _ => None,
         }
     }
@@ -365,6 +543,16 @@ impl Fast3DCommand {
         match self.kind {
             Fast3DCommandKind::Triangle1 { v0, v1, v2, .. } => {
                 Some([v0, v1, v2].map(|v| v as usize / 0x0A))
+            }
+            Fast3DCommandKind::IndexedTriangles { first, .. } => Some(first.map(usize::from)),
+            _ => None,
+        }
+    }
+
+    pub fn second_triangle_indices(&self) -> Option<[usize; 3]> {
+        match self.kind {
+            Fast3DCommandKind::IndexedTriangles { second, .. } => {
+                second.map(|t| t.map(usize::from))
             }
             _ => None,
         }
@@ -409,6 +597,8 @@ pub struct Fast3DNode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayList {
     pub address: u32,
+    #[serde(default)]
+    pub microcode: Microcode,
     pub area: Option<u8>,
     pub nodes: Vec<Fast3DNode>,
     pub end: Fast3DEnd,
@@ -501,6 +691,7 @@ impl Parser<'_> {
     fn list(&self, seg: u8, off: u32, nodes: Vec<Fast3DNode>, end: Fast3DEnd) -> DisplayList {
         DisplayList {
             address: ((seg as u32) << 24) | off,
+            microcode: self.banks.microcode(),
             area: self.area,
             nodes,
             end,
@@ -531,7 +722,7 @@ impl Parser<'_> {
             let o = off as usize;
             let mut raw = [0u8; 8];
             raw.copy_from_slice(&data[o..o + 8]);
-            let command = Fast3DCommand::parse(raw);
+            let command = Fast3DCommand::parse_with(raw, self.banks.microcode());
             let mut node = Fast3DNode {
                 seg_address: ((seg as u32) << 24) | off,
                 rom_address: self.banks.resolve_parts(seg, off, self.area).ok(),
@@ -545,6 +736,7 @@ impl Parser<'_> {
                     Some(Fast3DEnd::EmptyMatrix)
                 }
                 Fast3DCommandKind::Vertex { address, .. }
+                | Fast3DCommandKind::IndexedVertex { address, .. }
                     if self.banks.data((address >> 24) as u8, self.area).is_none() =>
                 {
                     Some(Fast3DEnd::MissingVertexSegment)
@@ -726,7 +918,7 @@ impl Default for TempMaterial {
 #[derive(Debug, Clone, Default)]
 pub struct Fast3DState {
     material: TempMaterial,
-    vertices: [RawVertex; 16],
+    vertices: [RawVertex; F3DEX2_VERTEX_LIMIT],
 }
 
 impl Fast3DState {
@@ -831,9 +1023,16 @@ impl ModelBuilder {
         let cmd = &node.command;
         let raw = cmd.raw();
         match cmd.kind {
-            MoveMem { index, address, .. } => {
+            MoveMem { address, .. } | MoveMemOffset { address, .. } => {
                 self.switch_texture_status(banks, st, true, area);
-                if index == 0x86 {
+                let is_light_1 = match cmd.kind {
+                    MoveMem { index, .. } => index == FAST3D_LIGHT_1,
+                    MoveMemOffset { index, offset, .. } => {
+                        index == F3DEX2_LIGHT && offset == F3DEX2_LIGHT_1_OFFSET
+                    }
+                    _ => false,
+                };
+                if is_light_1 {
                     let (seg, off) = split_segmented(address);
                     let data = banks
                         .data(seg, area)
@@ -848,11 +1047,30 @@ impl ModelBuilder {
                         u32::from_be_bytes([0, col[0], col[1], col[2]]) | 0xFF00_0000;
                 }
             }
+            MoveWord {
+                offset: F3DEX2_LIGHT_1_COLOR_OFFSET,
+                index: F3DEX2_LIGHT_COLOR,
+                data,
+            } if banks.microcode() == Microcode::F3dex2 => {
+                self.switch_texture_status(banks, st, true, area);
+                st.material.color = (data >> 8) | 0xFF00_0000;
+            }
             Vertex {
                 length, address, ..
             } => {
                 self.switch_texture_status(banks, st, false, area);
-                load_vertices(banks, st, length, address, area)?;
+                load_vertices(banks, st, 0, length as usize / 0x10, address, area)?;
+            }
+            IndexedVertex {
+                count,
+                first,
+                address,
+            } => {
+                self.switch_texture_status(banks, st, false, area);
+                load_vertices(banks, st, first as usize, count as usize, address, area)?;
+            }
+            GeometryMode { keep, set } => {
+                st.material.geometry_mode = (st.material.geometry_mode & keep) | set;
             }
             DisplayList { .. } => {
                 if let Some(child) = &node.call {
@@ -880,9 +1098,13 @@ impl ModelBuilder {
                     m.tex_scale = [s(scale_s), s(scale_t)];
                 }
             }
-            Triangle1 { .. } => {
+            Triangle1 { .. } | IndexedTriangles { .. } => {
                 self.switch_texture_status(banks, st, false, area);
-                self.triangle(st, cmd)?;
+                let limit = banks.microcode().vertex_limit();
+                let triangles = [cmd.triangle_indices(), cmd.second_triangle_indices()];
+                for indices in triangles.into_iter().flatten() {
+                    self.triangle(st, indices, limit)?;
+                }
             }
             LoadTlut { colors, .. } => {
                 let (seg, off) = split_segmented(st.material.seg_off);
@@ -941,15 +1163,11 @@ impl ModelBuilder {
         Ok(())
     }
 
-    fn triangle(&mut self, st: &Fast3DState, cmd: &Fast3DCommand) -> Result<()> {
+    fn triangle(&mut self, st: &Fast3DState, idx: [usize; 3], limit: usize) -> Result<()> {
         self.triangle_count += 1;
-        let Some(idx) = cmd.triangle_indices() else {
-            return Ok(());
-        };
         let mut verts = [RawVertex::default(); 3];
         for (slot, i) in verts.iter_mut().zip(idx) {
-            *slot = *st
-                .vertices
+            *slot = *st.vertices[..limit]
                 .get(i)
                 .ok_or_else(|| invalid(format!("triangle vertex index {i} out of range")))?;
         }
@@ -1079,11 +1297,12 @@ fn decode_material(banks: &SegmentBanks, m: &TempMaterial, area: Option<u8>) -> 
 fn load_vertices(
     banks: &SegmentBanks,
     st: &mut Fast3DState,
-    length: u16,
+    first: usize,
+    amount: usize,
     address: u32,
     area: Option<u8>,
 ) -> Result<()> {
-    let amount = length as usize / 0x10;
+    let limit = banks.microcode().vertex_limit();
     let (seg, off) = split_segmented(address);
     let data = banks
         .data(seg, area)
@@ -1097,10 +1316,9 @@ fn load_vertices(
     let half =
         |hi: usize, lo: usize| -> Result<i16> { Ok(i16::from_be_bytes([byte(hi)?, byte(lo)?])) };
     for i in 0..amount {
-        let vert = st
-            .vertices
-            .get_mut(i)
-            .ok_or_else(|| invalid(format!("F3D_VTX loads {amount} vertices (max 16)")))?;
+        let vert = st.vertices[..limit]
+            .get_mut(first + i)
+            .ok_or_else(|| invalid(format!("F3D_VTX loads {amount} vertices (max {limit})")))?;
         let b = i * 0x10;
         vert.x = half(b, b + 1)?;
         vert.y = half(b + 2, b + 3)?;
@@ -1685,5 +1903,58 @@ mod tests {
             assert_eq!(m.indices.len(), m.triangle_layers.len() * 3);
             assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
         }
+    }
+
+    #[test]
+    fn f3dex2_commands_decode() {
+        use Fast3DCommandKind as K;
+        let cmd =
+            |hex| Fast3DCommand::parse_with(bytes(hex).try_into().unwrap(), Microcode::F3dex2);
+        assert_eq!(
+            cmd("01004010 07000000").kind,
+            K::IndexedVertex {
+                count: 4,
+                first: 4,
+                address: 0x0700_0000
+            }
+        );
+        assert_eq!(
+            cmd("01020040 07000000").kind,
+            K::IndexedVertex {
+                count: 32,
+                first: 0,
+                address: 0x0700_0000
+            }
+        );
+        let two = cmd("0600023E 00040608");
+        assert_eq!(two.triangle_indices(), Some([0, 1, 31]));
+        assert_eq!(two.second_triangle_indices(), Some([2, 3, 4]));
+        assert_eq!(cmd("05000204 00000000").second_triangle_indices(), None);
+        assert_eq!(
+            cmd("D9FDFFFF 00000200").kind,
+            K::GeometryMode {
+                keep: 0xFD_FFFF,
+                set: 0x200
+            }
+        );
+        assert_eq!(
+            cmd("DC08060A 07000008").kind,
+            K::MoveMemOffset {
+                index: 10,
+                offset: 0x30,
+                size: 16,
+                address: 0x0700_0008
+            }
+        );
+        assert_eq!(
+            cmd("E3000A01 00100000").kind,
+            K::SetOtherModeH {
+                shift: 20,
+                length: 2,
+                data: 0x10_0000
+            }
+        );
+        assert_eq!(cmd("DF000000 00000000").kind, K::EndDisplayList);
+        assert!(!cmd("B8000000 00000000").kind.is_known());
     }
 }

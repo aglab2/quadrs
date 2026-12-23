@@ -1,3 +1,4 @@
+use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
 use crate::levelscript::LevelScript;
 use crate::service::ScriptKind;
 use crate::texture::format_to_string;
@@ -514,6 +515,73 @@ fn geo_text(c: &[u8]) -> Option<String> {
 
 pub fn describe_fast3d_command(command: &[u8]) -> String {
     fast3d_text(command).unwrap_or_else(|| UNKNOWN.into())
+}
+
+pub fn describe_f3dex2_command(command: &Fast3DCommand) -> String {
+    use Fast3DCommandKind as K;
+    let triangle = |t: [u8; 3]| format!("({},{},{})", t[0], t[1], t[2]);
+    match command.kind {
+        K::IndexedVertex {
+            count,
+            first,
+            address,
+        } => format!("Load {count} vertices from address 0x{address:08X} into slot {first}"),
+        K::IndexedTriangles {
+            first,
+            second: None,
+        } => format!("Draw triangle {}", triangle(first)),
+        K::IndexedTriangles {
+            first,
+            second: Some(second),
+        } => format!(
+            "Draw triangles {} and {}",
+            triangle(first),
+            triangle(second)
+        ),
+        K::DisplayList { mode, address } => {
+            let link = if mode == 0 { " and link" } else { "" };
+            format!("Jump{link} to display list at 0x{address:08X}")
+        }
+        K::EndDisplayList => "End display list".into(),
+        K::GeometryMode { keep, set } => format!(
+            "Clear geometry mode bits 0x{:06X} and set 0x{set:06X}",
+            !keep & 0x00FF_FFFF
+        ),
+        K::MoveWord {
+            offset,
+            index: 0x0A,
+            data,
+        } => format!("Set light {} color to #{:06X}", offset / 24 + 1, data >> 8),
+        K::MoveWord { .. } => "G_MOVEWORD".into(),
+        K::MoveMemOffset {
+            index: 0x0A,
+            offset,
+            address,
+            ..
+        } if offset >= 0x30 => format!(
+            "Load light {} from address 0x{address:08X}",
+            offset / 24 - 1
+        ),
+        K::MoveMemOffset { .. } => "G_MOVEMEM".into(),
+        K::ModifyVertex { .. } => "G_MODIFYVTX".into(),
+        K::BranchLessZ { .. } => "G_BRANCH_Z".into(),
+        K::Line3D { .. } => "G_LINE3D".into(),
+        K::CullDisplayList { first, last } => {
+            format!("End display list if vertices {first} to {last} are off screen")
+        }
+        K::Special { .. } => "G_SPECIAL".into(),
+        K::LoadUcode { .. } => "G_LOAD_UCODE".into(),
+        K::RdpHalf1 { .. } => "G_RDPHALF_1".into(),
+        K::RdpHalf2 { .. } => "G_RDPHALF_2".into(),
+        K::SpNoop => "Do nothing".into(),
+        K::Matrix { .. } => "G_MTX".into(),
+        K::PopMatrix { .. } => "G_POPMTX".into(),
+        K::Texture { .. } => "G_TEXTURE".into(),
+        K::SetOtherModeL { .. } => "G_SETOTHERMODE_L".into(),
+        K::SetOtherModeH { .. } => "G_SETOTHERMODE_H".into(),
+        K::Unknown { .. } => UNKNOWN.into(),
+        _ => describe_fast3d_command(command.raw()),
+    }
 }
 
 fn fast3d_text(c: &[u8]) -> Option<String> {

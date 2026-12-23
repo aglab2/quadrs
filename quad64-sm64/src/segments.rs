@@ -1,5 +1,6 @@
 use crate::assembly::find_jals_in_function;
 use crate::decomp::{DecompLayout, is_compressed};
+use crate::fast3d::Microcode;
 use crate::level::PresetTables;
 use crate::lz4t::{decode_lz4t, is_lz4t};
 use crate::mio0::decode_mio0;
@@ -132,6 +133,10 @@ impl SegmentBanks {
 
     pub fn decomp(&self) -> Option<&DecompLayout> {
         self.decomp.as_ref()
+    }
+
+    pub fn microcode(&self) -> Microcode {
+        self.decomp.map_or(Microcode::Fast3D, |d| d.microcode)
     }
 
     pub fn model_id(&self, model: u16) -> u16 {

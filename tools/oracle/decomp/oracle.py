@@ -7,20 +7,9 @@ Usage: oracle.py <build dir, e.g. HackerSM64/build/us_n64>
 
 import hashlib
 import pathlib
-import subprocess
 import sys
 
-from levels import behavior_rows, level_rows
-
-
-def symbols(elf):
-    out = subprocess.run(["mips-linux-gnu-nm", elf], check=True, capture_output=True, text=True)
-    table = {}
-    for line in out.stdout.splitlines():
-        fields = line.split()
-        if len(fields) == 3:
-            table[fields[2]] = int(fields[0], 16) & 0xFFFFFFFF
-    return table
+from levels import behavior_rows, level_rows, symbols
 
 
 def main():
