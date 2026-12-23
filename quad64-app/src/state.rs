@@ -10,7 +10,7 @@ use crate::service::RomService;
 use crate::settings::{SETTINGS_FILE, Settings, ThemeChoice};
 use crate::textures::TextureEditor;
 use crate::viewer::{CameraMode, ViewportState};
-use quad64_sm64::{RomFormat, STARTUP_LEVEL, object_combos_file_name};
+use quad64_sm64::{RomFormat, RomKind, STARTUP_LEVEL, object_combos_file_name};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,9 +110,14 @@ impl AppState {
     }
 
     fn combos_path(&self) -> Option<PathBuf> {
-        let region = self.service.metadata()?.region;
+        let meta = self.service.metadata()?;
         let dir = self.config_dir.as_ref()?;
-        Some(dir.join(object_combos_file_name(region)))
+        if meta.kind == RomKind::Decomp {
+            let rom = self.rom_path()?;
+            let name = rom.file_stem()?.to_string_lossy();
+            return Some(dir.join(format!("ObjectCombos_decomp_{name}.json")));
+        }
+        Some(dir.join(object_combos_file_name(meta.region)))
     }
 
     fn load_user_combos(&mut self) {

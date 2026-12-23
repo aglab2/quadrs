@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 const OTHER_TEXTURES_NA_JSON: &str = include_str!("../../data/OtherTextures_NA.json");
 pub const SKYBOX_ADDRESS: u32 = 0x0A00_0000;
+const END_CAKE_LEVEL: u16 = 0x19;
 pub const SKYBOX_DRAW_FUNCTION: u32 = 0x8027_63D4;
 const END_CAKE_DRAW_FUNCTION_NA: u32 = 0x802D_28CC;
 const SKYBOX_TILE: usize = 31;
@@ -18,6 +19,7 @@ const SKYBOX_TILE_STRIDE: usize = 32;
 const SKYBOX_TILE_BYTES: usize = SKYBOX_TILE_STRIDE * SKYBOX_TILE_STRIDE * 2;
 const SKYBOX_COLUMNS: usize = 8;
 const SKYBOX_TABLE_BYTES: usize = 0x140;
+const SKYBOX_TABLE_COLUMNS: usize = 10;
 const COLOR_SCALE: f32 = 8.226;
 const MAX_LEVEL_SEGMENT: u32 = 0x20;
 const MAX_SCRIPT_DEPTH: usize = 64;
@@ -205,8 +207,11 @@ fn area_background(loaded: &LoadedLevel, area_id: u8, region: RomRegion) -> SkyB
                     sky.rom_address = node.rom_address;
                 }
                 GeoCommandKind::AsmCall { function, .. } => {
-                    sky.is_end_cake |=
-                        region == RomRegion::NorthAmerica && function == END_CAKE_DRAW_FUNCTION_NA;
+                    sky.is_end_cake |= if loaded.banks.decomp().is_some() {
+                        loaded.level_id() == END_CAKE_LEVEL
+                    } else {
+                        region == RomRegion::NorthAmerica && function == END_CAKE_DRAW_FUNCTION_NA
+                    };
                 }
                 GeoCommandKind::DisplayListWithOffset { display_list, .. } => {
                     draws |= display_list != 0 && display_list >> 24 <= MAX_LEVEL_SEGMENT;
@@ -245,49 +250,71 @@ fn sky_texture(loaded: &LoadedLevel) -> Option<SkyTexture> {
     })
 }
 
-fn sky_tiles(texture: &SkyTexture) -> impl Iterator<Item = (usize, usize, usize)> + use<> {
-    let (columns, rows) = (texture.width / SKYBOX_TILE, texture.height / SKYBOX_TILE);
-    (0..columns * rows).map(move |i| (i * SKYBOX_TILE_BYTES, i % columns, i / columns))
+struct SkyTile {
+    address: u32,
+    column: usize,
+    row: usize,
 }
 
-fn decode_sky(texture: &SkyTexture, tiles: &[u8]) -> Result<Vec<u8>> {
+fn sky_tiles(loaded: &LoadedLevel, texture: &SkyTexture) -> Result<Vec<SkyTile>> {
+    let (columns, rows) = (texture.width / SKYBOX_TILE, texture.height / SKYBOX_TILE);
+    let area = Some(loaded.current_area_id());
+    (0..columns * rows)
+        .map(|i| {
+            let (column, row) = (i % columns, i / columns);
+            let address = if loaded.banks.decomp().is_some() {
+                let entry = (row * SKYBOX_TABLE_COLUMNS + column) * 4;
+                let b = loaded.banks.read(texture.address + entry as u32, 4, area)?;
+                u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+            } else {
+                texture.address + (i * SKYBOX_TILE_BYTES) as u32
+            };
+            Ok(SkyTile {
+                address,
+                column,
+                row,
+            })
+        })
+        .collect()
+}
+
+fn decode_sky(loaded: &LoadedLevel, texture: &SkyTexture) -> Result<Vec<u8>> {
+    let area = Some(loaded.current_area_id());
     let mut out = vec![0u8; texture.width * texture.height * 4];
-    for (at, column, row) in sky_tiles(texture) {
+    for t in sky_tiles(loaded, texture)? {
         let tile = decode_texture(
             TextureFormat::Rgba16,
-            &tiles[at..at + SKYBOX_TILE_BYTES],
+            loaded.banks.read(t.address, SKYBOX_TILE_BYTES, area)?,
             SKYBOX_TILE_STRIDE,
             SKYBOX_TILE_STRIDE,
             &[],
         )?;
         for y in 0..SKYBOX_TILE {
             let src = y * SKYBOX_TILE_STRIDE * 4;
-            let dst = ((row * SKYBOX_TILE + y) * texture.width + column * SKYBOX_TILE) * 4;
+            let dst = ((t.row * SKYBOX_TILE + y) * texture.width + t.column * SKYBOX_TILE) * 4;
             out[dst..dst + SKYBOX_TILE * 4].copy_from_slice(&tile[src..src + SKYBOX_TILE * 4]);
         }
     }
     Ok(out)
 }
 
-fn encode_sky(texture: &SkyTexture, rgba: &[u8]) -> Vec<u8> {
+fn encode_sky_tile(texture: &SkyTexture, tile: &SkyTile, rgba: &[u8]) -> Vec<u8> {
     let texel = |x: usize, y: usize| {
         let p = &rgba[(y * texture.width + x) * 4..][..4];
         let [r, g, b] = [p[0], p[1], p[2]].map(|c| (c >> 3) as u16);
         ((r << 11) | (g << 6) | (b << 1) | (p[3] > 0) as u16).to_be_bytes()
     };
-    let mut out = Vec::new();
-    for (_, column, row) in sky_tiles(texture) {
-        let (left, top) = (column * SKYBOX_TILE, row * SKYBOX_TILE);
-        for y in 0..SKYBOX_TILE_STRIDE {
-            for x in 0..SKYBOX_TILE_STRIDE {
-                let sx = (left + x) % texture.width;
-                let sy = if x == SKYBOX_TILE && y == SKYBOX_TILE {
-                    top + SKYBOX_TILE - 1
-                } else {
-                    (top + y) % texture.height
-                };
-                out.extend(texel(sx, sy));
-            }
+    let mut out = Vec::with_capacity(SKYBOX_TILE_BYTES);
+    let (left, top) = (tile.column * SKYBOX_TILE, tile.row * SKYBOX_TILE);
+    for y in 0..SKYBOX_TILE_STRIDE {
+        for x in 0..SKYBOX_TILE_STRIDE {
+            let sx = (left + x) % texture.width;
+            let sy = if x == SKYBOX_TILE && y == SKYBOX_TILE {
+                top + SKYBOX_TILE - 1
+            } else {
+                (top + y) % texture.height
+            };
+            out.extend(texel(sx, sy));
         }
     }
     out
@@ -458,7 +485,8 @@ impl RomSession {
 
     pub fn other_textures(&self) -> ServiceResult<Vec<OtherTextureBlock>> {
         let loaded = self.level()?;
-        let Some(json) = other_textures_json(self.region) else {
+        let json = other_textures_json(self.region).filter(|_| !self.is_decomp());
+        let Some(json) = json else {
             return Ok(Vec::new());
         };
         let blocks: serde_json::Value = serde_json::from_str(json)
@@ -580,20 +608,14 @@ impl RomSession {
     }
 
     pub fn sky_pixels(&self) -> ServiceResult<Vec<u8>> {
-        let texture = self.sky_texture()?;
-        let loaded = self.level()?;
-        let len = sky_tiles(&texture).count() * SKYBOX_TILE_BYTES;
-        let tiles = loaded
-            .banks
-            .read(texture.address, len, Some(loaded.current_area_id()))?;
-        Ok(decode_sky(&texture, tiles)?)
+        Ok(decode_sky(self.level()?, &self.sky_texture()?)?)
     }
 
     pub fn import_sky(&mut self, rgba: &[u8]) -> ServiceResult<()> {
         let texture = self.sky_texture()?;
-        let address = texture
-            .rom_address
-            .ok_or(ServiceError::CompressedTexture(texture.address))?;
+        if texture.rom_address.is_none() {
+            return Err(ServiceError::CompressedTexture(texture.address));
+        }
         let expected = texture.width * texture.height * 4;
         if rgba.len() != expected {
             return Err(ServiceError::TextureSize {
@@ -601,8 +623,18 @@ impl RomSession {
                 got: rgba.len(),
             });
         }
-        let bytes = encode_sky(&texture, rgba);
-        self.write_patches(&[RomPatch { address, bytes }])
+        let loaded = self.level()?;
+        let area = Some(loaded.current_area_id());
+        let patches = sky_tiles(loaded, &texture)?
+            .iter()
+            .map(|tile| {
+                Ok(RomPatch {
+                    address: loaded.banks.resolve(tile.address, area)?,
+                    bytes: encode_sky_tile(&texture, tile, rgba),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.write_patches(&patches)
     }
 
     fn editable_background(&self) -> ServiceResult<(SkyBackground, u32)> {
@@ -636,11 +668,31 @@ impl RomSession {
         self.write_patches(&patches)
     }
 
+    fn sky_draw_function(&self) -> ServiceResult<u32> {
+        if !self.is_decomp() {
+            return Ok(SKYBOX_DRAW_FUNCTION);
+        }
+        self.list_levels()
+            .iter()
+            .filter_map(|l| self.parse_level(l.level_id).ok())
+            .flat_map(|l| l.models)
+            .filter_map(|m| m.geo_layout)
+            .flat_map(|g| {
+                let backgrounds = g.flatten().into_iter().map(|n| n.command.kind.clone());
+                backgrounds.collect::<Vec<_>>()
+            })
+            .find_map(|kind| match kind {
+                GeoCommandKind::Background { function, .. } if function != 0 => Some(function),
+                _ => None,
+            })
+            .ok_or(ServiceError::NoSkyFunction)
+    }
+
     pub fn use_sky_texture(&mut self) -> ServiceResult<()> {
         let (_, address) = self.editable_background()?;
         let texture = self.sky_texture()?;
         let mut bytes = SkyBackground::texture_id(&texture).to_be_bytes().to_vec();
-        bytes.extend(SKYBOX_DRAW_FUNCTION.to_be_bytes());
+        bytes.extend(self.sky_draw_function()?.to_be_bytes());
         self.write_patches(&[RomPatch {
             address: address + 2,
             bytes,

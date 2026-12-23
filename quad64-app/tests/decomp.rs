@@ -1,0 +1,68 @@
+mod common;
+
+use common::{Harness, decomp_fixture};
+use quad64_app::MenuAction;
+use quad64_app::viewer::Scene;
+use quad64_sm64::LEVEL_IDS;
+
+const END_SCREEN: u16 = 0x19;
+
+#[test]
+fn every_level_of_a_decomp_rom_opens_in_the_ui() {
+    let Some(rom) = decomp_fixture() else { return };
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(&rom));
+    assert_eq!(h.state.error, None);
+    assert!(h.shows("HackerSM64 | North America | Big Endian"));
+    let mut opened = 0;
+    for (_, level) in LEVEL_IDS {
+        h.state.apply(MenuAction::LoadLevel(level));
+        if level == 0x30 || h.state.error.is_some() {
+            let error = h.state.error.take();
+            assert!(
+                error.as_ref().is_some_and(|e| e.contains("No areas found")),
+                "level {level:02X}: {error:?}"
+            );
+            continue;
+        }
+        opened += 1;
+        let session = h.state.service.session().unwrap();
+        let loaded = session.level().unwrap();
+        let scene = Scene::from_level(loaded);
+        for area in loaded.area_ids() {
+            let visual = scene.areas[&area].visual.unwrap();
+            assert!(
+                level == END_SCREEN || scene.models[visual].triangle_count() > 0,
+                "{level:02X}:{area:02X}"
+            );
+        }
+        for area in loaded.area_ids() {
+            h.state.apply(MenuAction::LoadArea(area));
+            h.visible();
+            assert_eq!(h.state.error, None);
+        }
+    }
+    assert!(opened >= 30, "{opened}");
+    assert!(!h.state.service.is_dirty());
+}
+
+#[test]
+fn renamed_objects_of_a_decomp_rom_do_not_change_the_retail_names() {
+    let Some(rom) = decomp_fixture() else { return };
+    let dir = std::env::temp_dir().join(format!("quad64-decomp-{}", std::process::id()));
+    let mut h = Harness::new();
+    h.state.config_dir = Some(dir.clone());
+    assert!(h.state.open_rom(&rom));
+    h.state.apply(MenuAction::LoadLevel(0x09));
+    let id = h.state.service.session().unwrap().list_objects(1).unwrap()[0].id;
+    h.state.select_item(quad64_app::ItemRef::Object(id), false);
+    assert!(h.state.rename_combo("My Object"));
+    assert!(h.shows("My Object"));
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| f.starts_with("ObjectCombos"))
+        .collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(files, ["ObjectCombos_decomp_sm64.json"]);
+}

@@ -12,6 +12,7 @@ mod decomp;
 mod decomp_fast3d;
 mod decomp_levels;
 mod decomp_scripts;
+mod decomp_service;
 mod dumps;
 mod editing;
 mod fast3d;
@@ -53,4 +54,5 @@ pub const CHECKS: &[Check] = &[
     ("decomp_levels", decomp_levels::run),
     ("decomp_scripts", decomp_scripts::run),
     ("decomp_fast3d", decomp_fast3d::run),
+    ("decomp_service", decomp_service::run),
 ];

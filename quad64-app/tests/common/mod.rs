@@ -19,6 +19,23 @@ pub fn fixture() -> Option<PathBuf> {
     }
 }
 
+pub fn decomp_fixture() -> Option<PathBuf> {
+    let path = std::env::var_os("QUAD64_DECOMP_ROM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../HackerSM64/build/us_n64/sm64.z64"
+            ))
+        });
+    if path.exists() {
+        Some(path)
+    } else {
+        eprintln!("skipping: no decomp ROM (set QUAD64_DECOMP_ROM)");
+        None
+    }
+}
+
 pub struct Harness {
     pub ctx: egui::Context,
     pub state: AppState,

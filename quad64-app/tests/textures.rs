@@ -186,7 +186,7 @@ fn compressed_level_textures_are_shown_but_not_importable() {
     let (width, height) = row[3].split_once('x').unwrap();
     for text in [
         format!("Seg Addr: {}", row[0]),
-        "ROM Address: N/A (MIO0 compressed)".into(),
+        "ROM Address: N/A (compressed)".into(),
         format!("Format: {}", row[2]),
         format!("Width: {width}"),
         format!("Height: {height}"),

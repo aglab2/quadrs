@@ -128,7 +128,7 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
         });
     });
     if !editable {
-        ui.weak("Read-only: stored in MIO0-compressed data");
+        ui.weak("Read-only: stored in compressed data");
     }
 
     let wide_model = matches!(current, LevelObject::Regular(o) if o.has_wide_model());
@@ -222,7 +222,7 @@ fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef, focus: Option<Fiel
     let mut after = before;
     let focus = focus == Some(Field::Warp);
     if !editable {
-        ui.weak("Read-only: stored in MIO0-compressed data");
+        ui.weak("Read-only: stored in compressed data");
     }
     grid(ui, "warp_properties", |ui| {
         let mut rows = Rows {

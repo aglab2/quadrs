@@ -34,6 +34,9 @@ is the ROM's sha1), so regenerate it after rebuilding (needs `mips-linux-gnu-nm`
 python3 tools/oracle/decomp/oracle.py HackerSM64/build/us_n64 > quad64-sm64/golden/decomp.tsv
 ```
 
+`decomp_fast3d` and `decomp_service` also compare geometry and backgrounds with the retail ROM. The app tests
+`decomp` and `viewer` open the same decomp ROM and are skipped without it.
+
 ## Golden regression suite (`cargo test -p quad64-sm64 --test regression`)
 
 ROM fixtures are supplied out-of-band and never committed. The suite looks for them in:

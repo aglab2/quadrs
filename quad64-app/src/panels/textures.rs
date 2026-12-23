@@ -67,7 +67,7 @@ fn info_panel(ui: &mut egui::Ui, id: &'static str, add: impl FnOnce(&mut egui::U
 
 fn rom_address_text(address: Option<u32>) -> String {
     address.map_or_else(
-        || "ROM Address: N/A (MIO0 compressed)".into(),
+        || "ROM Address: N/A (compressed)".into(),
         |a| format!("ROM Address: {a:X}"),
     )
 }
@@ -358,7 +358,7 @@ fn sky_tab(ui: &mut egui::Ui, editor: &mut TextureEditor, session: &RomSession) 
             edit = Some(SkyEdit::Color(editor.sky_color, true));
         }
         if !sky.fog_editable && !sky.fog_locations.is_empty() {
-            ui.weak("The fog color is MIO0 compressed.");
+            ui.weak("The fog color is compressed.");
         }
         ui.separator();
         let texture = ui.add_enabled(

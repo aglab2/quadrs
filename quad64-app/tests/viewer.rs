@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Harness, fixture};
+use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
 use quad64_app::viewer::gizmo::Projector;
@@ -11,6 +11,7 @@ use quad64_app::viewer::{
 use quad64_app::{ItemRef, MenuAction, Selection, Settings};
 use quad64_sm64::{ObjectKind, ObjectRef, RomSession};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const SIZE: [u32; 2] = [640, 480];
@@ -241,7 +242,19 @@ fn shots(session: &RomSession, level: u16, area: u8) -> Vec<Shot> {
 
 #[test]
 fn rendered_levels_match_the_original_viewer() {
-    let Some(rom) = fixture() else { return };
+    if let Some(rom) = fixture() {
+        compare_renders(rom);
+    }
+}
+
+#[test]
+fn decomp_levels_render_like_the_retail_rom_in_the_original_viewer() {
+    if let Some(rom) = decomp_fixture() {
+        compare_renders(rom);
+    }
+}
+
+fn compare_renders(rom: PathBuf) {
     let Some(mut gpu) = Gpu::new() else { return };
     let golden = golden();
     let settings = Settings::default();

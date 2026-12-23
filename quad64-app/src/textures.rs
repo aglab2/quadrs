@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 pub const IMAGE_FILTERS: [(&str, &[&str]); 2] = [("PNG", &["png"]), ("BMP", &["bmp"])];
-pub const COMPRESSED_NOTICE: &str = "Importing over compressed MIO0 data is not supported. You will need to use an extended ROM file.";
+pub const COMPRESSED_NOTICE: &str =
+    "Importing over compressed data is not supported. You will need to use an extended ROM file.";
 pub const CI_NOTICE: &str = "CI texture importing is not supported.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

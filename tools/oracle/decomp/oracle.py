@@ -26,6 +26,7 @@ def main():
     row("rom", hashlib.sha1(rom).hexdigest())
     row("scripts", *rom_range("scripts"), f"{sym['level_main_scripts_entry']:08X}")
     row("segment2", *rom_range("segment2_yay0"))
+    row("skybox", f"{sym['geo_skybox_main']:08X}")
 
     for packed in sorted(build.rglob("*.szp")):
         data = packed.read_bytes()

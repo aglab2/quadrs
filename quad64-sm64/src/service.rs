@@ -56,13 +56,13 @@ pub enum ServiceError {
     #[error("A {got} cannot replace a {expected}")]
     KindMismatch { expected: String, got: String },
     #[error(
-        "This item is stored in MIO0-compressed data and cannot be edited. You will need to use an extended ROM file."
+        "This item is stored in compressed data and cannot be edited. You will need to use an extended ROM file."
     )]
     ReadOnly,
     #[error("The ROM has no file yet. Use \"Save ROM as\" to choose one.")]
     NoPath,
     #[error(
-        "Texture 0x{0:08X} is stored in MIO0-compressed data and cannot be replaced. You will need to use an extended ROM file."
+        "Texture 0x{0:08X} is stored in compressed data and cannot be replaced. You will need to use an extended ROM file."
     )]
     CompressedTexture(u32),
     #[error("{0} texture importing is not supported")]
@@ -79,6 +79,8 @@ pub enum ServiceError {
     TextureNotFound(u32),
     #[error("Area 0x{0:02X} has no editable background")]
     NoBackground(u8),
+    #[error("No level of this ROM draws a background image")]
+    NoSkyFunction,
     #[error("No script found for {0}")]
     ScriptNotFound(String),
 }
@@ -603,8 +605,13 @@ impl RomSession {
         let region = detect_region(&data)?;
         let base_banks = SegmentBanks::for_rom_bytes(&data, region)?;
         let extra_level_ids = discover_extra_level_ids(&data, &base_banks);
-        let behavior_names = BehaviorNames::bundled();
-        let object_combos = ObjectCombos::bundled(region, &behavior_names);
+        let (behavior_names, object_combos) = if base_banks.decomp().is_some() {
+            Default::default()
+        } else {
+            let names = BehaviorNames::bundled();
+            let combos = ObjectCombos::bundled(region, &names);
+            (names, combos)
+        };
         Ok(Self {
             revision: next_revision(),
             path: None,
@@ -626,13 +633,21 @@ impl RomSession {
             path: self.path.clone(),
             format: self.format,
             region: self.region,
-            kind: detect_kind(d),
+            kind: if self.is_decomp() {
+                RomKind::Decomp
+            } else {
+                detect_kind(d)
+            },
             internal_name: String::from_utf8_lossy(&d[0x20..0x34]).into_owned(),
             game_code: String::from_utf8_lossy(&d[0x3B..0x3F]).into_owned(),
             crc1: be32(0x10),
             crc2: be32(0x14),
             size: d.len(),
         }
+    }
+
+    pub fn is_decomp(&self) -> bool {
+        self.base_banks.decomp().is_some()
     }
 
     pub fn revision(&self) -> u64 {
@@ -1133,6 +1148,7 @@ mod tests {
             ServiceError::TextureNotFound(0x0900_5800),
             ServiceError::NoBackground(1),
             ServiceError::ScriptNotFound("Fast3D".into()),
+            ServiceError::NoSkyFunction,
         ]);
         errors
     }
@@ -1164,6 +1180,7 @@ mod tests {
             ServiceError::TextureNotFound(_) => 20,
             ServiceError::NoBackground(_) => 21,
             ServiceError::ScriptNotFound(_) => 22,
+            ServiceError::NoSkyFunction => 23,
         }
     }
 
@@ -1171,7 +1188,7 @@ mod tests {
     fn every_error_has_a_readable_message() {
         let errors = sample_errors();
         let order: Vec<usize> = errors.iter().map(variant).collect();
-        assert_eq!(order, (0..23).collect::<Vec<_>>());
+        assert_eq!(order, (0..24).collect::<Vec<_>>());
         for e in &errors {
             let message = e.to_string();
             assert!(message.len() > 15, "{message:?}");

@@ -60,6 +60,7 @@ impl RomRegion {
 pub enum RomKind {
     Vanilla,
     Extended,
+    Decomp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
