@@ -4,10 +4,10 @@
 
 **Blocked by:** 06 — Segment bank management
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] All GeoLayout commands handled by the current C# `GeoScripts.cs` are parsed into typed variants
-- [ ] Unknown commands preserved as opaque nodes
-- [ ] Display-list pointer enumeration used by the Fast3D parser
-- [ ] Tests against fixture ROM GeoLayout data
-- [ ] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM
+- [x] All GeoLayout commands handled by the current C# `GeoScripts.cs` are parsed into typed variants
+- [x] Unknown commands preserved as opaque nodes
+- [x] Display-list pointer enumeration used by the Fast3D parser
+- [x] Tests against fixture ROM GeoLayout data
+- [x] Real-ROM verification: `rom_verify` check added for this ticket's output, compared with golden data from the original C# code (`docs/real-rom-testing.md`), and shown to fail on a corrupted ROM

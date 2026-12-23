@@ -257,7 +257,7 @@ pub fn encode_texture(format: TextureFormat, rgba: &[u8]) -> Result<Vec<u8>> {
             rgba.len()
         )));
     }
-    let pixels: Vec<&[u8]> = rgba.chunks_exact(4).collect();
+    let pixels: Vec<&[u8]> = rgba.as_chunks::<4>().0.iter().map(|p| &p[..]).collect();
     let n = pixels.len();
     let out = match format {
         TextureFormat::OneBpp => (0..n / 8)
@@ -341,7 +341,9 @@ pub fn encode_ci(format: TextureFormat, rgba: &[u8], palette: &[u16]) -> Result<
         })
         .collect();
     let indices = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             colors
                 .iter()

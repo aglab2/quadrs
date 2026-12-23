@@ -666,7 +666,9 @@ impl Fast3DModel {
         self.meshes.iter().filter_map(move |m| {
             let idx: Vec<u32> = m
                 .indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .zip(&m.triangle_layers)
                 .filter(|(_, l)| **l == layer)
                 .flat_map(|(t, _)| t.iter().copied())

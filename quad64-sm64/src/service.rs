@@ -19,7 +19,7 @@ use crate::texture::{TextureFormat, decode_texture, encode_texture};
 use crate::warps::{AreaWarps, InstantWarp, PaintingWarp, Warp, warps_from_script};
 use quad64_core::Quad64CoreError;
 use serde::{Deserialize, Serialize};
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,41 +40,45 @@ pub const EXTRA_LEVEL_NAME: &str = "[EXT] Extra Level";
 pub enum ServiceError {
     #[error(transparent)]
     Core(#[from] Quad64CoreError),
-    #[error("I/O error: {0}")]
+    #[error("The file could not be read or written: {0}")]
     Io(#[from] std::io::Error),
-    #[error("no level is loaded")]
+    #[error("No level is loaded")]
     NoLevelLoaded,
-    #[error("level 0x{0:02X} has no area 0x{1:02X}")]
+    #[error("Level 0x{0:02X} has no area 0x{1:02X}")]
     UnknownArea(u16, u8),
-    #[error("no areas found in level ID: 0x{0:X}")]
+    #[error("No areas found in level ID: 0x{0:X}")]
     NoAreas(u16),
-    #[error("object {0:?} does not exist")]
+    #[error("{0} does not exist")]
     ObjectNotFound(ObjectRef),
-    #[error("warp {0:?} does not exist")]
+    #[error("{0} does not exist")]
     WarpNotFound(WarpRef),
-    #[error("expected a {expected:?} but got a {got:?}")]
+    #[error("A {got} cannot replace a {expected}")]
     KindMismatch { expected: String, got: String },
-    #[error("item lives in MIO0-compressed data and cannot be edited")]
+    #[error(
+        "This item is stored in MIO0-compressed data and cannot be edited. You will need to use an extended ROM file."
+    )]
     ReadOnly,
-    #[error("the session has no file path; use save_as")]
+    #[error("The ROM has no file yet. Use \"Save ROM as\" to choose one.")]
     NoPath,
-    #[error("texture at 0x{0:08X} lives in a MIO0-compressed segment and cannot be replaced")]
+    #[error(
+        "Texture 0x{0:08X} is stored in MIO0-compressed data and cannot be replaced. You will need to use an extended ROM file."
+    )]
     CompressedTexture(u32),
-    #[error("{0} texture import is not supported")]
+    #[error("{0} texture importing is not supported")]
     UnsupportedTextureFormat(&'static str),
-    #[error("RGBA buffer is {got} bytes, expected {expected} for the texture size")]
+    #[error("The image does not have the size of the texture ({got} bytes instead of {expected})")]
     TextureSize { expected: usize, got: usize },
-    #[error("{format} data needs {needed} bytes but the texture only has {available}")]
+    #[error("{format} needs {needed} bytes, but the texture only has room for {available}")]
     TextureOverflow {
         format: &'static str,
         needed: usize,
         available: usize,
     },
-    #[error("texture 0x{0:08X} is not used by the loaded level")]
+    #[error("Texture 0x{0:08X} is not used by the loaded level")]
     TextureNotFound(u32),
-    #[error("area 0x{0:02X} has no editable background")]
+    #[error("Area 0x{0:02X} has no editable background")]
     NoBackground(u8),
-    #[error("no script found for {0}")]
+    #[error("No script found for {0}")]
     ScriptNotFound(String),
 }
 
@@ -112,6 +116,38 @@ pub enum LevelObject {
     Regular(Object3D),
     Macro(MacroObject),
     Special(SpecialObject),
+}
+
+impl fmt::Display for ObjectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Regular => "3D object",
+            Self::Macro => "macro object",
+            Self::Special => "special object",
+        })
+    }
+}
+
+impl fmt::Display for ObjectRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Area {} {} #{}", self.area_id, self.kind, self.index)
+    }
+}
+
+impl fmt::Display for WarpKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Normal => "warp",
+            Self::Painting => "painting warp",
+            Self::Instant => "instant warp",
+        })
+    }
+}
+
+impl fmt::Display for WarpRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Area {} {} #{}", self.area_id, self.kind, self.index)
+    }
 }
 
 impl LevelObject {
@@ -756,8 +792,8 @@ impl RomSession {
         let current = self.object(id)?;
         if object.kind() != id.kind {
             return Err(ServiceError::KindMismatch {
-                expected: format!("{:?}", id.kind),
-                got: format!("{:?}", object.kind()),
+                expected: id.kind.to_string(),
+                got: object.kind().to_string(),
             });
         }
         if current.is_read_only() {
@@ -842,8 +878,8 @@ impl RomSession {
         let current = self.warp(id)?;
         if warp.kind() != id.kind {
             return Err(ServiceError::KindMismatch {
-                expected: format!("{:?}", id.kind),
-                got: format!("{:?}", warp.kind()),
+                expected: id.kind.to_string(),
+                got: warp.kind().to_string(),
             });
         }
         if current.is_read_only() {
@@ -1002,6 +1038,116 @@ impl RomSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_errors() -> Vec<ServiceError> {
+        let object = ObjectRef {
+            area_id: 1,
+            kind: ObjectKind::Macro,
+            index: 4,
+        };
+        let warp = WarpRef {
+            area_id: 2,
+            kind: WarpKind::Painting,
+            index: 0,
+        };
+        let io = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let json = serde_json::from_str::<u8>("x").unwrap_err();
+        let mut errors: Vec<ServiceError> = [
+            Quad64CoreError::Io(io()),
+            Quad64CoreError::InvalidData("zero-length command".into()),
+            Quad64CoreError::UnsupportedFormat("ROM region code 0x41".into()),
+            Quad64CoreError::OutOfBounds {
+                offset: 0x1234,
+                len: 8,
+            },
+            Quad64CoreError::UnmappedSegment { segment: 0x0E },
+            Quad64CoreError::CompressedSegment { segment: 7 },
+            Quad64CoreError::Json(json),
+        ]
+        .map(ServiceError::Core)
+        .into();
+        errors.extend([
+            ServiceError::Io(io()),
+            ServiceError::NoLevelLoaded,
+            ServiceError::UnknownArea(9, 3),
+            ServiceError::NoAreas(0x22),
+            ServiceError::ObjectNotFound(object),
+            ServiceError::WarpNotFound(warp),
+            ServiceError::KindMismatch {
+                expected: object.kind.to_string(),
+                got: ObjectKind::Regular.to_string(),
+            },
+            ServiceError::ReadOnly,
+            ServiceError::NoPath,
+            ServiceError::CompressedTexture(0x0900_5800),
+            ServiceError::UnsupportedTextureFormat("CI4"),
+            ServiceError::TextureSize {
+                expected: 4096,
+                got: 16,
+            },
+            ServiceError::TextureOverflow {
+                format: "RGBA32",
+                needed: 4096,
+                available: 2048,
+            },
+            ServiceError::TextureNotFound(0x0900_5800),
+            ServiceError::NoBackground(1),
+            ServiceError::ScriptNotFound("Fast3D".into()),
+        ]);
+        errors
+    }
+
+    fn variant(e: &ServiceError) -> usize {
+        match e {
+            ServiceError::Core(e) => match e {
+                Quad64CoreError::Io(_) => 0,
+                Quad64CoreError::InvalidData(_) => 1,
+                Quad64CoreError::UnsupportedFormat(_) => 2,
+                Quad64CoreError::OutOfBounds { .. } => 3,
+                Quad64CoreError::UnmappedSegment { .. } => 4,
+                Quad64CoreError::CompressedSegment { .. } => 5,
+                Quad64CoreError::Json(_) => 6,
+            },
+            ServiceError::Io(_) => 7,
+            ServiceError::NoLevelLoaded => 8,
+            ServiceError::UnknownArea(..) => 9,
+            ServiceError::NoAreas(_) => 10,
+            ServiceError::ObjectNotFound(_) => 11,
+            ServiceError::WarpNotFound(_) => 12,
+            ServiceError::KindMismatch { .. } => 13,
+            ServiceError::ReadOnly => 14,
+            ServiceError::NoPath => 15,
+            ServiceError::CompressedTexture(_) => 16,
+            ServiceError::UnsupportedTextureFormat(_) => 17,
+            ServiceError::TextureSize { .. } => 18,
+            ServiceError::TextureOverflow { .. } => 19,
+            ServiceError::TextureNotFound(_) => 20,
+            ServiceError::NoBackground(_) => 21,
+            ServiceError::ScriptNotFound(_) => 22,
+        }
+    }
+
+    #[test]
+    fn every_error_has_a_readable_message() {
+        let errors = sample_errors();
+        let order: Vec<usize> = errors.iter().map(variant).collect();
+        assert_eq!(order, (0..23).collect::<Vec<_>>());
+        for e in &errors {
+            let message = e.to_string();
+            assert!(message.len() > 15, "{message:?}");
+            assert!(!message.starts_with(char::is_lowercase), "{message:?}");
+            assert!(!message.contains(['{', '}']), "{message:?}");
+            assert!(!message.contains("Some("), "{message:?}");
+        }
+        assert_eq!(
+            errors[11].to_string(),
+            "Area 1 macro object #4 does not exist"
+        );
+        assert_eq!(
+            errors[13].to_string(),
+            "A 3D object cannot replace a macro object"
+        );
+    }
 
     #[test]
     fn rejects_bad_input_without_panicking() {

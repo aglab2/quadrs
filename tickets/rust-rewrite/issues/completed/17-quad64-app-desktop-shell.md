@@ -4,10 +4,10 @@
 
 **Blocked by:** 14 — quad64-sm64 service API seam
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] `quad64-app` crate builds and launches a native desktop window via `eframe`
-- [ ] wgpu backend confirmed active (no fallback to glow/OpenGL)
-- [ ] Menu bar with File, Edit, View placeholders
-- [ ] `RomService` instantiated at startup and accessible to all UI components
-- [ ] Application exits cleanly with no panics
+- [x] `quad64-app` crate builds and launches a native desktop window via `eframe`
+- [x] wgpu backend confirmed active (no fallback to glow/OpenGL)
+- [x] Menu bar with File, Edit, View placeholders
+- [x] `RomService` instantiated at startup and accessible to all UI components
+- [x] Application exits cleanly with no panics

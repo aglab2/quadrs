@@ -37,9 +37,15 @@ pub fn run(r: &mut Ctx) {
 
     // Byte-swapped containers must normalise to the identical image.
     let mut v64 = rom_bytes.to_vec();
-    v64.chunks_exact_mut(2).for_each(|c| c.swap(0, 1));
+    v64.as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .for_each(|c| c.swap(0, 1));
     let mut n64 = rom_bytes.to_vec();
-    n64.chunks_exact_mut(4).for_each(|c| c.reverse());
+    n64.as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|c| c.reverse());
     for (name, bytes, fmt) in [("v64", v64, RomFormat::V64), ("n64", n64, RomFormat::N64)] {
         match RomDescriptor::from_bytes(bytes) {
             Ok(d) => {

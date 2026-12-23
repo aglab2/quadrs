@@ -6,19 +6,21 @@ use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Quad64CoreError {
-    #[error("I/O error: {0}")]
+    #[error("The file could not be read or written: {0}")]
     Io(#[from] std::io::Error),
-    #[error("invalid data: {0}")]
+    #[error("The ROM or data file contains something Quad64 cannot read: {0}")]
     InvalidData(String),
-    #[error("unsupported format: {0}")]
+    #[error("This is not supported: {0}")]
     UnsupportedFormat(String),
-    #[error("out-of-bounds access at offset {offset} for length {len}")]
+    #[error(
+        "The ROM is damaged or incomplete: {len} bytes at 0x{offset:X} are outside of the available data"
+    )]
     OutOfBounds { offset: usize, len: usize },
-    #[error("segment 0x{segment:02X} is not loaded")]
+    #[error("The ROM refers to segment 0x{segment:02X}, which the level does not load")]
     UnmappedSegment { segment: u8 },
-    #[error("segment 0x{segment:02X} holds MIO0-decoded data and has no ROM address")]
+    #[error("Segment 0x{segment:02X} is MIO0-compressed and cannot be edited")]
     CompressedSegment { segment: u8 },
-    #[error("JSON error: {0}")]
+    #[error("The JSON file is not valid: {0}")]
     Json(#[from] serde_json::Error),
 }
 

@@ -4,10 +4,10 @@
 
 **Blocked by:** 17 — quad64-app desktop shell + service wiring
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] `TopBottomPanel::top` hosts the menu bar and a status bar strip
-- [ ] `SidePanel::left` hosts a resizable sidebar (placeholder content; filled by later tickets)
-- [ ] `CentralPanel` hosts the main content area (placeholder; 3D viewport slots in here via #21)
-- [ ] Panel proportions are reasonable at 1280×800 and scale on resize without clipping
-- [ ] No content from later tickets is required — panels render with empty/placeholder state cleanly
+- [x] `TopBottomPanel::top` hosts the menu bar and a status bar strip
+- [x] `SidePanel::left` hosts a resizable sidebar (placeholder content; filled by later tickets)
+- [x] `CentralPanel` hosts the main content area (placeholder; 3D viewport slots in here via #21)
+- [x] Panel proportions are reasonable at 1280×800 and scale on resize without clipping
+- [x] No content from later tickets is required — panels render with empty/placeholder state cleanly

@@ -6,6 +6,3 @@ members = [
     "quad64-cli",
 ]
 resolver = "2"
-
-[workspace.package]
-edition = "2024"

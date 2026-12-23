@@ -197,7 +197,7 @@ fn cells(image: &[u8]) -> Vec<[f32; 3]> {
     let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
     let (cw, ch) = (w / CELLS[0], h / CELLS[1]);
     let mut out = vec![[0.0; 3]; CELLS[0] * CELLS[1]];
-    for (i, px) in image.chunks_exact(4).enumerate() {
+    for (i, px) in image.as_chunks::<4>().0.iter().enumerate() {
         let cell = &mut out[i / w / ch * CELLS[0] + i % w / cw];
         for k in 0..3 {
             cell[k] += f32::from(px[k]) / (cw * ch) as f32;
@@ -374,7 +374,9 @@ fn the_placeholder_floor_and_every_render_option_draw() {
     let frame = frame_for(None, empty, &selection, &settings, &view);
     let floor = gpu.image(&frame);
     let lit = floor
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[..3] != [0, 0, 0])
         .count();
     assert!(lit > 2000, "{lit}");

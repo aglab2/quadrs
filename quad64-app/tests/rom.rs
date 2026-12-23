@@ -77,7 +77,7 @@ fn app_state_area_summaries_match_csharp_goldens() {
 
     let before = state.service.area_summary().unwrap();
     state.apply(MenuAction::LoadLevel(0x30));
-    assert!(state.error.take().unwrap().contains("no areas found"));
+    assert!(state.error.take().unwrap().contains("No areas found"));
     state.apply(MenuAction::LoadArea(7));
     assert!(state.error.take().unwrap().contains("area 7"));
     assert!(!state.open_rom("/nonexistent/quad64.z64"));

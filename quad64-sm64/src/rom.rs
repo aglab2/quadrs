@@ -121,12 +121,12 @@ pub fn normalize_to_big_endian(data: &mut [u8], format: RomFormat) {
     match format {
         RomFormat::Z64 => {}
         RomFormat::V64 => {
-            for chunk in data.chunks_exact_mut(2) {
+            for chunk in data.as_chunks_mut::<2>().0 {
                 chunk.swap(0, 1);
             }
         }
         RomFormat::N64 => {
-            for chunk in data.chunks_exact_mut(4) {
+            for chunk in data.as_chunks_mut::<4>().0 {
                 chunk.reverse();
             }
         }
@@ -179,7 +179,7 @@ mod tests {
 
     fn v64_fixture(country: u8, version: u8, size: usize) -> Vec<u8> {
         let mut data = z64_fixture(country, version, size);
-        for chunk in data.chunks_exact_mut(2) {
+        for chunk in data.as_chunks_mut::<2>().0 {
             chunk.swap(0, 1);
         }
         data
