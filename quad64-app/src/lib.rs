@@ -1,16 +1,26 @@
 pub mod app;
 pub mod dialogs;
+pub mod editor;
 pub mod file_dialog;
 pub mod layout;
 pub mod menu;
+pub mod numbers;
 pub mod panels;
+pub mod picker;
+pub mod selection;
 pub mod service;
+pub mod settings;
 pub mod state;
 
 pub use app::{APP_TITLE, Quad64App, native_options, run};
-pub use file_dialog::{OpenDialog, ROM_FILTERS};
+pub use editor::Field;
+pub use file_dialog::{FileDialog, FileRequest, ROM_FILTERS, SAVE_FORMATS, SaveFormat};
 pub use layout::{CentralView, LayoutState, SidebarTab};
 pub use menu::MenuAction;
+pub use numbers::NumberFormat;
 pub use panels::{PanelRects, compose};
+pub use picker::PickerKind;
+pub use selection::{ItemRef, Selection};
 pub use service::{AreaSummary, RomService};
+pub use settings::{Settings, ThemeChoice};
 pub use state::{AppState, RendererInfo};

@@ -1,3 +1,4 @@
+use crate::collision::{CollisionMap, CollisionTriangles};
 use crate::levelscript::{
     CommandKind, CommandVisit, LEVEL_IDS, LevelScript, parse_level_script_visit,
 };
@@ -215,6 +216,7 @@ pub struct Area {
     pub objects: Vec<Object3D>,
     pub macro_objects: Vec<MacroObject>,
     pub special_objects: Vec<SpecialObject>,
+    pub collision: CollisionMap,
 }
 
 impl Area {
@@ -225,6 +227,7 @@ impl Area {
             objects: Vec::new(),
             macro_objects: Vec::new(),
             special_objects: Vec::new(),
+            collision: CollisionMap::default(),
         }
     }
 }
@@ -501,15 +504,35 @@ impl Builder<'_> {
             return Ok(());
         }
         let num_verts = be16_at(&data, off_u + 2)? as usize;
-        off_u += 4 + num_verts * 6;
+        off_u += 4;
+        let mut map = std::mem::take(&mut self.current(v.seg_address)?.collision);
+        for _ in 0..num_verts {
+            let raw = slice(&data, off_u, 6)?;
+            map.vertices
+                .push([be16(raw, 0), be16(raw, 2), be16(raw, 4)].map(|c| c as i16));
+            off_u += 6;
+        }
         loop {
             let sub = be16_at(&data, off_u)?;
             if sub == COLLISION_TRIANGLES_END {
                 break;
             }
             let num_tri = be16_at(&data, off_u + 2)? as usize;
-            off_u += 4 + num_tri * collision_triangle_len(sub);
+            off_u += 4;
+            let mut surface = CollisionTriangles {
+                kind: sub,
+                indices: Vec::with_capacity(num_tri),
+            };
+            for _ in 0..num_tri {
+                let raw = slice(&data, off_u, 6)?;
+                surface
+                    .indices
+                    .push([be16(raw, 0), be16(raw, 2), be16(raw, 4)]);
+                off_u += collision_triangle_len(sub);
+            }
+            map.surfaces.push(surface);
         }
+        self.current(v.seg_address)?.collision = map;
         off_u += 2;
         loop {
             match be16_at(&data, off_u)? {

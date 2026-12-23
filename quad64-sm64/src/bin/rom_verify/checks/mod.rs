@@ -8,6 +8,7 @@
 use crate::ctx::Ctx;
 
 mod behavior;
+mod editing;
 mod fast3d;
 mod geolayout;
 mod identity;
@@ -39,4 +40,5 @@ pub const CHECKS: &[Check] = &[
     ("service", service::run),
     ("regression", regression::run),
     ("rominfo", rominfo::run),
+    ("editing", editing::run),
 ];

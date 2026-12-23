@@ -1,5 +1,6 @@
 use crate::rom::RomRegion;
 use quad64_core::{Quad64CoreError, Result};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -249,6 +250,85 @@ impl ObjectCombos {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ComboRow<'a> {
+    name: &'a str,
+    #[serde(rename = "ModelID")]
+    model_id: String,
+    model_address: String,
+    behavior: String,
+    #[serde(flatten)]
+    params: std::collections::BTreeMap<String, &'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ComboFile<'a> {
+    object_combos: Vec<ComboRow<'a>>,
+}
+
+impl ObjectCombos {
+    pub fn rename(
+        &mut self,
+        names: &BehaviorNames,
+        model_id: u8,
+        model_address: u32,
+        behavior: u32,
+        name: &str,
+    ) {
+        let found = self.entries.iter_mut().find(|c| {
+            c.model_id == model_id && c.model_address == model_address && c.behavior == behavior
+        });
+        match found {
+            Some(combo) => combo.name = name.into(),
+            None => self.entries.push(ObjectCombo {
+                name: name.into(),
+                model_id,
+                model_address,
+                behavior,
+                behavior_name: names.name_or_undefined(behavior).into(),
+                bp_names: Default::default(),
+                bp_descriptions: Default::default(),
+            }),
+        }
+    }
+
+    pub fn to_json_string(&self) -> Result<String> {
+        let mut entries: Vec<&ObjectCombo> = self.entries.iter().collect();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let rows = entries.into_iter().map(|c| {
+            let texts = |list: &'_ [Option<String>; 4], suffix: &'static str| {
+                list.iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| Some((format!("BP{}_{suffix}", i + 1), t.clone()?)))
+                    .collect::<Vec<_>>()
+            };
+            (
+                c,
+                texts(&c.bp_names, "NAME"),
+                texts(&c.bp_descriptions, "DESCRIPTION"),
+            )
+        });
+        let rows: Vec<_> = rows.collect();
+        let object_combos = rows
+            .iter()
+            .map(|(c, names, descriptions)| ComboRow {
+                name: &c.name,
+                model_id: format!("0x{:02X}", c.model_id),
+                model_address: format!("0x{:08X}", c.model_address),
+                behavior: format!("0x{:08X}", c.behavior),
+                params: names
+                    .iter()
+                    .chain(descriptions)
+                    .map(|(k, v)| (k.clone(), v.as_str()))
+                    .collect(),
+            })
+            .collect();
+        Ok(serde_json::to_string_pretty(&ComboFile { object_combos })?)
+    }
+}
+
 pub fn undefined_combo_name(model_id: u8, behavior: u32) -> String {
     format!("Undefined Combo (0x{model_id:02X}, 0x{behavior:08X})")
 }
@@ -364,5 +444,32 @@ mod tests {
             undefined_combo_name(0x54, 0x1300_472C),
             "Undefined Combo (0x54, 0x1300472C)"
         );
+    }
+
+    #[test]
+    fn renaming_updates_adds_and_survives_the_json_file() {
+        let names = BehaviorNames::bundled();
+        let mut combos = ObjectCombos::bundled(RomRegion::NorthAmerica, &names);
+        let count = combos.entries().len();
+        let first = combos.entries()[0].clone();
+        combos.rename(
+            &names,
+            first.model_id,
+            first.model_address,
+            first.behavior,
+            "Renamed",
+        );
+        combos.rename(&names, 0xFE, 0x1234, 0x1300_0000, "Brand new");
+        assert_eq!(combos.entries().len(), count + 1);
+        let json = combos.to_json_string().unwrap();
+        let mut sorted = combos.entries().to_vec();
+        sorted.sort_by(|a, b| a.name.cmp(&b.name));
+        let loaded = ObjectCombos::from_json_str(&json, &names).unwrap();
+        assert_eq!(loaded.entries(), sorted);
+        let renamed = loaded
+            .find(first.model_id, first.model_address, first.behavior)
+            .unwrap();
+        assert_eq!(renamed.name, "Renamed");
+        assert_eq!(renamed.bp_names, first.bp_names);
     }
 }

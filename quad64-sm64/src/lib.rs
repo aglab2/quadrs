@@ -1,6 +1,8 @@
 pub mod assembly;
 pub mod behavior;
+pub mod collision;
 pub mod combos;
+pub mod editing;
 pub mod fast3d;
 pub mod geolayout;
 pub mod level;
@@ -18,10 +20,12 @@ pub use behavior::{
     BehaviorCommand, BehaviorCommandKind, BehaviorScript, behavior_command_length,
     behavior_field_offset, decode_behavior_command, parse_behavior_script,
 };
+pub use collision::{CollisionMap, CollisionTriangles};
 pub use combos::{
     BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
     UNDEFINED_BEHAVIOR, behavior_names_file_name, object_combos_file_name, undefined_combo_name,
 };
+pub use editing::PresetChoice;
 pub use fast3d::{
     DISPLAY_LIST_MODEL_LAYER, DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd,
     Fast3DModel, Fast3DNode, Fast3DState, Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS,

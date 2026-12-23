@@ -558,6 +558,32 @@ impl RomSession {
         &self.object_combos
     }
 
+    pub fn load_object_combos<P: AsRef<Path>>(&mut self, path: P) -> ServiceResult<()> {
+        self.object_combos = ObjectCombos::from_path(path, &self.behavior_names)?;
+        Ok(())
+    }
+
+    pub fn save_object_combos<P: AsRef<Path>>(&self, path: P) -> ServiceResult<()> {
+        let path = path.as_ref();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, self.object_combos.to_json_string()?)?;
+        Ok(())
+    }
+
+    pub fn rename_object_combo(&mut self, data: &ObjectData, name: &str) -> ServiceResult<()> {
+        let address = self.level()?.model_address(data.model_id).unwrap_or(0);
+        self.object_combos.rename(
+            &self.behavior_names,
+            data.model_id,
+            address,
+            data.behavior,
+            name,
+        );
+        Ok(())
+    }
+
     pub fn list_levels(&self) -> Vec<LevelInfo> {
         LEVEL_IDS
             .iter()

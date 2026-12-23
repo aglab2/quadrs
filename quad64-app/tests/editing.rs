@@ -1,0 +1,367 @@
+mod common;
+
+use common::{Harness, fixture, temp_dir};
+use eframe::egui;
+use quad64_app::panels::top_bar::UNSAVED_LABEL;
+use quad64_app::{
+    FileDialog, FileRequest, ItemRef, MenuAction, NumberFormat, SAVE_FORMATS, SidebarTab,
+    ThemeChoice,
+};
+use quad64_sm64::{
+    LevelObject, LevelWarp, ObjectKind, ObjectRef, RomFormat, RomSession, WarpKind, WarpRef,
+};
+
+const BOB: u16 = 0x09;
+
+fn regular(index: usize) -> ObjectRef {
+    ObjectRef {
+        area_id: 1,
+        kind: ObjectKind::Regular,
+        index,
+    }
+}
+
+fn loaded() -> Option<Harness> {
+    let rom = fixture()?;
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(rom));
+    h.state.apply(MenuAction::LoadLevel(BOB));
+    Some(h)
+}
+
+fn object(h: &Harness, id: ObjectRef) -> LevelObject {
+    h.state.object(id).unwrap()
+}
+
+fn rom_bytes(h: &Harness) -> Vec<u8> {
+    h.state.service.session().unwrap().data().to_vec()
+}
+
+#[test]
+fn objects_are_listed_by_name_and_edited_in_the_property_panel() {
+    let Some(mut h) = loaded() else { return };
+    let original = rom_bytes(&h);
+    assert!(h.shows("No object selected"));
+    assert!(!h.shows(UNSAVED_LABEL));
+    h.click("Tilting Bridge");
+    assert_eq!(h.state.selection.items(), [ItemRef::Object(regular(1))]);
+    let before = object(&h, regular(1));
+    let address = before.address().unwrap() as usize;
+    assert!(h.shows(&format!("0x{address:X}")));
+    for label in ["Info", "Model ID", "RX", "B.Param 4", "All Acts"] {
+        assert!(h.shows(label), "{label}");
+    }
+
+    h.enter("X", "-1234");
+    h.enter("RY", "$2D");
+    let after = object(&h, regular(1));
+    assert_eq!(after.data().position[0], -1234);
+    assert_eq!(after.data().rotation[1], 45);
+    assert_eq!(after.data().position[1..], before.data().position[1..]);
+    assert!(h.shows(UNSAVED_LABEL));
+    assert!(h.state.window_title().starts_with('*'));
+
+    let edited = rom_bytes(&h);
+    let changed: Vec<usize> = (0..edited.len())
+        .filter(|i| edited[*i] != original[*i])
+        .collect();
+    assert!(
+        changed
+            .iter()
+            .all(|i| [4, 5, 12, 13].contains(&(i - address)))
+    );
+    assert_eq!(edited[address + 4..address + 6], (-1234i16).to_be_bytes());
+    assert_eq!(edited[address + 12..address + 14], 45i16.to_be_bytes());
+
+    h.enter("X", "99999");
+    assert_eq!(object(&h, regular(1)).data().position[0], -1234);
+    assert_eq!(h.state.error, None);
+}
+
+#[test]
+fn combo_and_behavior_pickers_replace_the_object() {
+    let Some(mut h) = loaded() else { return };
+    h.click("Tilting Bridge");
+    h.click("Edit");
+    h.click("Object Combo/Preset");
+    assert!(h.shows("Select an object combo"));
+    let filter = h.position("Filter");
+    h.click_at(filter + egui::vec2(100.0, 0.0));
+    h.type_text("yellow coin");
+    h.click("Yellow Coin");
+    h.click("Select");
+    assert!(h.state.picker.is_none());
+    let LevelObject::Regular(o) = object(&h, regular(1)) else {
+        panic!()
+    };
+    let session = h.state.service.session().unwrap();
+    let level = session.level().unwrap();
+    assert_eq!(
+        level.object_name(session.object_combos(), &o.data),
+        "Yellow Coin"
+    );
+    assert_eq!((o.data.behavior_params, o.data.act_mask()), ([0; 4], 0x1F));
+    assert!(h.shows("All Acts"));
+    assert!(!h.shows("Act 1"));
+
+    h.click("Behavior...");
+    assert!(h.shows("Select a behavior"));
+    h.click("Cancel");
+    assert_eq!(object(&h, regular(1)), LevelObject::Regular(o));
+}
+
+#[test]
+fn macro_and_special_objects_are_listed_but_read_only_in_the_vanilla_rom() {
+    let Some(mut h) = loaded() else { return };
+    let original = rom_bytes(&h);
+    for kind in [ObjectKind::Macro, ObjectKind::Special] {
+        let id = ObjectRef {
+            area_id: 1,
+            kind,
+            index: 0,
+        };
+        h.state.select_item(ItemRef::Object(id), false);
+        assert!(h.shows("Preset ID"));
+        assert!(h.shows("N/A"));
+        assert!(!h.shows("RX"));
+        h.enter("X", "77");
+        h.click("Preset...");
+        assert!(h.state.picker.is_none());
+    }
+    assert_eq!(rom_bytes(&h), original);
+    assert!(!h.state.service.is_dirty());
+}
+
+#[test]
+fn ctrl_click_edits_the_shared_field_of_every_selected_object() {
+    let Some(mut h) = loaded() else { return };
+    h.click("Tilting Bridge");
+    h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    h.click("Star Cage Bars (Exploding)");
+    h.modifiers = egui::Modifiers::NONE;
+    assert!(h.shows("2 items selected"));
+    let before = [0, 1].map(|i| *object(&h, regular(i)).data());
+    h.enter("Y", "4321");
+    for (i, old) in before.iter().enumerate() {
+        let now = *object(&h, regular(i)).data();
+        assert_eq!(now.position, [old.position[0], 4321, old.position[2]]);
+    }
+}
+
+#[test]
+fn warps_are_listed_and_edited() {
+    let Some(mut h) = loaded() else { return };
+    h.click("Warps");
+    assert_eq!(h.state.layout.sidebar_tab, SidebarTab::Warps);
+    let id = WarpRef {
+        area_id: 1,
+        kind: WarpKind::Normal,
+        index: 0,
+    };
+    let warp = |h: &Harness| h.state.service.session().unwrap().warp(id).unwrap();
+    let before = warp(&h);
+    h.click(&before.to_string());
+    h.enter("To Area", "3");
+    h.enter("To ID", "0x1F");
+    let (LevelWarp::Normal(old), LevelWarp::Normal(new)) = (before, warp(&h)) else {
+        panic!()
+    };
+    assert_eq!((new.to_area, new.to_warp_id), (3, 0x1F));
+    assert_eq!((new.from_id, new.to_level), (old.from_id, old.to_level));
+    let at = new.rom_address.unwrap() as usize;
+    let raw = rom_bytes(&h);
+    assert_eq!(raw[at + 2..at + 6], [new.from_id, new.to_level, 3, 0x1F]);
+    assert!(h.shows(&warp(&h).to_string()));
+
+    for (level, kind) in [(0x06, WarpKind::Painting), (0x08, WarpKind::Instant)] {
+        h.state.apply(MenuAction::LoadLevel(level));
+        assert!(h.state.selection.is_empty());
+        let session = h.state.service.session().unwrap();
+        let found = session
+            .level()
+            .unwrap()
+            .area_ids()
+            .into_iter()
+            .find_map(|a| {
+                let entry = session.list_warps(a).unwrap();
+                entry.into_iter().find(|w| w.id.kind == kind)
+            });
+        let entry = found.unwrap();
+        h.state.apply(MenuAction::LoadArea(entry.id.area_id));
+        h.state.select_item(ItemRef::Warp(entry.id), false);
+        for _ in 0..60 {
+            h.frame(Vec::new());
+        }
+        assert!(h.shows(&entry.warp.to_string()));
+        h.enter("To Area", "5");
+        let session = h.state.service.session().unwrap();
+        match session.warp(entry.id).unwrap() {
+            LevelWarp::Painting(w) => assert_eq!(w.to_area, 5),
+            LevelWarp::Instant(w) => assert_eq!(w.to_area, 5),
+            LevelWarp::Normal(_) => panic!(),
+        }
+    }
+}
+
+#[test]
+fn save_and_save_as_clear_the_dirty_indicator_and_round_trip() {
+    let Some(rom) = fixture() else { return };
+    let dir = temp_dir("save");
+    let path = dir.join("hack.z64");
+    std::fs::copy(&rom, &path).unwrap();
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(&path));
+    h.state.apply(MenuAction::LoadLevel(BOB));
+    h.click("Tilting Bridge");
+    h.enter("Z", "111");
+    assert!(h.shows(UNSAVED_LABEL));
+    h.click("File");
+    h.click("Save ROM");
+    assert!(!h.shows(UNSAVED_LABEL));
+    assert_eq!(h.state.error, None);
+    let expected = rom_bytes(&h);
+    assert_eq!(std::fs::read(&path).unwrap(), expected);
+
+    h.enter("Z", "222");
+    h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    h.key(egui::Key::S);
+    h.modifiers = egui::Modifiers::NONE;
+    assert!(!h.state.service.is_dirty());
+
+    for save in SAVE_FORMATS {
+        h.enter("Z", "333");
+        h.state.apply(MenuAction::SaveRomAs);
+        h.click(save.label);
+        assert!(matches!(
+            h.state.file_dialog,
+            FileDialog::Requested(FileRequest::SaveRom(s)) if s == save
+        ));
+        h.state.file_dialog = FileDialog::Closed;
+        let target = dir.join(format!("as-{:?}", save.format));
+        quad64_app::file_dialog::finish(&mut h.state, FileRequest::SaveRom(save), target.clone());
+        let target = target.with_extension(save.extension);
+        assert!(!h.shows(UNSAVED_LABEL));
+        let reopened = RomSession::open(&target).unwrap();
+        assert_eq!(reopened.metadata().format, save.format);
+        assert_eq!(reopened.data(), rom_bytes(&h));
+        assert_eq!(h.state.rom_path(), Some(target.clone()));
+        assert!(
+            h.state
+                .window_title()
+                .starts_with(&*target.file_name().unwrap().to_string_lossy())
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unsaved_changes_are_guarded() {
+    let Some(rom) = fixture() else { return };
+    let dir = temp_dir("guard");
+    let path = dir.join("hack.z64");
+    std::fs::copy(&rom, &path).unwrap();
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(&path));
+    h.state.apply(MenuAction::LoadLevel(BOB));
+    h.click("Tilting Bridge");
+    h.enter("Z", "111");
+
+    h.click("File");
+    h.click("Load ROM");
+    assert!(h.shows("Save ROM?"));
+    assert!(matches!(h.state.file_dialog, FileDialog::Closed));
+    h.click("Cancel");
+    assert_eq!(h.state.unsaved, None);
+    assert!(h.state.service.is_dirty());
+
+    h.close_requested = true;
+    h.frame(Vec::new());
+    h.close_requested = false;
+    assert_eq!(h.state.unsaved, Some(MenuAction::Quit));
+    assert!(!h.state.quit_requested);
+    h.click("Cancel");
+
+    h.state.apply(MenuAction::OpenRom);
+    h.click("Yes");
+    assert!(!h.state.service.is_dirty());
+    assert_eq!(std::fs::read(&path).unwrap(), rom_bytes(&h));
+    assert!(matches!(
+        h.state.file_dialog,
+        FileDialog::Requested(FileRequest::OpenRom)
+    ));
+    h.state.file_dialog = FileDialog::Closed;
+
+    h.enter("Z", "112");
+    h.state.apply(MenuAction::CloseRom);
+    assert!(h.state.service.is_loaded());
+    std::fs::remove_dir_all(&dir).unwrap();
+    h.click("Yes");
+    assert!(
+        h.state
+            .error
+            .as_ref()
+            .unwrap()
+            .starts_with("Failed to save")
+    );
+    assert!(h.shows("Error"));
+    assert!(h.state.service.is_loaded() && h.state.service.is_dirty());
+    h.click("OK");
+    assert!(
+        !h.state
+            .save_rom_as(dir.join("missing/x.z64"), RomFormat::Z64)
+    );
+    assert!(h.state.service.is_dirty());
+    h.click("OK");
+
+    h.state.apply(MenuAction::Quit);
+    h.click("No");
+    assert!(h.state.quit_requested);
+}
+
+#[test]
+fn settings_and_combo_names_survive_a_restart() {
+    let Some(rom) = fixture() else { return };
+    let dir = temp_dir("settings");
+    let start = || {
+        let mut h = Harness::new();
+        h.state = quad64_app::AppState::with_config_dir(Some(dir.clone()));
+        h
+    };
+    let mut h = start();
+    h.visible();
+    assert_eq!(h.ctx.theme(), egui::Theme::Dark);
+    h.click("View");
+    h.click("Theme");
+    h.click("Light");
+    h.visible();
+    assert_eq!(h.ctx.theme(), egui::Theme::Light);
+    h.state.apply(MenuAction::ShowSettings);
+    h.click("Enable wireframe");
+    h.click("Cancel");
+    assert!(!h.state.settings.wireframe);
+    h.state.apply(MenuAction::ShowSettings);
+    h.click("Enable wireframe");
+    h.state.settings_draft.as_mut().unwrap().number_format = NumberFormat::SignedHex;
+    h.click("Save");
+    assert!(h.state.open_rom(&rom));
+    h.state.apply(MenuAction::LoadLevel(BOB));
+    h.click("Tilting Bridge");
+    h.state.apply(MenuAction::RenameCombo);
+    h.state.rename = Some("My Bridge".into());
+    h.click("Rename");
+    assert!(h.shows("My Bridge"));
+    assert!(!h.state.service.is_dirty());
+
+    let mut h = start();
+    h.visible();
+    assert_eq!(h.ctx.theme(), egui::Theme::Light);
+    assert_eq!(h.state.settings.theme, ThemeChoice::Light);
+    assert!(h.state.settings.wireframe);
+    assert_eq!(h.state.settings.number_format, NumberFormat::SignedHex);
+    let last = h.state.settings.last_rom.clone().unwrap();
+    assert!(last.is_absolute());
+    assert!(h.state.open_rom(last));
+    h.state.apply(MenuAction::LoadLevel(BOB));
+    assert!(h.shows("My Bridge"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

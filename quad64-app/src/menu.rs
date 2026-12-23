@@ -1,4 +1,6 @@
+use crate::editor::{EditContext, Field};
 use crate::layout::CentralView;
+use crate::settings::ThemeChoice;
 use eframe::egui;
 
 const AREA_MENU_COUNT: u8 = 8;
@@ -6,12 +8,21 @@ const AREA_MENU_COUNT: u8 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     OpenRom,
+    SaveRom,
+    SaveRomAs,
+    LaunchRom,
     SelectLevel,
     LoadLevel(u16),
     LoadArea(u8),
     ShowRomInfo,
     CloseRom,
     ShowView(CentralView),
+    ReplacePreset,
+    ReplaceBehavior,
+    Focus(Field),
+    RenameCombo,
+    SetTheme(ThemeChoice),
+    ShowSettings,
     Quit,
 }
 
@@ -20,6 +31,8 @@ pub struct MenuContext {
     pub rom_loaded: bool,
     pub area_ids: Vec<u8>,
     pub current_area: Option<u8>,
+    pub edit: EditContext,
+    pub theme: ThemeChoice,
 }
 
 pub fn menu_bar(ui: &mut egui::Ui, context: &MenuContext) -> Option<MenuAction> {
@@ -29,9 +42,15 @@ pub fn menu_bar(ui: &mut egui::Ui, context: &MenuContext) -> Option<MenuAction> 
             if ui.button("Load ROM").clicked() {
                 action = Some(MenuAction::OpenRom);
             }
-            ui.add_enabled(false, egui::Button::new("Save ROM"));
-            ui.add_enabled(false, egui::Button::new("Save ROM as..."));
-            ui.add_enabled(false, egui::Button::new("Launch ROM"));
+            let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, value| {
+                let button = egui::Button::new(label).shortcut_text(keys);
+                if ui.add_enabled(context.rom_loaded, button).clicked() {
+                    action = Some(value);
+                }
+            };
+            item(ui, "Save ROM", "Ctrl+S", MenuAction::SaveRom);
+            item(ui, "Save ROM as...", "", MenuAction::SaveRomAs);
+            item(ui, "Launch ROM", "", MenuAction::LaunchRom);
             ui.separator();
             if ui
                 .add_enabled(context.rom_loaded, egui::Button::new("Close ROM"))
@@ -44,11 +63,44 @@ pub fn menu_bar(ui: &mut egui::Ui, context: &MenuContext) -> Option<MenuAction> 
             }
         });
         ui.menu_button("Edit", |ui| {
-            ui.add_enabled(false, egui::Button::new("Object Combo/Preset"));
-            ui.add_enabled(false, egui::Button::new("Model ID"));
-            ui.add_enabled(false, egui::Button::new("Behavior"));
-            ui.add_enabled(false, egui::Button::new("Beh. Parameters"));
-            ui.add_enabled(false, egui::Button::new("Warp"));
+            let edit = context.edit;
+            let mut item = |ui: &mut egui::Ui, enabled, label: &str, value| {
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    action = Some(value);
+                }
+            };
+            item(
+                ui,
+                edit.preset,
+                "Object Combo/Preset",
+                MenuAction::ReplacePreset,
+            );
+            item(
+                ui,
+                edit.regular,
+                "Model ID",
+                MenuAction::Focus(Field::ModelId),
+            );
+            item(ui, edit.regular, "Behavior", MenuAction::ReplaceBehavior);
+            ui.menu_button("Beh. Parameters", |ui| {
+                for (i, enabled) in edit.params.into_iter().enumerate() {
+                    item(
+                        ui,
+                        enabled,
+                        &format!("B. Param {}", i + 1),
+                        MenuAction::Focus(Field::BehaviorParam(i)),
+                    );
+                }
+            });
+            item(ui, edit.warp, "Warp", MenuAction::Focus(Field::Warp));
+            ui.separator();
+            item(
+                ui,
+                edit.rename,
+                "Object Combo Name",
+                MenuAction::RenameCombo,
+            );
+            item(ui, true, "Settings", MenuAction::ShowSettings);
         });
         ui.menu_button("View", |ui| {
             if ui
@@ -68,6 +120,14 @@ pub fn menu_bar(ui: &mut egui::Ui, context: &MenuContext) -> Option<MenuAction> 
                         .clicked()
                     {
                         action = Some(MenuAction::LoadArea(id));
+                    }
+                }
+            });
+            ui.menu_button("Theme", |ui| {
+                for theme in ThemeChoice::ALL {
+                    if ui.radio(context.theme == theme, theme.label()).clicked() {
+                        action = Some(MenuAction::SetTheme(theme));
+                        ui.close();
                     }
                 }
             });

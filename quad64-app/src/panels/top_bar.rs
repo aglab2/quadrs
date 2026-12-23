@@ -3,6 +3,8 @@ use crate::service::AreaSummary;
 use crate::state::AppState;
 use eframe::egui;
 
+pub const UNSAVED_LABEL: &str = "Unsaved changes";
+
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> egui::Rect {
     egui::Panel::top("top_bar")
         .resizable(false)
@@ -11,6 +13,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> egui::Rect {
                 rom_loaded: state.service.is_loaded(),
                 area_ids: state.service.area_ids(),
                 current_area: state.service.current_area_id(),
+                edit: state.edit_context(),
+                theme: state.settings.theme,
             };
             if let Some(action) = menu_bar(ui, &context) {
                 state.apply(action);
@@ -38,6 +42,9 @@ fn status_strip(ui: &mut egui::Ui, state: &AppState) {
                 ui.weak(format!("wgpu {} | {}", r.backend, r.adapter));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if state.service.is_dirty() {
+                    ui.colored_label(ui.visuals().warn_fg_color, UNSAVED_LABEL);
+                }
                 ui.add(egui::Label::new(&state.status).truncate());
             });
         });
