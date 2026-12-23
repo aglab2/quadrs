@@ -1,0 +1,642 @@
+use crate::service::ScriptKind;
+use crate::texture::format_to_string;
+use std::fmt::Write as _;
+
+const UNKNOWN: &str = "Unknown command";
+const NORMAL_LIGHT: u8 = 0x86;
+const NORMAL_DARK: u8 = 0x88;
+
+fn byte(c: &[u8], o: usize) -> Option<u8> {
+    c.get(o).copied()
+}
+
+fn half(c: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([byte(c, o)?, byte(c, o + 1)?]))
+}
+
+fn short(c: &[u8], o: usize) -> Option<i16> {
+    half(c, o).map(|v| v as i16)
+}
+
+fn word(c: &[u8], o: usize) -> Option<u32> {
+    Some((half(c, o)? as u32) << 16 | half(c, o + 2)? as u32)
+}
+
+fn float_g7(v: f32) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return v.to_string();
+    }
+    let digits = format!("{v:.6e}");
+    let exponent: i32 = digits
+        .split_once('e')
+        .and_then(|(_, e)| e.parse().ok())
+        .unwrap_or(0);
+    let text = format!("{v:.*}", (6 - exponent).max(0) as usize);
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').into()
+    } else {
+        text
+    }
+}
+
+fn condition(operation: u8, argument: u32, inverse: bool) -> String {
+    let not = if inverse { "!" } else { "" };
+    let compare = |op: &str| format!("if ({not}script_accum {op} 0x{argument:02X})");
+    match operation {
+        0 => format!("if ({not} script_accum & 0x{argument:02X})"),
+        1 => format!("if ({not}!(script_accum & 0x{argument:02X}))"),
+        2 => compare("=="),
+        3 => compare("!="),
+        4 => compare("<"),
+        5 => compare("<="),
+        6 => compare(">"),
+        7 => compare(">="),
+        _ => String::new(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LevelScriptDescriber {
+    level_id: u16,
+    current_area: u16,
+    areas: Vec<u16>,
+}
+
+impl LevelScriptDescriber {
+    pub fn new(level_id: u16) -> Self {
+        Self {
+            level_id,
+            current_area: 1,
+            areas: Vec::new(),
+        }
+    }
+
+    fn placement_area(&self) -> u16 {
+        if self.areas.contains(&self.current_area) {
+            self.current_area
+        } else {
+            self.areas.first().copied().unwrap_or(self.current_area)
+        }
+    }
+
+    pub fn describe(&mut self, command: &[u8]) -> String {
+        let text = self.text(command);
+        if let (Some(0x1F), Some(area)) = (byte(command, 0), byte(command, 2)) {
+            self.current_area = area as u16;
+            self.areas.push(area as u16);
+        }
+        text.unwrap_or_else(|| UNKNOWN.into())
+    }
+
+    fn warp(&self, c: &[u8], name: &str) -> Option<String> {
+        let (level, area) = (byte(c, 3)?, byte(c, 4)?);
+        let mut text = format!("Define {name} (0x{:02X} -> 0x{:02X}", c[2], byte(c, 5)?);
+        if level as u16 != self.level_id {
+            let _ = write!(text, " at level 0x{level:02X} in area {area}");
+        } else if area as u16 != self.placement_area() {
+            let _ = write!(text, " in area {area}");
+        }
+        Some(text + ")")
+    }
+
+    fn text(&self, c: &[u8]) -> Option<String> {
+        let check = |inverse| Some(condition(byte(c, 2)?, word(c, 4)?, inverse));
+        let fixed = |s: &str| Some(s.to_string());
+        match byte(c, 0)? {
+            0x00 | 0x01 => {
+                let segment = byte(c, 3)?;
+                let skipped = if segment == 0x14 {
+                    " (This gets skipped in Quad64, since it's just the star select screen data)"
+                } else {
+                    ""
+                };
+                Some(format!(
+                    "Load segment 0x{segment:02X} and jump to 0x{segment:02X}{:06X}{skipped}",
+                    word(c, 12)? & 0x00FF_FFFF
+                ))
+            }
+            0x02 => fixed("End level script"),
+            0x03 | 0x04 => fixed("Delay frames"),
+            0x05 => Some(format!("Jump to segment address 0x{:08X}", word(c, 4)?)),
+            0x06 => Some(format!(
+                "Push script stack and jump to address 0x{:08X}",
+                word(c, 4)?
+            )),
+            0x07 => fixed("Pop script stack and return back"),
+            0x08 => fixed("Push script stack and a 16-bit parameter onto stack"),
+            0x09 => fixed("Pops script stack and parameter"),
+            0x0A => {
+                fixed("Push next level command on script stack and param 0x00000000 onto stack")
+            }
+            0x0B => Some(format!("Pop stack  {}", check(false)?)),
+            0x0C => Some(format!(
+                "Jump to address 0x{:08X} {}",
+                word(c, 8)?,
+                check(false)?
+            )),
+            0x0D => Some(format!(
+                "Push next command to stack and jump  {}",
+                check(false)?
+            )),
+            0x0E => Some(format!(
+                "Skip following 0x10 and 0x0F levelscript commands if  {}",
+                check(true)?
+            )),
+            0x0F => fixed("Skip following 0x10 (Do nothing) commands"),
+            0x10 | 0x32 => fixed("Do nothing"),
+            0x11 => fixed("Call ASM function and set level accumulator (script_accum)"),
+            0x12 => fixed("Call ASM function loop and set level accumulator (script_accum)"),
+            0x13 => Some(format!(
+                "Set level accumulator (script_accum) as 0x{:04X}",
+                half(c, 2)?
+            )),
+            0x14 => fixed("Call PushPoolState() function"),
+            0x15 => fixed("Call PopPoolState() function"),
+            0x16 => Some(format!(
+                "Copy bytes from ROM (0x{:08X} to 0x{:08X}) to RAM address 0x{:08X}",
+                word(c, 8)?,
+                word(c, 12)?,
+                word(c, 4)?
+            )),
+            0x17 => Some(format!(
+                "Load Segment 0x{:02X} from ROM 0x{:08X} to 0x{:08X}",
+                byte(c, 3)?,
+                word(c, 4)?,
+                word(c, 8)?
+            )),
+            0x18 | 0x1A => Some(format!(
+                "Load Segment 0x{:02X} from compressed MIO0 at ROM addr 0x{:08X} to 0x{:08X}",
+                byte(c, 3)?,
+                word(c, 4)?,
+                word(c, 8)?
+            )),
+            0x19 => {
+                let face = match byte(c, 3)? {
+                    1 => "No face",
+                    2 => "Regular face",
+                    3 => "Game over face",
+                    _ => "",
+                };
+                Some(format!("Create Mario head demo ({face})"))
+            }
+            0x1B => fixed("Start loading sequence"),
+            0x1C => fixed("Level & Memory cleanup"),
+            0x1D => fixed("End loading sequence"),
+            0x1E => fixed("Allocate space for level data from pool"),
+            0x1F => Some(format!(
+                "Start area {}; Load area geo layout from 0x{:08X}",
+                byte(c, 2)?,
+                word(c, 4)?
+            )),
+            0x20 => Some(format!("End of area {}", self.current_area)),
+            0x21 => Some(format!(
+                "Define Model ID 0x{:02X}; Load Fast3D from 0x{:08X}",
+                byte(c, 3)?,
+                word(c, 4)?
+            )),
+            0x22 => Some(format!(
+                "Define Model ID 0x{:02X}; Load Geometry layout from 0x{:08X}",
+                byte(c, 3)?,
+                word(c, 4)?
+            )),
+            0x24 => Some(format!(
+                "Place Object at pos ({},{},{})",
+                short(c, 4)?,
+                short(c, 6)?,
+                short(c, 8)?
+            )),
+            0x25 => fixed("Setup Mario object"),
+            0x26 => self.warp(c, "warp"),
+            0x27 => self.warp(c, "painting warp"),
+            0x28 => {
+                let (trigger, area) = (byte(c, 2)?, byte(c, 3)?);
+                let destination = if area as u16 == self.placement_area() {
+                    String::new()
+                } else {
+                    format!("To area {area},")
+                };
+                Some(format!(
+                    "Define Instant warp ({destination}Teleport ({},{},{}), Trigger = collision id 0x{:02X})",
+                    short(c, 4)?,
+                    short(c, 6)?,
+                    short(c, 8)?,
+                    trigger as u32 + 0x1B
+                ))
+            }
+            0x2B => Some(format!(
+                "Mario's default pos = ({},{},{}), Y-Rot = {}, start in area {}",
+                short(c, 6)?,
+                short(c, 8)?,
+                short(c, 10)?,
+                short(c, 4)?,
+                c[2]
+            )),
+            0x2E => Some(format!(
+                "Load collision, and place special objects from address 0x{:08X}",
+                word(c, 4)?
+            )),
+            0x30 => Some(format!(
+                "Show dialog message when level starts; dialog ID = 0x{:02X}",
+                byte(c, 3)?
+            )),
+            0x31 => {
+                let terrain = match byte(c, 3)? {
+                    0 => "Normal",
+                    1 => "Normal B",
+                    2 => "Snow",
+                    3 => "Sand",
+                    4 => "Haunted House",
+                    5 => "Water levels",
+                    6 => "Slippery Slide",
+                    _ => return None,
+                };
+                Some(format!("Set default terrain to \"{terrain}\""))
+            }
+            0x33 if byte(c, 2)? == 0x01 => Some(format!(
+                "Fade screen with color (R = {}, G = {}, B = {}, duration = {} frames)",
+                byte(c, 4)?,
+                byte(c, 5)?,
+                byte(c, 6)?,
+                c[3]
+            )),
+            0x33 => fixed("Disable screen fade"),
+            0x34 if byte(c, 2)? == 0x00 => fixed("Cancel blackout"),
+            0x34 => fixed("Blackout screen"),
+            0x36 => Some(format!("Set music (Seq = 0x{:02X})", byte(c, 5)?)),
+            0x37 => Some(format!("Set music (Seq = 0x{:02X})", byte(c, 3)?)),
+            0x39 => Some(format!(
+                "Place macro objects loaded from address 0x{:08X}",
+                word(c, 4)?
+            )),
+            0x3B => Some(format!(
+                "Add jet stream; Position = ({},{},{}), Intensity = {}",
+                short(c, 4)?,
+                short(c, 6)?,
+                short(c, 8)?,
+                short(c, 10)?
+            )),
+            _ => None,
+        }
+    }
+}
+
+pub fn describe_geo_command(command: &[u8]) -> String {
+    geo_text(command).unwrap_or_else(|| UNKNOWN.into())
+}
+
+fn geo_text(c: &[u8]) -> Option<String> {
+    let fixed = |s: &str| Some(s.to_string());
+    let doubled = |o| half(c, o).map(|v| v.wrapping_mul(2) as i16);
+    match byte(c, 0)? {
+        0x00 | 0x02 => Some(format!(
+            "Branch geometry layout to address 0x{:08X}",
+            word(c, 4)?
+        )),
+        0x01 => fixed("End geometry layout"),
+        0x03 => fixed("Return from branch"),
+        0x04 => fixed("Open New Node"),
+        0x05 => fixed("Close Node"),
+        0x08 => Some(format!(
+            "Set screen rendering area (center X = {}, center Y = {}, Width = {}, Height = {})",
+            short(c, 4)?,
+            short(c, 6)?,
+            doubled(8)?,
+            doubled(10)?
+        )),
+        0x0A => Some(format!(
+            "Set camera frustum (FOV = {}, Near = {}, Far = {})",
+            short(c, 2)?,
+            short(c, 4)?,
+            short(c, 6)?
+        )),
+        0x0B => fixed("Start geometry layout"),
+        0x0C if byte(c, 1)? == 0x00 => fixed("Disable Z-Buffer"),
+        0x0C => fixed("Enable Z-Buffer"),
+        0x0D => Some(format!(
+            "Set render range from camera (min = {}, max = {})",
+            short(c, 4)?,
+            short(c, 6)?
+        )),
+        0x0E => Some(format!(
+            "Switch case with following display lists using ASM function 0x{:08X}",
+            word(c, 4)?
+        )),
+        0x10 => fixed("Translate and rotate"),
+        0x11 => fixed("Translate Node"),
+        0x13 => {
+            let x = short(c, 2)?;
+            Some(format!(
+                "Load display list 0x{:08X} into layer {} and offset position by ({x},{x},{x})",
+                word(c, 8)?,
+                c[1]
+            ))
+        }
+        0x14 => fixed("Billboard Model"),
+        0x15 => Some(format!(
+            "Load display list 0x{:08X} into layer {}",
+            word(c, 4)?,
+            c[1]
+        )),
+        0x16 => Some(format!(
+            "Start geometry layout with a shadow. (type = {}, solidity = {}, scale = {})",
+            byte(c, 3)?,
+            byte(c, 5)?,
+            half(c, 6)?
+        )),
+        0x17 => fixed("Setup display lists for level objects"),
+        0x18 => Some(format!(
+            "Create display list(s) from the ASM function 0x{:08X} (a0 = {})",
+            word(c, 4)?,
+            half(c, 2)?
+        )),
+        0x19 => {
+            let (id, function) = (half(c, 2)?, word(c, 4)?);
+            let channel = |shift: u32| ((id >> shift) & 0x1F) * 8;
+            Some(if function == 0 {
+                format!(
+                    "Draw solid color background. Color = ({},{},{})",
+                    channel(11),
+                    channel(6),
+                    channel(1)
+                )
+            } else {
+                format!("Draw background image. bgID = {id}, calls ASM function 0x{function:08X}")
+            })
+        }
+        0x1D => Some(format!(
+            "Scale following node by {}%",
+            float_g7(word(c, 4)? as f32 / 65536.0 * 100.0)
+        )),
+        0x1A | 0x1E | 0x1F => fixed("Do nothing"),
+        0x20 => Some(format!(
+            "Start geometry layout with render area of {}",
+            half(c, 2)?
+        )),
+        _ => None,
+    }
+}
+
+pub fn describe_fast3d_command(command: &[u8]) -> String {
+    fast3d_text(command).unwrap_or_else(|| UNKNOWN.into())
+}
+
+fn fast3d_text(c: &[u8]) -> Option<String> {
+    let name = match byte(c, 0)? {
+        0x00 => "Do nothing",
+        0x01 => "G_MTX",
+        0x03 => match byte(c, 1)? {
+            NORMAL_LIGHT => {
+                return Some(format!(
+                    "Load light values for normal shading from address 0x{:08X}",
+                    word(c, 4)?
+                ));
+            }
+            NORMAL_DARK => {
+                return Some(format!(
+                    "Load dark values for normal shading from address 0x{:08X}",
+                    word(c, 4)?
+                ));
+            }
+            _ => "F3D_MOVEMEM",
+        },
+        0x04 => {
+            return Some(format!(
+                "Load {} vertices from address 0x{:08X}",
+                half(c, 2)? / 0x10,
+                word(c, 4)?
+            ));
+        }
+        0x06 => {
+            let link = if byte(c, 1)? == 0x00 { " and link" } else { "" };
+            return Some(format!(
+                "Jump{link} to display list at 0x{:08X}",
+                word(c, 4)?
+            ));
+        }
+        0xB6 => "F3D_CLEARGEOMETRYMODE",
+        0xB7 => "F3D_SETGEOMETRYMODE",
+        0xB8 => "End of display list",
+        0xB9 => "F3D_SETOTHERMODE_L",
+        0xBA => "F3D_SETOTHERMODE_H",
+        0xBB => "F3D_TEXTURE",
+        0xBC => "F3D_MOVEWORD",
+        0xBD => "F3D_POPMTX",
+        0xBE => "F3D_CULLDL",
+        0xBF => {
+            return Some(format!(
+                "Draw triangle using vertices ({},{},{})",
+                byte(c, 5)? / 0x0A,
+                byte(c, 6)? / 0x0A,
+                byte(c, 7)? / 0x0A
+            ));
+        }
+        0xE4 => "G_TEXRECT",
+        0xE5 => "G_TEXRECTFLIP",
+        0xE6 => "RDP Load sync",
+        0xE7 => "RDP Pipe sync",
+        0xE8 => "RDP Tile sync",
+        0xE9 => "RDP Full sync",
+        0xEA => "G_SETKEYGB",
+        0xEB => "G_SETKEYR",
+        0xEC => "G_SETCONVERT",
+        0xED => "G_SETSCISSOR",
+        0xEE => "G_SETPRIMDEPTH",
+        0xEF => "G_RDPSETOTHERMODE",
+        0xF0 => {
+            return Some(format!(
+                "Load {} colors into texture memory cache",
+                (half(c, 5)? >> 6) + 1
+            ));
+        }
+        0xF2 => {
+            let size = word(c, 4)?;
+            return Some(format!(
+                "Set texture size (width = {}, height = {})",
+                ((size >> 14) & 0x3FF) + 1,
+                ((size >> 2) & 0x3FF) + 1
+            ));
+        }
+        0xF3 => {
+            return Some(format!(
+                "Load {} texels into texture memory cache",
+                ((word(c, 4)? >> 12) & 0xFFF) + 1
+            ));
+        }
+        0xF5 => "G_SETTILE",
+        0xF6 => "G_FILLRECT",
+        0xF7 => "G_SETFILLCOLOR",
+        0xF8 => "G_SETFOGCOLOR",
+        0xF9 => "G_SETBLENDCOLOR",
+        0xFA => "G_SETPRIMCOLOR",
+        0xFB => "G_SETENVCOLOR",
+        0xFC => "G_SETCOMBINE",
+        0xFD => {
+            let format = byte(c, 1)?;
+            return Some(format!(
+                "Set load format to {} & address to 0x{:08X}",
+                format_to_string(format >> 5, format >> 3),
+                word(c, 4)?
+            ));
+        }
+        0xFE => "G_SETZIMG",
+        0xFF => "G_SETCIMG",
+        _ => return None,
+    };
+    Some(name.into())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Field {
+    Byte,
+    Half,
+    Word,
+    Pair12,
+}
+
+use Field::{Byte as B, Half as H, Pair12 as P, Word as W};
+
+fn level_script_fields(opcode: u8) -> Option<&'static [Field]> {
+    Some(match opcode {
+        0x00 | 0x01 | 0x0C | 0x17 | 0x18 | 0x1A | 0x23 | 0x25 => &[B, B, B, B, W, W],
+        0x03 | 0x04 | 0x08 | 0x13 | 0x38 => &[B, B, H],
+        0x05 | 0x06 | 0x0B | 0x0D | 0x0E | 0x1F | 0x21 | 0x22 | 0x2E | 0x2F | 0x39 => {
+            &[B, B, B, B, W]
+        }
+        0x11 | 0x12 => &[B, B, H, W],
+        0x16 => &[B, B, B, B, W, W, W],
+        0x2B | 0x3B => &[B, B, B, B, H, H, H, H],
+        0x24 => &[B, B, B, B, H, H, H, H, H, H, B, B, B, B, W],
+        _ => return None,
+    })
+}
+
+fn geo_fields(opcode: u8, len: usize) -> Option<&'static [Field]> {
+    Some(match opcode {
+        0x00 | 0x02 | 0x0E | 0x15 => &[B, B, B, B, W],
+        0x08 => &[B, B, B, B, H, H, H, H],
+        0x0A if len == 12 => &[B, B, H, H, H, W],
+        0x0A => &[B, B, H, H, H],
+        0x0D => &[B, B, B, B, H, H],
+        0x0F => &[B, B, H, H, H, H, H, H, H, W],
+        0x10 => &[B, B, H, H, H, H, H, H, H],
+        0x13 => &[B, B, H, H, H, W],
+        0x16 => &[B, B, B, B, B, B, H],
+        0x18 | 0x19 => &[B, B, H, W],
+        0x1D if len == 12 => &[B, B, B, B, W, W],
+        0x1D => &[B, B, B, B, W],
+        0x20 => &[B, B, H],
+        _ => return None,
+    })
+}
+
+fn fast3d_fields(opcode: u8) -> Option<&'static [Field]> {
+    Some(match opcode {
+        0x01 | 0x03 | 0x06 | 0xB6 | 0xB7 | 0xFD | 0xFE => &[B, B, B, B, W],
+        0xF0 | 0xF2 | 0xF3 => &[B, B, B, B, B, P],
+        _ => return None,
+    })
+}
+
+fn behavior_fields(opcode: u8) -> Option<&'static [Field]> {
+    Some(match opcode {
+        0x00 | 0x01 | 0x05 | 0x0D..=0x12 | 0x1B | 0x24 | 0x32 => &[B, B, H],
+        0x02 | 0x04 | 0x0C | 0x27 | 0x2A | 0x2F | 0x31 | 0x33 | 0x36 | 0x37 => &[B, B, B, B, W],
+        0x13..=0x17 => &[B, B, H, H, B, B],
+        0x1C | 0x2C => &[B, B, B, B, W, W],
+        0x23 | 0x2E => &[B, B, B, B, H, H],
+        0x29 => &[B, B, H, W, W],
+        0x2B => &[B, B, B, B, H, H, H, B, B],
+        0x30 => &[B, B, B, B, H, H, H, H, H, H, H, H],
+        _ => return None,
+    })
+}
+
+fn grouped_bytes(kind: ScriptKind, c: &[u8]) -> Option<String> {
+    let opcode = byte(c, 0)?;
+    let fields = match kind {
+        ScriptKind::LevelScript => level_script_fields(opcode),
+        ScriptKind::GeoLayout => geo_fields(opcode, c.len()),
+        ScriptKind::Fast3D => fast3d_fields(opcode),
+        ScriptKind::Behavior => behavior_fields(opcode),
+    }?;
+    let mut out = String::new();
+    let mut o = 0;
+    for field in fields {
+        let _ = match field {
+            Field::Byte => write!(out, "{:02X} ", byte(c, o)?),
+            Field::Half => write!(out, "{:04X} ", half(c, o)?),
+            Field::Word => write!(out, "{:08X} ", word(c, o)?),
+            Field::Pair12 => {
+                let v = word(c, o - 1)?;
+                write!(out, "{:03X} {:03X} ", (v >> 12) & 0xFFF, v & 0xFFF)
+            }
+        };
+        o += match field {
+            Field::Byte => 1,
+            Field::Half => 2,
+            Field::Pair12 => 3,
+            Field::Word => 4,
+        };
+    }
+    Some(out)
+}
+
+pub fn format_command_bytes(kind: ScriptKind, command: &[u8], grouped: bool) -> String {
+    grouped
+        .then(|| grouped_bytes(kind, command))
+        .flatten()
+        .unwrap_or_else(|| {
+            command.iter().fold(String::new(), |mut out, b| {
+                let _ = write!(out, "{b:02X} ");
+                out
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floats_print_like_csharp_single() {
+        for (v, want) in [
+            (100.0, "100"),
+            (25.0, "25"),
+            (0.001_525_878_9, "0.001525879"),
+            (199.998_47, "199.9985"),
+            (6_553_600.0, "6553600"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(float_g7(v), want);
+        }
+    }
+
+    #[test]
+    fn truncated_commands_never_panic() {
+        for opcode in 0..=u8::MAX {
+            for len in 0..0x18 {
+                let mut bytes = vec![0xFF; len];
+                if let Some(b) = bytes.first_mut() {
+                    *b = opcode;
+                }
+                LevelScriptDescriber::new(9).describe(&bytes);
+                describe_geo_command(&bytes);
+                describe_fast3d_command(&bytes);
+                for kind in [
+                    ScriptKind::LevelScript,
+                    ScriptKind::GeoLayout,
+                    ScriptKind::Fast3D,
+                    ScriptKind::Behavior,
+                ] {
+                    for grouped in [true, false] {
+                        format_command_bytes(kind, &bytes, grouped);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            format_command_bytes(ScriptKind::LevelScript, &[0x24, 4, 0, 0], true),
+            "24 04 00 00 "
+        );
+    }
+}

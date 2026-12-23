@@ -2,6 +2,8 @@ pub mod assembly;
 pub mod behavior;
 pub mod collision;
 pub mod combos;
+pub mod descriptions;
+pub mod dump_objects;
 pub mod editing;
 pub mod fast3d;
 pub mod geolayout;
@@ -25,6 +27,10 @@ pub use combos::{
     BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
     UNDEFINED_BEHAVIOR, behavior_names_file_name, object_combos_file_name, undefined_combo_name,
 };
+pub use descriptions::{
+    LevelScriptDescriber, describe_fast3d_command, describe_geo_command, format_command_bytes,
+};
+pub use dump_objects::{DumpObject, DumpObjectSort, compare_names};
 pub use editing::PresetChoice;
 pub use fast3d::{
     DISPLAY_LIST_MODEL_LAYER, DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd,
@@ -62,8 +68,8 @@ pub use service::{
     DumpEntry, DumpOptions, EXTRA_LEVEL_NAME, LevelInfo, LevelObject, LevelWarp, LoadedLevel,
     ObjectEntry, ObjectKind, ObjectRef, OtherTexture, OtherTextureBlock, RomMetadata, RomSession,
     SKYBOX_ADDRESS, SKYBOX_DRAW_FUNCTION, STARTUP_LEVEL, ScriptDump, ScriptKind, ServiceError,
-    ServiceResult, SkyBackground, SkyTexture, TextureCategory, TextureInfo, WarpEntry, WarpKind,
-    WarpRef, open_rom,
+    ServiceResult, SkyBackground, SkyTexture, TextureCategory, TextureInfo, UNRESOLVED_ROM_ADDRESS,
+    WarpEntry, WarpKind, WarpRef, open_rom,
 };
 pub use texture::{
     TextureFormat, bits_for_format_byte, decode_texture, encode_ci, encode_texture,

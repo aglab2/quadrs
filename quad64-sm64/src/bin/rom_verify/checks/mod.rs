@@ -8,6 +8,7 @@
 use crate::ctx::Ctx;
 
 mod behavior;
+mod dumps;
 mod editing;
 mod fast3d;
 mod geolayout;
@@ -43,4 +44,5 @@ pub const CHECKS: &[Check] = &[
     ("rominfo", rominfo::run),
     ("editing", editing::run),
     ("textures", textures::run),
+    ("dumps", dumps::run),
 ];

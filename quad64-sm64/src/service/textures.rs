@@ -1,4 +1,4 @@
-use super::{LoadedLevel, RomSession, ServiceError, ServiceResult, TextureInfo};
+use super::{LoadedLevel, RomSession, ServiceError, ServiceResult, TextureInfo, next_revision};
 use crate::fast3d::{Fast3DCommandKind, LevelModel, ModelSource, ModelTexture, parse_level_models};
 use crate::geolayout::GeoCommandKind;
 use crate::mutation::RomPatch;
@@ -8,7 +8,6 @@ use crate::texture::{TextureFormat, decode_texture, encode_texture};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const OTHER_TEXTURES_NA_JSON: &str = include_str!("../../data/OtherTextures_NA.json");
 pub const SKYBOX_ADDRESS: u32 = 0x0A00_0000;
@@ -122,11 +121,6 @@ impl SkyBackground {
             _ => 0,
         }
     }
-}
-
-pub(super) fn next_revision() -> u64 {
-    static REVISION: AtomicU64 = AtomicU64::new(1);
-    REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
 fn unique_textures<'a>(
@@ -391,6 +385,7 @@ fn number(value: &serde_json::Value) -> Option<usize> {
 
 impl RomSession {
     pub(super) fn reload_models(&mut self) -> ServiceResult<()> {
+        self.revision = next_revision();
         let rom = self.buffer.data();
         self.base_banks = SegmentBanks::for_rom_bytes(rom, self.region)?;
         if let Some(level) = &mut self.level {

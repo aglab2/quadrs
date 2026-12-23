@@ -212,6 +212,7 @@ pub fn dump(s: &mut RomSession, args: &DumpArgs) -> CliResult<String> {
         seg_address: args.seg,
         comments: !args.no_comments,
         indent: !args.no_indent,
+        format: false,
     };
     let dumps: Vec<ScriptDump> = match args.kind {
         DumpKind::Levelscript => vec![s.dump_levelscript()?],

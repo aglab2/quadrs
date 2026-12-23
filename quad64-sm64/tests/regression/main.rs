@@ -259,19 +259,16 @@ const SNAPSHOT: DumpOptions = DumpOptions {
     seg_address: true,
     comments: false,
     indent: false,
+    format: false,
 };
 
 fn snapshot_line(row: &[String]) -> String {
-    let rom = match row[1].as_str() {
-        "FFFFFFFF" => "--------",
-        a => a,
-    };
     let bytes: String = row[2]
         .as_bytes()
         .chunks(2)
         .map(|b| format!("{} ", std::str::from_utf8(b).unwrap()))
         .collect();
-    format!("[{rom} / {}] {bytes}", row[0])
+    format!("[{} / {}] {bytes}", row[1], row[0])
 }
 
 fn golden_snapshot(rows: &Rows, prefix: &str) -> String {
@@ -339,7 +336,6 @@ fn fast3d_dump_snapshot() {
         lines.extend(text.lines().map(|line| {
             let (addresses, bytes) = line[1..].split_once("] ").unwrap();
             let (rom, seg) = addresses.split_once(" / ").unwrap();
-            let rom = rom.replace("--------", "FFFFFFFF");
             format!("{seg}\t{rom}\t{}\n", bytes.replace(' ', ""))
         }));
     }

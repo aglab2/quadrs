@@ -4,6 +4,7 @@ use crate::file_dialog::{FileDialog, FileRequest};
 use crate::layout::{LayoutState, SidebarTab};
 use crate::menu::MenuAction;
 use crate::picker::{Picker, PickerKind};
+use crate::script_dumps::ScriptDumpState;
 use crate::selection::{ItemRef, Selection};
 use crate::service::RomService;
 use crate::settings::{SETTINGS_FILE, Settings, ThemeChoice};
@@ -42,6 +43,7 @@ pub struct AppState {
     pub config_dir: Option<PathBuf>,
     pub viewport: ViewportState,
     pub textures: TextureEditor,
+    pub script_dumps: ScriptDumpState,
 }
 
 impl AppState {

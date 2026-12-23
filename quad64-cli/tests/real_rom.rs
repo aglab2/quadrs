@@ -94,7 +94,6 @@ fn parse_dump_line(line: &str) -> (String, String, String, String) {
         .and_then(|l| l.split_once("] "))
         .unwrap_or_else(|| panic!("bad dump line {line:?}"));
     let (rom, seg) = addrs.split_once(" / ").unwrap();
-    let rom = if rom == "--------" { "FFFFFFFF" } else { rom };
     let (bytes, comment) = rest.split_once("// ").unwrap_or((rest, ""));
     (
         seg.to_string(),

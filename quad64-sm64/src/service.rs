@@ -1,5 +1,8 @@
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
+use crate::descriptions::{
+    LevelScriptDescriber, describe_fast3d_command, describe_geo_command, format_command_bytes,
+};
 use crate::fast3d::{DisplayList, LevelModel, ModelSource, parse_level_models};
 use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
@@ -19,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod textures;
 
@@ -28,6 +32,7 @@ pub use textures::{
 };
 
 const ROM_HEADER_SIZE: usize = 0x40;
+pub const UNRESOLVED_ROM_ADDRESS: u32 = 0xFFFF_FFFF;
 pub const STARTUP_LEVEL: u16 = 0x10;
 pub const EXTRA_LEVEL_NAME: &str = "[EXT] Extra Level";
 
@@ -293,31 +298,37 @@ pub struct DumpOptions {
     pub seg_address: bool,
     pub comments: bool,
     pub indent: bool,
+    pub format: bool,
 }
 
 impl Default for DumpOptions {
     fn default() -> Self {
         Self {
             rom_address: true,
-            seg_address: false,
+            seg_address: true,
             comments: true,
             indent: true,
+            format: true,
         }
     }
 }
 
 impl ScriptDump {
     pub fn from_level_script(script: &LevelScript) -> Self {
+        let mut describer = LevelScriptDescriber::new(script.level_id);
         Self {
             kind: ScriptKind::LevelScript,
             entries: script
                 .flatten()
                 .into_iter()
-                .map(|n| DumpEntry {
-                    seg_address: n.seg_address,
-                    rom_address: n.rom_address,
-                    bytes: n.command.to_bytes(),
-                    description: String::new(),
+                .map(|n| {
+                    let bytes = n.command.to_bytes();
+                    DumpEntry {
+                        seg_address: n.seg_address,
+                        rom_address: n.rom_address,
+                        description: describer.describe(&bytes),
+                        bytes,
+                    }
                 })
                 .collect(),
         }
@@ -333,7 +344,7 @@ impl ScriptDump {
                     seg_address: n.seg_address,
                     rom_address: n.rom_address,
                     bytes: n.command.raw().to_vec(),
-                    description: String::new(),
+                    description: describe_geo_command(n.command.raw()),
                 })
                 .collect(),
         }
@@ -349,7 +360,7 @@ impl ScriptDump {
                     seg_address: n.seg_address,
                     rom_address: n.rom_address,
                     bytes: n.command.raw().to_vec(),
-                    description: String::new(),
+                    description: describe_fast3d_command(n.command.raw()),
                 })
                 .collect(),
         }
@@ -379,6 +390,8 @@ impl ScriptDump {
             (ScriptKind::GeoLayout, 0x03 | 0x05) => -1,
             (ScriptKind::Fast3D, 0x06) => 1,
             (ScriptKind::Fast3D, 0xB8) if indent > 0 => -1,
+            (ScriptKind::Behavior, 0x02 | 0x05 | 0x08) => 1,
+            (ScriptKind::Behavior, 0x03 | 0x06 | 0x09) => -1,
             _ => 0,
         }
     }
@@ -387,15 +400,13 @@ impl ScriptDump {
         let mut out = String::new();
         let mut indent: isize = 0;
         for e in &self.entries {
-            let rom = e
-                .rom_address
-                .map_or_else(|| "--------".to_string(), |a| format!("{a:08X}"));
+            let rom = e.rom_address.unwrap_or(UNRESOLVED_ROM_ADDRESS);
             match (options.rom_address, options.seg_address) {
                 (true, true) => {
-                    let _ = write!(out, "[{rom} / {:08X}] ", e.seg_address);
+                    let _ = write!(out, "[{rom:08X} / {:08X}] ", e.seg_address);
                 }
                 (true, false) => {
-                    let _ = write!(out, "[{rom}] ");
+                    let _ = write!(out, "[{rom:08X}] ");
                 }
                 (false, true) => {
                     let _ = write!(out, "[{:08X}] ", e.seg_address);
@@ -407,9 +418,7 @@ impl ScriptDump {
                 let opcode = e.bytes.first().copied().unwrap_or(0);
                 indent += self.indent_delta(opcode, indent.max(0) as usize);
             }
-            for b in &e.bytes {
-                let _ = write!(out, "{b:02X} ");
-            }
+            out.push_str(&format_command_bytes(self.kind, &e.bytes, options.format));
             if options.comments {
                 let _ = write!(out, "// {}", e.description);
             }
@@ -464,7 +473,14 @@ impl LoadedLevel {
     }
 }
 
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct RomSession {
+    revision: u64,
     path: Option<PathBuf>,
     format: RomFormat,
     region: RomRegion,
@@ -528,6 +544,7 @@ impl RomSession {
         let behavior_names = BehaviorNames::bundled();
         let object_combos = ObjectCombos::bundled(region, &behavior_names);
         Ok(Self {
+            revision: next_revision(),
             path: None,
             format,
             region,
@@ -556,6 +573,10 @@ impl RomSession {
         }
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -578,6 +599,7 @@ impl RomSession {
 
     pub fn load_object_combos<P: AsRef<Path>>(&mut self, path: P) -> ServiceResult<()> {
         self.object_combos = ObjectCombos::from_path(path, &self.behavior_names)?;
+        self.revision = next_revision();
         Ok(())
     }
 
@@ -599,6 +621,7 @@ impl RomSession {
             data.behavior,
             name,
         );
+        self.revision = next_revision();
         Ok(())
     }
 
@@ -619,6 +642,7 @@ impl RomSession {
 
     pub fn load_level(&mut self, level_id: u16) -> ServiceResult<&LoadedLevel> {
         let loaded = self.parse_level(level_id)?;
+        self.revision = next_revision();
         Ok(self.level.insert(loaded))
     }
 
@@ -627,6 +651,7 @@ impl RomSession {
         if loaded.level.areas.is_empty() {
             return Err(ServiceError::NoAreas(level_id));
         }
+        self.revision = next_revision();
         Ok(self.level.insert(loaded))
     }
 
@@ -648,7 +673,7 @@ impl RomSession {
             warps,
             models,
             banks,
-            revision: textures::next_revision(),
+            revision: next_revision(),
         })
     }
 
@@ -742,6 +767,7 @@ impl RomSession {
         object.set_address(current.address());
         if let Some(p) = object.patch(self.buffer.data()) {
             self.buffer.apply(&p)?;
+            self.revision = next_revision();
         }
         let loaded = self.level_mut()?;
         let level_id = loaded.level_id();
@@ -827,6 +853,7 @@ impl RomSession {
         warp.set_address(current.address());
         if let Some(p) = warp.patch(self.buffer.data()) {
             self.buffer.apply(&p)?;
+            self.revision = next_revision();
         }
         let a = self
             .level_mut()?
@@ -1027,11 +1054,12 @@ mod tests {
             seg_address: true,
             comments: true,
             indent: true,
+            format: true,
         };
         assert_eq!(
             dump.render(&all),
             "[00001234 / 0E000000] 04 00 00 00 // open\n\
-             [-------- / 0E000004]    05 00 00 00 // close\n\
+             [FFFFFFFF / 0E000004]    05 00 00 00 // close\n\
              [0000123C / 0E000008] 01 00 00 00 // end\n"
         );
         let bare = DumpOptions {
@@ -1039,6 +1067,7 @@ mod tests {
             seg_address: false,
             comments: false,
             indent: false,
+            format: false,
         };
         assert_eq!(
             dump.render(&bare),
