@@ -270,13 +270,15 @@ impl AreaWarps {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RomBuffer {
     data: Vec<u8>,
-    write_mask: Vec<bool>,
+    dirty: Vec<Range<usize>>,
 }
 
 impl RomBuffer {
     pub fn new(data: Vec<u8>) -> Self {
-        let write_mask = vec![false; data.len()];
-        Self { data, write_mask }
+        Self {
+            data,
+            dirty: Vec::new(),
+        }
     }
 
     pub fn data(&self) -> &[u8] {
@@ -289,8 +291,20 @@ impl RomBuffer {
 
     pub fn apply(&mut self, patch: &RomPatch) -> Result<()> {
         patch.apply(&mut self.data)?;
-        self.write_mask[patch.range()].fill(true);
+        self.mark_dirty(patch.range());
         Ok(())
+    }
+
+    fn mark_dirty(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let first = self.dirty.partition_point(|r| r.end < range.start);
+        let last = self.dirty.partition_point(|r| r.start <= range.end);
+        let merged = self.dirty[first..last]
+            .iter()
+            .fold(range, |m, r| m.start.min(r.start)..m.end.max(r.end));
+        self.dirty.splice(first..last, [merged]);
     }
 
     pub fn write(&mut self, item: &impl RomWrite) -> Result<bool> {
@@ -308,22 +322,15 @@ impl RomBuffer {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.write_mask.contains(&true)
+        !self.dirty.is_empty()
     }
 
-    pub fn dirty_ranges(&self) -> Vec<Range<usize>> {
-        let mut out: Vec<Range<usize>> = Vec::new();
-        for (i, _) in self.write_mask.iter().enumerate().filter(|(_, m)| **m) {
-            match out.last_mut() {
-                Some(r) if r.end == i => r.end = i + 1,
-                _ => out.push(i..i + 1),
-            }
-        }
-        out
+    pub fn dirty_ranges(&self) -> &[Range<usize>] {
+        &self.dirty
     }
 
     pub fn clear_write_mask(&mut self) {
-        self.write_mask.fill(false);
+        self.dirty.clear();
     }
 
     pub fn encoded(&self, format: RomFormat) -> Vec<u8> {
@@ -342,8 +349,8 @@ impl RomBuffer {
             RomFormat::V64 => 1,
             RomFormat::N64 => 3,
         };
-        for range in self.dirty_ranges() {
-            for i in range {
+        for range in &self.dirty {
+            for i in range.clone() {
                 out.seek(SeekFrom::Start((i ^ swizzle) as u64))?;
                 out.write_all(&[self.data[i]])?;
             }
@@ -557,7 +564,7 @@ mod tests {
         };
         assert!(!buf.is_dirty());
         assert!(buf.write(&w).unwrap());
-        assert_eq!(buf.dirty_ranges(), vec![6..10]);
+        assert_eq!(buf.dirty_ranges(), std::slice::from_ref(&(6..10)));
 
         let mut original = (0u8..16).collect::<Vec<_>>();
         normalize_to_big_endian(&mut original, RomFormat::V64);
@@ -568,5 +575,40 @@ mod tests {
         normalize_to_big_endian(&mut back, RomFormat::V64);
         assert_eq!(back, buf.data());
         assert_eq!(buf.encoded(RomFormat::Z64), buf.data());
+    }
+
+    #[test]
+    fn dirty_ranges_match_a_per_byte_mask() {
+        const SIZE: usize = 64;
+        let mut seed = 1u32;
+        let mut next = |limit: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % limit
+        };
+        for _ in 0..200 {
+            let mut buf = RomBuffer::new(vec![0; SIZE]);
+            let mut mask = [false; SIZE];
+            for _ in 0..12 {
+                let len = next(6);
+                let start = next(SIZE - len + 1);
+                buf.apply(&RomPatch {
+                    address: start as u32,
+                    bytes: vec![1; len],
+                })
+                .unwrap();
+                mask[start..start + len].fill(true);
+                let expected: Vec<_> = mask
+                    .chunk_by(|a, b| a == b)
+                    .scan(0, |at, run| {
+                        let start = *at;
+                        *at += run.len();
+                        Some((run[0], start..*at))
+                    })
+                    .filter_map(|(dirty, range)| dirty.then_some(range))
+                    .collect();
+                assert_eq!(buf.dirty_ranges(), expected);
+                assert_eq!(buf.is_dirty(), mask.contains(&true));
+            }
+        }
     }
 }
