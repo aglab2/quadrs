@@ -1,0 +1,576 @@
+mod common;
+
+use common::{Harness, fixture};
+use eframe::{egui, wgpu};
+use glam::{Mat4, Vec2, Vec3};
+use quad64_app::viewer::gizmo::Projector;
+use quad64_app::viewer::view::{Drag, pick, projector};
+use quad64_app::viewer::{
+    Camera, CameraMode, Frame, LookDirection, OrbitTarget, Renderer, Scene, frame_for,
+};
+use quad64_app::{ItemRef, MenuAction, Selection, Settings};
+use quad64_sm64::{ObjectKind, ObjectRef, RomSession};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const SIZE: [u32; 2] = [640, 480];
+const CELLS: [usize; 2] = [80, 60];
+
+fn golden() -> BTreeMap<String, Vec<String>> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../quad64-sm64/golden/render.tsv"
+    );
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut f = l.split('\t').map(str::to_string);
+            (f.next().unwrap(), f.collect())
+        })
+        .collect()
+}
+
+fn regular(index: usize) -> ObjectRef {
+    ObjectRef {
+        area_id: 1,
+        kind: ObjectKind::Regular,
+        index,
+    }
+}
+
+fn direction(name: &str) -> LookDirection {
+    match name {
+        "TOP" => LookDirection::Top,
+        "BOTTOM" => LookDirection::Bottom,
+        "LEFT" => LookDirection::Left,
+        "RIGHT" => LookDirection::Right,
+        "FRONT" => LookDirection::Front,
+        "BACK" => LookDirection::Back,
+        _ => panic!("{name}"),
+    }
+}
+
+#[test]
+fn camera_matches_the_original_step_by_step() {
+    let golden = golden();
+    let number = |s: &str| s.parse::<f32>().unwrap();
+    let target: Vec<i16> = golden["target"]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let target = Some(OrbitTarget {
+        position: [target[0], target[1], target[2]],
+        y_rotation: target[3],
+    });
+    let mut camera = Camera::default();
+    let steps: Vec<_> = golden
+        .iter()
+        .filter(|(k, _)| k.starts_with("cam:"))
+        .collect();
+    assert!(steps.len() > 30);
+    for (key, row) in steps {
+        let words: Vec<&str> = row[0].split(' ').collect();
+        let object = target.filter(|_| camera.mode() == CameraMode::Orbit);
+        match words[..] {
+            ["start"] => {}
+            ["look", x, y] => camera.drag_look(number(x), number(y), object),
+            ["pan", x, y] => camera.drag_pan(number(x), number(y), object),
+            ["scroll", amount] => camera.advance(number(amount), object),
+            ["strafe", side, _] => camera.strafe(number(side)),
+            ["speed", speed, "scroll", amount] => {
+                camera.speed = number(speed);
+                camera.advance(number(amount), object);
+            }
+            ["direction", name] => {
+                camera.speed = 1.0;
+                camera.set_mode(CameraMode::Look(direction(name)), None);
+            }
+            ["orbit"] => camera.set_mode(CameraMode::Orbit, target),
+            ["fly"] => camera.set_mode(CameraMode::Fly, None),
+            _ => panic!("{key} {row:?}"),
+        }
+        let mut got = Vec::new();
+        got.extend(camera.position().to_array());
+        got.extend(camera.look_at().to_array());
+        got.extend([camera.yaw(), camera.pitch()]);
+        got.extend(camera.view().to_cols_array());
+        for (i, (got, want)) in got.iter().zip(&row[1..]).enumerate() {
+            let want = number(want);
+            let slack = if i < 8 { 2e-3 } else { 2e-2 };
+            let slack = slack + want.abs() * 1e-5;
+            assert!(
+                (got - want).abs() <= slack,
+                "{key} {} value {i}: got {got}, want {want}",
+                row[0]
+            );
+        }
+        if words[0] == "pan" && camera.speed != 1.0 {
+            camera.speed = 1.0;
+        }
+    }
+}
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+}
+
+impl Gpu {
+    fn new() -> Option<Self> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()));
+        let Ok(adapter) = adapter else {
+            eprintln!("skipping: no GPU adapter");
+            return None;
+        };
+        eprintln!("adapter: {:?}", adapter.get_info().name);
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let renderer = Renderer::new(&device);
+        Some(Self {
+            device,
+            queue,
+            renderer,
+        })
+    }
+
+    fn submit(&mut self, frame: &Frame, size: [u32; 2]) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.renderer
+            .render(&self.device, &self.queue, &mut encoder, frame, size);
+        self.queue.submit([encoder.finish()]);
+    }
+
+    fn wait(&self) {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+    }
+
+    fn image(&mut self, frame: &Frame) -> Vec<u8> {
+        self.submit(frame, SIZE);
+        let bytes_per_row = SIZE[0] * 4;
+        assert_eq!(bytes_per_row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(bytes_per_row * SIZE[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let texture = self.renderer.output().unwrap();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        self.wait();
+        let data = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+        save(frame, &data);
+        data
+    }
+}
+
+fn save(frame: &Frame, data: &[u8]) {
+    let Some(dir) = std::env::var_os("VIEWER_DUMP") else {
+        return;
+    };
+    let path = std::path::Path::new(&dir).join(format!("{}.rgba", frame.scene.id));
+    std::fs::write(path, data).unwrap();
+}
+
+fn cells(image: &[u8]) -> Vec<[f32; 3]> {
+    let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+    let (cw, ch) = (w / CELLS[0], h / CELLS[1]);
+    let mut out = vec![[0.0; 3]; CELLS[0] * CELLS[1]];
+    for (i, px) in image.chunks_exact(4).enumerate() {
+        let cell = &mut out[i / w / ch * CELLS[0] + i % w / cw];
+        for k in 0..3 {
+            cell[k] += f32::from(px[k]) / (cw * ch) as f32;
+        }
+    }
+    out
+}
+
+struct Shot {
+    key: String,
+    camera: Camera,
+    selection: Selection,
+}
+
+fn shots(session: &RomSession, level: u16, area: u8) -> Vec<Shot> {
+    let mut selection = Selection::default();
+    let mut camera = Camera::default();
+    let shot = |name: &str, camera: &Camera, selection: &Selection| Shot {
+        key: format!("{level:02X}:{area:02X}:{name}"),
+        camera: camera.clone(),
+        selection: selection.clone(),
+    };
+    let fly = shot("fly", &camera, &selection);
+    camera.set_mode(CameraMode::Look(LookDirection::Top), None);
+    let top = shot("top", &camera, &selection);
+    let id = ObjectRef {
+        area_id: area,
+        ..regular(1)
+    };
+    selection.select(ItemRef::Object(id));
+    let data = *session.object(id).unwrap().data();
+    camera.set_mode(
+        CameraMode::Orbit,
+        Some(OrbitTarget {
+            position: data.position,
+            y_rotation: data.rotation[1],
+        }),
+    );
+    vec![fly, top, shot("orbit", &camera, &selection)]
+}
+
+#[test]
+fn rendered_levels_match_the_original_viewer() {
+    let Some(rom) = fixture() else { return };
+    let Some(mut gpu) = Gpu::new() else { return };
+    let golden = golden();
+    let settings = Settings::default();
+    let mut session = RomSession::open(rom).unwrap();
+    let mut worst: Vec<String> = Vec::new();
+    let mut compared = 0;
+    for key in golden.keys().filter_map(|k| k.strip_prefix("tri:")) {
+        let level = u16::from_str_radix(&key[..2], 16).unwrap();
+        let area = u8::from_str_radix(&key[3..], 16).unwrap();
+        session.load_level(level).unwrap();
+        session.load_area(area).unwrap();
+        let scene = Scene::from_level(session.level().unwrap());
+        let visual = scene.areas[&area].visual.unwrap();
+        assert_eq!(
+            scene.models[visual].triangle_count().to_string(),
+            golden[&format!("tri:{key}")][0]
+        );
+        let scene = Arc::new(scene);
+        for shot in shots(&session, level, area) {
+            let view = projector(
+                &shot.camera,
+                &settings,
+                Vec2::new(SIZE[0] as f32, SIZE[1] as f32),
+            );
+            let frame = frame_for(
+                Some(&session),
+                scene.clone(),
+                &shot.selection,
+                &settings,
+                &view,
+            );
+            let got = cells(&gpu.image(&frame));
+            let want = &golden[&format!("img:{}", shot.key)][0];
+            let want: Vec<[f32; 3]> = (0..got.len())
+                .map(|i| {
+                    [0, 1, 2].map(|k| {
+                        let at = (i * 3 + k) * 2;
+                        f32::from(u8::from_str_radix(&want[at..at + 2], 16).unwrap())
+                    })
+                })
+                .collect();
+            let errors: Vec<f32> = got
+                .iter()
+                .zip(&want)
+                .map(|(g, w)| (0..3).map(|k| (g[k] - w[k]).abs()).sum::<f32>() / 3.0)
+                .collect();
+            let mean = errors.iter().sum::<f32>() / errors.len() as f32;
+            let off = errors.iter().filter(|e| **e > 24.0).count() as f32 / errors.len() as f32;
+            eprintln!(
+                "{}: mean {mean:.2}/255, cells off {:.2}%",
+                shot.key,
+                off * 100.0
+            );
+            if mean > 3.0 || off > 0.02 {
+                worst.push(format!(
+                    "{}: mean {mean:.2}, off {:.2}%",
+                    shot.key,
+                    off * 100.0
+                ));
+            }
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 18);
+    assert!(worst.is_empty(), "{worst:#?}");
+}
+
+#[test]
+fn picking_matches_the_original_color_picking() {
+    let Some(rom) = fixture() else { return };
+    let golden = golden();
+    let settings = Settings::default();
+    let mut session = RomSession::open(rom).unwrap();
+    let mut bad = Vec::new();
+    for key in golden.keys().filter_map(|k| k.strip_prefix("tri:")) {
+        let level = u16::from_str_radix(&key[..2], 16).unwrap();
+        let area = u8::from_str_radix(&key[3..], 16).unwrap();
+        session.load_level(level).unwrap();
+        session.load_area(area).unwrap();
+        let scene = Scene::from_level(session.level().unwrap());
+        for shot in shots(&session, level, area) {
+            let view = projector(
+                &shot.camera,
+                &settings,
+                Vec2::new(SIZE[0] as f32, SIZE[1] as f32),
+            );
+            let want: Vec<usize> = golden[&format!("pick:{}", shot.key)][0]
+                .split(',')
+                .map(|c| c.parse().unwrap())
+                .collect();
+            let mut mismatched = Vec::new();
+            for (i, want) in want.iter().enumerate() {
+                let cell = Vec2::new((i % CELLS[0]) as f32, (i / CELLS[0]) as f32);
+                let pixel = cell * 8.0 + 4.5;
+                let got = pick(&session, &scene, &settings, &view, pixel);
+                let code = got.map_or(0, |id| {
+                    let kind = match id.kind {
+                        ObjectKind::Regular => 1,
+                        ObjectKind::Macro => 2,
+                        ObjectKind::Special => 3,
+                    };
+                    kind * 1000 + id.index
+                });
+                if code != *want {
+                    mismatched.push((i, code, *want));
+                }
+            }
+            let hits = want.iter().filter(|c| **c != 0).count();
+            eprintln!("{}: {hits} hits, {} differ", shot.key, mismatched.len());
+            if mismatched.len() * 200 > want.len() {
+                mismatched.truncate(8);
+                bad.push(format!("{}: {mismatched:?}", shot.key));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn the_placeholder_floor_and_every_render_option_draw() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let settings = Settings::default();
+    let view = projector(
+        &Camera::default(),
+        &settings,
+        Vec2::new(SIZE[0] as f32, SIZE[1] as f32),
+    );
+    let selection = Selection::default();
+    let empty = Arc::new(Scene::empty());
+    let frame = frame_for(None, empty, &selection, &settings, &view);
+    let floor = gpu.image(&frame);
+    let lit = floor
+        .chunks_exact(4)
+        .filter(|p| p[..3] != [0, 0, 0])
+        .count();
+    assert!(lit > 2000, "{lit}");
+
+    let Some(rom) = fixture() else { return };
+    let mut session = RomSession::open(rom).unwrap();
+    session.load_level(0x09).unwrap();
+    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    let mut image = |settings: &Settings| {
+        let frame = frame_for(Some(&session), scene.clone(), &selection, settings, &view);
+        gpu.image(&frame)
+    };
+    let normal = image(&settings);
+    let mut seen = vec![normal];
+    for change in [
+        |s: &mut Settings| s.wireframe = true,
+        |s: &mut Settings| s.backface_culling = true,
+        |s: &mut Settings| s.draw_object_models = false,
+        |s: &mut Settings| s.render_collision_map = true,
+    ] {
+        let mut changed = settings.clone();
+        change(&mut changed);
+        let picture = image(&changed);
+        assert!(!seen.contains(&picture));
+        seen.push(picture);
+    }
+
+    let frame = frame_for(Some(&session), scene.clone(), &selection, &settings, &view);
+    let size = [1920, 1080];
+    gpu.submit(&frame, size);
+    gpu.wait();
+    let start = std::time::Instant::now();
+    const FRAMES: u32 = 30;
+    for _ in 0..FRAMES {
+        let frame = frame_for(Some(&session), scene.clone(), &selection, &settings, &view);
+        gpu.submit(&frame, size);
+        gpu.wait();
+    }
+    let per_frame = start.elapsed() / FRAMES;
+    eprintln!(
+        "1920x1080 frame: {per_frame:?}, {} draws",
+        frame.draws.len()
+    );
+}
+
+fn view(h: &mut Harness) -> (egui::Rect, Projector) {
+    h.frame(Vec::new());
+    let rect = h.state.viewport.rect;
+    let size = Vec2::new(rect.width(), rect.height());
+    (
+        rect,
+        projector(&h.state.viewport.camera, &h.state.settings, size),
+    )
+}
+
+fn on_screen(rect: egui::Rect, view: &Projector, point: Vec3) -> egui::Pos2 {
+    let p = view.project(point).unwrap();
+    rect.min + egui::vec2(p.x, p.y)
+}
+
+fn to_screen(h: &mut Harness, id: ObjectRef) -> egui::Pos2 {
+    let (rect, view) = view(h);
+    let data = *h.state.object(id).unwrap().data();
+    on_screen(rect, &view, Vec3::from(data.position.map(f32::from)))
+}
+
+fn loaded() -> Option<Harness> {
+    let rom = fixture()?;
+    let mut h = Harness::new();
+    h.size = egui::vec2(1280.0, 800.0);
+    assert!(h.state.open_rom(rom));
+    h.state.apply(MenuAction::LoadLevel(0x09));
+    Some(h)
+}
+
+#[test]
+fn clicking_and_dragging_the_gizmo_edits_the_object() {
+    let Some(mut h) = loaded() else { return };
+    let id = regular(1);
+    h.state.select_item(ItemRef::Object(id), false);
+    h.state
+        .viewport
+        .camera
+        .set_mode(CameraMode::Orbit, orbit(&h, id));
+    let at = to_screen(&mut h, id);
+    h.state.selection.clear();
+    h.click_at(at);
+    let Some(ItemRef::Object(picked)) = h.state.selection.primary() else {
+        panic!("nothing picked at {at:?}")
+    };
+    let id = picked;
+    h.state
+        .viewport
+        .camera
+        .set_mode(CameraMode::Orbit, orbit(&h, id));
+    h.state.viewport.camera.set_mode(CameraMode::Fly, None);
+    let before = *h.state.object(id).unwrap().data();
+    let origin = to_screen(&mut h, id);
+
+    h.drag(origin + egui::vec2(0.0, -60.0), egui::vec2(0.0, -50.0));
+    let moved = *h.state.object(id).unwrap().data();
+    assert!(moved.position[1] > before.position[1] + 20, "{moved:?}");
+    assert_eq!(moved.position[0], before.position[0]);
+    assert_eq!(moved.position[2], before.position[2]);
+    let label = h.right_of("Y");
+    let shown = h
+        .visible()
+        .into_iter()
+        .find(|(_, p)| *p == label)
+        .unwrap()
+        .0;
+    assert_eq!(shown, moved.position[1].to_string());
+    assert!(h.state.service.is_dirty());
+
+    h.click("Rotate");
+    let (rect, view) = view(&mut h);
+    let gizmo = quad64_app::panels::viewport::current_gizmo(&h.state, &view).unwrap();
+    let ring = gizmo.handle(1);
+    let free = (0..ring.len())
+        .find(|i| {
+            let p = view.project(ring[*i]).unwrap();
+            gizmo.hit(&view, p) == Some(1)
+        })
+        .unwrap();
+    let from = on_screen(rect, &view, ring[free]);
+    let to = on_screen(rect, &view, ring[(free + 4) % 48]);
+    h.drag(from, to - from);
+    let turned = *h.state.object(id).unwrap().data();
+    assert_eq!(turned.position, moved.position);
+    let delta = (turned.rotation[1] - before.rotation[1]).rem_euclid(360);
+    assert!((15..=40).contains(&delta), "{delta}");
+    assert_eq!(turned.rotation[0], before.rotation[0]);
+
+    h.click("Drop to ground");
+    let dropped = *h.state.object(id).unwrap().data();
+    let session = h.state.service.session().unwrap();
+    let map = &session.level().unwrap().area(1).unwrap().collision;
+    assert_eq!(dropped.position[1], map.drop_to_ground(moved.position));
+
+    let pad = h.position("Move X/Z");
+    h.drag(pad, egui::vec2(10.0, 0.0));
+    let slid = *h.state.object(id).unwrap().data();
+    assert_ne!(slid.position, dropped.position);
+    assert_eq!(slid.position[1], dropped.position[1]);
+}
+
+fn orbit(h: &Harness, id: ObjectRef) -> Option<OrbitTarget> {
+    let data = *h.state.object(id)?.data();
+    Some(OrbitTarget {
+        position: data.position,
+        y_rotation: data.rotation[1],
+    })
+}
+
+#[test]
+fn mouse_and_keyboard_move_the_camera() {
+    let Some(mut h) = loaded() else { return };
+    let empty = view(&mut h).0.left_top() + egui::vec2(30.0, 30.0);
+    let start = h.state.viewport.camera.clone();
+    h.drag(empty, egui::vec2(40.0, -25.0));
+    assert_ne!(h.state.viewport.camera.yaw(), start.yaw());
+    assert_eq!(h.state.viewport.camera.position(), start.position());
+    assert!(!h.state.service.is_dirty());
+    assert_eq!(h.state.viewport.drag, None);
+
+    let before = h.state.viewport.camera.clone();
+    h.modifiers = egui::Modifiers::SHIFT;
+    h.drag(empty, egui::vec2(40.0, -25.0));
+    h.modifiers = egui::Modifiers::NONE;
+    assert_eq!(h.state.viewport.camera.yaw(), before.yaw());
+    assert_ne!(h.state.viewport.camera.position(), before.position());
+
+    for (key, back) in [
+        (egui::Key::W, egui::Key::S),
+        (egui::Key::D, egui::Key::A),
+        (egui::Key::ArrowUp, egui::Key::ArrowDown),
+        (egui::Key::ArrowRight, egui::Key::ArrowLeft),
+    ] {
+        let from = h.state.viewport.camera.position();
+        h.hold(key, 5);
+        let there = h.state.viewport.camera.position();
+        assert!(there.distance(from) > 100.0, "{key:?}");
+        h.hold(back, 5);
+        assert!(h.state.viewport.camera.position().distance(from) < 1.0);
+    }
+
+    let from = h.state.viewport.camera.position();
+    h.scroll(empty, 1.0);
+    let moved = h.state.viewport.camera.position().distance(from);
+    assert!((moved - 180.0).abs() < 2.0, "{moved}");
+
+    h.state.apply(MenuAction::LoadLevel(0x06));
+    let area = h.state.service.area_ids()[1];
+    assert_eq!(area, 2);
+    h.key(egui::Key::Num2);
+    assert_eq!(h.state.service.current_area_id(), Some(2));
+    assert!(matches!(h.state.viewport.drag, None | Some(Drag::Look)));
+    assert_ne!(h.state.viewport.camera.view(), Mat4::IDENTITY);
+}

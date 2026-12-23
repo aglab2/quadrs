@@ -7,6 +7,7 @@ use crate::picker::{Picker, PickerKind};
 use crate::selection::{ItemRef, Selection};
 use crate::service::RomService;
 use crate::settings::{SETTINGS_FILE, Settings, ThemeChoice};
+use crate::viewer::{CameraMode, ViewportState};
 use quad64_sm64::{RomFormat, STARTUP_LEVEL, object_combos_file_name};
 use std::path::{Path, PathBuf};
 
@@ -38,6 +39,7 @@ pub struct AppState {
     pub settings: Settings,
     pub settings_draft: Option<Settings>,
     pub config_dir: Option<PathBuf>,
+    pub viewport: ViewportState,
 }
 
 impl AppState {
@@ -157,6 +159,8 @@ impl AppState {
         self.picker = None;
         self.rename = None;
         self.focus = None;
+        self.viewport.drag = None;
+        self.viewport.pad = None;
     }
 
     fn load_level(&mut self, level_id: u16) -> bool {
@@ -164,6 +168,7 @@ impl AppState {
         match self.service.load_level(level_id) {
             Ok(()) => {
                 self.reset_editing();
+                self.viewport.camera.set_mode(CameraMode::Fly, None);
                 self.status = format!("Loaded {label}");
                 true
             }

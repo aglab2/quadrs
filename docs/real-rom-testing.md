@@ -39,6 +39,21 @@ With no fixtures the ROM-dependent tests print `skipping: ...` and pass, which i
 The cases live in `quad64-sm64/tests/regression/cases.rs` and are shared with the `regression` area of
 `rom_verify`; expected values come from `tools/oracle/regression`.
 
+## 3D viewer (`cargo test --release -p quad64-app --test viewer`)
+
+`golden/render.tsv` comes from the original viewer itself: `tools/oracle/render` compiles every original source
+file and draws with real OpenGL. It holds camera steps, 80x60 downscaled pictures of six levels in three views,
+and the object under each cell according to the original's color picking. It needs an X display:
+
+```bash
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s "-screen 0 1280x800x24" \
+    tools/oracle/gen_golden.sh render baserom.us.z64
+```
+
+Set `ORACLE_PNG=<dir>` to also save the original's full-size pictures. The viewer tests render offscreen and are
+skipped without a GPU adapter or ROM. `WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1` runs them on the CPU renderer.
+These goldens are checked by the app tests, not by `rom_verify`, because the renderer lives in `quad64-app`.
+
 ## Recipe: adding an area (do this in every ticket that extracts data from a ROM)
 
 1. **Oracle.** Create `tools/oracle/<area>/Oracle.cs` with a `Main(string[] args)` that loads `args[0]`

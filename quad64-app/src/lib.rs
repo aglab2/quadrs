@@ -11,6 +11,7 @@ pub mod selection;
 pub mod service;
 pub mod settings;
 pub mod state;
+pub mod viewer;
 
 pub use app::{APP_TITLE, Quad64App, native_options, run};
 pub use editor::Field;

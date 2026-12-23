@@ -1,0 +1,12 @@
+../../../orig/packages/OpenTK.3.0.1/lib/net20/OpenTK.dll
+../../../orig/packages/OpenTK.GLControl.3.0.1/lib/net20/OpenTK.GLControl.dll
+../../../orig/packages/Newtonsoft.Json.13.0.1/lib/net45/Newtonsoft.Json.dll
+System
+System.Core
+System.Data
+System.Drawing
+System.Windows.Forms
+System.Xml
+System.Xml.Linq
+Microsoft.CSharp
+System.Deployment

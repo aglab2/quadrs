@@ -1296,6 +1296,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "glifo"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2514,8 +2523,10 @@ checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 name = "quad64-app"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "dirs",
  "eframe",
+ "glam",
  "pollster",
  "quad64-sm64",
  "rfd",

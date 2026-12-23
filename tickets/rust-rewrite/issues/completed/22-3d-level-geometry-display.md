@@ -4,9 +4,9 @@
 
 **Blocked by:** 21 — 3D renderer foundation; 18 — ROM open + level/area selection UI; 10 — Fast3D parsing
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] GeoLayout tree walked and display-list pointers collected on level load
-- [ ] Fast3D commands translated to draw calls (triangles, textures)
-- [ ] Textures decoded and uploaded to GPU using the texture encode/decode layer
-- [ ] Visual output matches current Quad64 viewer for at least three test levels
+- [x] GeoLayout tree walked and display-list pointers collected on level load
+- [x] Fast3D commands translated to draw calls (triangles, textures)
+- [x] Textures decoded and uploaded to GPU using the texture encode/decode layer
+- [x] Visual output matches current Quad64 viewer for at least three test levels

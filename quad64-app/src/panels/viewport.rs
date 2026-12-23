@@ -1,7 +1,508 @@
-use crate::panels::placeholder;
+use crate::editor::ROTATION_FLAGS;
+use crate::menu::MenuAction;
+use crate::selection::ItemRef;
 use crate::state::AppState;
-use eframe::egui;
+use crate::viewer::gizmo::{Gizmo, GizmoMode, Projector};
+use crate::viewer::gpu::ViewportCallback;
+use crate::viewer::view::{Drag, PadDrag, orbit_target, pick, projector};
+use crate::viewer::{CameraMode, frame_for};
+use eframe::{egui, egui_wgpu};
+use glam::Vec2;
+use quad64_sm64::{ObjectData, ObjectRef};
 
-pub fn show(ui: &mut egui::Ui, _state: &mut AppState) {
-    placeholder(ui, "3D viewport");
+const WHEEL_NOTCH: f32 = 180.0;
+const FLY_SPEED: f32 = 50.0 / 0.010;
+const MAX_STEP_SECONDS: f32 = 0.1;
+const IN_OUT_SPEED: f32 = -10.0;
+const SPEED_RANGE: std::ops::RangeInclusive<f32> = 1.0..=500.0;
+const AXIS_COLORS: [egui::Color32; 3] = [
+    egui::Color32::from_rgb(235, 64, 52),
+    egui::Color32::from_rgb(60, 200, 80),
+    egui::Color32::from_rgb(70, 130, 255),
+];
+const ACTIVE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 230, 80);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pad {
+    MoveXz,
+    MoveY,
+    RotateXz,
+    RotateY,
+}
+
+fn vec2(v: egui::Vec2) -> Vec2 {
+    Vec2::new(v.x, v.y)
+}
+
+pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
+    egui::Panel::bottom("viewport_controls")
+        .resizable(false)
+        .show(ui, |ui| controls(ui, state));
+    let (rect, response) =
+        ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    state.viewport.rect = rect;
+    follow_selection(state);
+    let size = vec2(rect.size());
+    let view = projector(&state.viewport.camera, &state.settings, size);
+    input(ui, state, &response, &view);
+    let view = projector(&state.viewport.camera, &state.settings, size);
+    let scene = state.viewport.scene(&state.service);
+    let frame = frame_for(
+        state.service.session(),
+        scene,
+        &state.selection,
+        &state.settings,
+        &view,
+    );
+    match state.viewport.format {
+        Some(format) => {
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                rect,
+                ViewportCallback {
+                    frame,
+                    rect,
+                    format,
+                },
+            ));
+        }
+        None => {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "3D rendering is unavailable",
+                egui::FontId::default(),
+                ui.visuals().weak_text_color(),
+            );
+        }
+    }
+    let painter = ui.painter_at(rect);
+    if state.viewport.grid && state.service.is_loaded() {
+        grid(&painter, rect, state.viewport.grid_size);
+    }
+    draw_gizmo(ui, &painter, state, &view, &response);
+}
+
+fn grid(painter: &egui::Painter, rect: egui::Rect, lines: u32) {
+    let stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
+    for i in 0..lines {
+        let t = i as f32 / lines as f32;
+        painter.vline(rect.left() + rect.width() * t, rect.y_range(), stroke);
+        painter.hline(rect.x_range(), rect.top() + rect.height() * t, stroke);
+    }
+}
+
+fn follow_selection(state: &mut AppState) {
+    let target = orbit_target(state.service.session(), &state.selection);
+    state.viewport.camera.follow(target);
+}
+
+pub fn current_gizmo(state: &AppState, view: &Projector) -> Option<Gizmo> {
+    let (_, object) = state.primary_object()?;
+    if object.is_read_only() {
+        return None;
+    }
+    let hidden = object.hidden_flags();
+    let enabled = match state.viewport.gizmo {
+        GizmoMode::Move => [true; 3],
+        GizmoMode::Rotate => ROTATION_FLAGS.map(|f| !hidden.contains(f)),
+    };
+    let data = object.data();
+    Some(Gizmo::new(
+        state.viewport.gizmo,
+        data.position,
+        data.rotation,
+        enabled,
+        view,
+    ))
+}
+
+fn draw_gizmo(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    state: &AppState,
+    view: &Projector,
+    response: &egui::Response,
+) {
+    let Some(gizmo) = current_gizmo(state, view) else {
+        return;
+    };
+    let origin = response.rect.min;
+    let active = match &state.viewport.drag {
+        Some(Drag::Gizmo { axis, .. }) => Some(*axis),
+        Some(_) => None,
+        None => response
+            .hover_pos()
+            .and_then(|p| gizmo.hit(view, vec2(p - origin))),
+    };
+    if active.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    for axis in (0..3).filter(|a| gizmo.enabled[*a]) {
+        let points: Option<Vec<egui::Pos2>> = gizmo
+            .handle(axis)
+            .into_iter()
+            .map(|p| view.project(p).map(|p| origin + egui::vec2(p.x, p.y)))
+            .collect();
+        let Some(points) = points else { continue };
+        let color = if active == Some(axis) {
+            ACTIVE_COLOR
+        } else {
+            AXIS_COLORS[axis]
+        };
+        let stroke = egui::Stroke::new(3.0, color);
+        if gizmo.mode == GizmoMode::Move {
+            painter.arrow(points[0], points[1] - points[0], stroke);
+        } else {
+            painter.add(egui::Shape::line(points, stroke));
+        }
+    }
+}
+
+fn select(state: &mut AppState, view: &Projector, pointer: Vec2, extend: bool) {
+    let scene = state.viewport.scene(&state.service);
+    let hit = state
+        .service
+        .session()
+        .and_then(|session| pick(session, &scene, &state.settings, view, pointer));
+    if let Some(id) = hit {
+        state.select_item(ItemRef::Object(id), extend);
+    }
+}
+
+fn input(ui: &egui::Ui, state: &mut AppState, response: &egui::Response, view: &Projector) {
+    let origin = response.rect.min;
+    let modifiers = ui.input(|i| i.modifiers);
+    let pointer = response.interact_pointer_pos().map(|p| vec2(p - origin));
+
+    if response.is_pointer_button_down_on() || response.clicked() {
+        response.request_focus();
+    }
+    if response.clicked() || response.secondary_clicked() {
+        if let Some(pointer) = pointer {
+            select(state, view, pointer, modifiers.command);
+        }
+        return;
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        let press = ui
+            .input(|i| i.pointer.press_origin())
+            .map(|p| vec2(p - origin));
+        let grabbed = press.and_then(|p| {
+            let gizmo = current_gizmo(state, view)?;
+            Some((p, gizmo.mode, gizmo.hit(view, p)?))
+        });
+        state.viewport.drag = Some(match grabbed {
+            Some((last, mode, axis)) => Drag::Gizmo {
+                axis,
+                mode,
+                press: last,
+                last,
+                total: 0.0,
+                start: selected_objects(state),
+            },
+            None if modifiers.shift => Drag::Pan,
+            None => Drag::Look,
+        });
+    }
+    if response.dragged_by(egui::PointerButton::Primary) {
+        drag(state, response.drag_delta(), pointer, modifiers.shift, view);
+    } else {
+        state.viewport.drag = None;
+    }
+    let target = orbit_target(state.service.session(), &state.selection);
+    if response.hovered() {
+        let notch = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+        let scroll = ui.input(|i| i.smooth_scroll_delta().y) / notch;
+        if scroll != 0.0 {
+            state.viewport.camera.advance(scroll * WHEEL_NOTCH, target);
+        }
+    }
+    let nothing_focused = ui.memory(|m| m.focused().is_none());
+    if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    if response.has_focus() || (response.hovered() && nothing_focused) {
+        keyboard(ui, state, modifiers);
+    }
+}
+
+fn keyboard(ui: &egui::Ui, state: &mut AppState, modifiers: egui::Modifiers) {
+    use egui::Key;
+    const AREAS: [Key; 8] = [
+        Key::Num0,
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+    ];
+    let area = ui.input(|i| AREAS.iter().position(|k| i.key_pressed(*k)));
+    if let Some(area) = area.map(|a| a as u8)
+        && state.service.area_ids().contains(&area)
+    {
+        state.apply(MenuAction::LoadArea(area));
+    }
+    if modifiers.any() || state.viewport.camera.mode() != CameraMode::Fly {
+        return;
+    }
+    let (forward, side, seconds) = ui.input(|i| {
+        let down = |keys: [Key; 2]| keys.iter().any(|k| i.key_down(*k));
+        let axis = |plus, minus| {
+            if down(plus) {
+                1.0
+            } else if down(minus) {
+                -1.0
+            } else {
+                0.0
+            }
+        };
+        (
+            axis([Key::W, Key::ArrowUp], [Key::S, Key::ArrowDown]),
+            axis([Key::D, Key::ArrowRight], [Key::A, Key::ArrowLeft]),
+            i.stable_dt.min(MAX_STEP_SECONDS),
+        )
+    });
+    let step = FLY_SPEED * seconds;
+    if forward != 0.0 {
+        state.viewport.camera.advance(forward * step, None);
+    }
+    if side != 0.0 {
+        state.viewport.camera.strafe(side * step);
+    }
+    if forward != 0.0 || side != 0.0 {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn drag(
+    state: &mut AppState,
+    delta: egui::Vec2,
+    pointer: Option<Vec2>,
+    shift: bool,
+    view: &Projector,
+) {
+    let target = orbit_target(state.service.session(), &state.selection);
+    let camera = &mut state.viewport.camera;
+    match &mut state.viewport.drag {
+        None => {}
+        Some(d @ Drag::Look) if shift => {
+            *d = Drag::Pan;
+            camera.drag_pan(delta.x, delta.y, target);
+        }
+        Some(Drag::Look) => camera.drag_look(delta.x, delta.y, target),
+        Some(Drag::Pan) => camera.drag_pan(delta.x, delta.y, target),
+        Some(Drag::Gizmo { .. }) => {
+            if let Some(pointer) = pointer {
+                drag_gizmo(state, view, pointer);
+            }
+        }
+    }
+}
+
+fn drag_gizmo(state: &mut AppState, view: &Projector, pointer: Vec2) {
+    let Some(gizmo) = current_gizmo(state, view) else {
+        return;
+    };
+    let Some(Drag::Gizmo {
+        axis,
+        mode,
+        press,
+        last,
+        total,
+        start,
+    }) = &mut state.viewport.drag
+    else {
+        return;
+    };
+    *total += gizmo.delta(*axis, view, *press, *last, pointer);
+    *last = pointer;
+    let (axis, mode, total, start) = (*axis, *mode, *total, start.clone());
+    let mut amount = [0.0; 3];
+    amount[axis] = total;
+    match mode {
+        GizmoMode::Move => state.move_objects(&start, amount),
+        GizmoMode::Rotate => state.rotate_objects(&start, amount),
+    }
+    if mode == GizmoMode::Move && axis != 1 && state.viewport.keep_on_ground {
+        state.drop_to_ground();
+    }
+}
+
+fn selected_objects(state: &AppState) -> Vec<(ObjectRef, ObjectData)> {
+    state
+        .selection
+        .objects()
+        .filter_map(|id| Some((id, *state.object(id)?.data())))
+        .collect()
+}
+
+fn camera_plane(yaw: f32, dx: f32, dy: f32, speed: f32) -> [f32; 2] {
+    let (yaw, side) = (yaw as f64, yaw as f64 + std::f64::consts::FRAC_PI_2);
+    let (mx, my) = (dx * speed, -dy * speed);
+    let part = |forward: f64, sideways: f64| {
+        -(forward as f32 * my).trunc() - (sideways as f32 * mx).trunc()
+    };
+    [part(yaw.sin(), side.sin()), part(-yaw.cos(), -side.cos())]
+}
+
+fn pad(ui: &mut egui::Ui, state: &mut AppState, enabled: bool, label: &str, kind: Pad) {
+    let button = egui::Button::new(label).sense(egui::Sense::drag());
+    let response = ui
+        .add_enabled(enabled, button)
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text("Drag to change the selected objects");
+    if response.drag_started() {
+        state.viewport.pad = Some(PadDrag {
+            offset: Vec2::ZERO,
+            start: selected_objects(state),
+        });
+    }
+    if !response.dragged() {
+        return;
+    }
+    let Some(drag) = &mut state.viewport.pad else {
+        return;
+    };
+    drag.offset += vec2(response.drag_delta());
+    let PadDrag { offset, start } = drag.clone();
+    let speed = state.viewport.object_speed;
+    let yaw = state.viewport.camera.yaw();
+    match kind {
+        Pad::MoveXz => {
+            let [x, z] = camera_plane(yaw, offset.x, offset.y, 30.0 * speed);
+            state.move_objects(&start, [x, 0.0, z]);
+            if state.viewport.keep_on_ground {
+                state.drop_to_ground();
+            }
+        }
+        Pad::MoveY => state.move_objects(&start, [0.0, -30.0 * offset.y * speed, 0.0]),
+        Pad::RotateXz => {
+            let [x, z] = camera_plane(yaw, offset.x, offset.y, 0.5 * speed);
+            state.rotate_objects(&start, [x, 0.0, z]);
+        }
+        Pad::RotateY => state.rotate_objects(&start, [0.0, -offset.y * speed, 0.0]),
+    }
+}
+
+fn camera_pad(ui: &mut egui::Ui, label: &str) -> egui::Vec2 {
+    let button = egui::Button::new(label).sense(egui::Sense::drag());
+    let response = ui.add(button).on_hover_cursor(egui::CursorIcon::Grab);
+    if response.dragged() {
+        response.drag_delta()
+    } else {
+        egui::Vec2::ZERO
+    }
+}
+
+fn speed_slider(ui: &mut egui::Ui, label: &str, speed: &mut f32) {
+    let mut percent = *speed * 100.0;
+    ui.spacing_mut().slider_width = 70.0;
+    ui.label(label);
+    let slider = egui::Slider::new(&mut percent, SPEED_RANGE)
+        .logarithmic(true)
+        .fixed_decimals(0)
+        .suffix("%");
+    if ui.add(slider).changed() {
+        *speed = percent / 100.0;
+    }
+}
+
+fn controls(ui: &mut egui::Ui, state: &mut AppState) {
+    let target = orbit_target(state.service.session(), &state.selection);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Camera Mode:");
+        let mut mode = state.viewport.camera.mode();
+        egui::ComboBox::from_id_salt("camera_mode")
+            .width(70.0)
+            .selected_text(mode.label())
+            .show_ui(ui, |ui| {
+                for option in CameraMode::all() {
+                    ui.selectable_value(&mut mode, option, option.label());
+                }
+            });
+        if mode != state.viewport.camera.mode() {
+            state.viewport.camera.set_mode(mode, target);
+        }
+        speed_slider(ui, "Cam spd:", &mut state.viewport.camera.speed);
+        ui.label("Move Camera:");
+        let pan = camera_pad(ui, "Pan");
+        if pan != egui::Vec2::ZERO {
+            state.viewport.camera.drag_pan(pan.x, pan.y, target);
+        }
+        let depth = camera_pad(ui, "In/Out").y;
+        if depth != 0.0 {
+            state.viewport.camera.advance(depth * IN_OUT_SPEED, target);
+        }
+        ui.checkbox(&mut state.viewport.grid, "Grid");
+        ui.add_enabled(
+            state.viewport.grid,
+            egui::DragValue::new(&mut state.viewport.grid_size).range(2..=100),
+        );
+        if let Some(area) = state.service.current_area_id() {
+            let scene = state.viewport.scene(&state.service);
+            let triangles = scene
+                .areas
+                .get(&area)
+                .and_then(|a| scene.models.get(a.visual?))
+                .map_or(0, |m| m.triangle_count());
+            ui.weak(triangle_text(triangles));
+        }
+    });
+    let editable = state
+        .primary_object()
+        .is_some_and(|(_, object)| !object.is_read_only());
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Gizmo:");
+        for mode in GizmoMode::ALL {
+            ui.selectable_value(&mut state.viewport.gizmo, mode, mode.label());
+        }
+        ui.separator();
+        ui.label("Object:");
+        pad(ui, state, editable, "Move X/Z", Pad::MoveXz);
+        pad(ui, state, editable, "Move Y", Pad::MoveY);
+        pad(ui, state, editable, "Rotate X/Z", Pad::RotateXz);
+        pad(ui, state, editable, "Rotate Y", Pad::RotateY);
+        speed_slider(ui, "Move speed:", &mut state.viewport.object_speed);
+        if ui
+            .add_enabled(editable, egui::Button::new("Drop to ground"))
+            .clicked()
+        {
+            state.drop_to_ground();
+        }
+        ui.checkbox(&mut state.viewport.keep_on_ground, "Keep on ground");
+    });
+}
+
+pub fn triangle_text(count: usize) -> String {
+    format!("Area Triangle Count: {count}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_motion_follows_the_camera_like_the_original() {
+        let [x, z] = camera_plane(0.0, 0.0, 10.0, 30.0);
+        assert_eq!((x, z), (0.0, -300.0));
+        let [x, z] = camera_plane(0.0, 10.0, 0.0, 30.0);
+        assert_eq!((x, z), (-300.0, 0.0));
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let [x, z] = camera_plane(quarter, 0.0, 10.0, 30.0);
+        assert_eq!((x, z), (300.0, 0.0));
+    }
 }

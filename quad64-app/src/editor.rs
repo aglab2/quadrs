@@ -185,6 +185,56 @@ impl AppState {
         self.report(result)
     }
 
+    fn place(
+        &mut self,
+        start: &[(ObjectRef, ObjectData)],
+        mut change: impl FnMut(&ObjectData, &mut ObjectData, ObjectFlags),
+    ) {
+        self.update_objects(|id, object| {
+            let Some((_, from)) = start.iter().find(|(s, _)| *s == id) else {
+                return false;
+            };
+            let hidden = object.hidden_flags();
+            change(from, object.data_mut(), hidden);
+            true
+        });
+    }
+
+    pub fn move_objects(&mut self, start: &[(ObjectRef, ObjectData)], amount: [f32; 3]) {
+        self.place(start, |from, data, _| {
+            for (i, d) in amount.into_iter().enumerate() {
+                data.position[i] = from.position[i].wrapping_add(d as i32 as i16);
+            }
+        });
+    }
+
+    pub fn rotate_objects(&mut self, start: &[(ObjectRef, ObjectData)], amount: [f32; 3]) {
+        self.place(start, |from, data, hidden| {
+            for (i, d) in amount.into_iter().enumerate() {
+                let turned = i32::from(from.rotation[i]) + d as i32;
+                if d as i32 != 0 && !hidden.contains(ROTATION_FLAGS[i]) {
+                    data.rotation[i] = turned.rem_euclid(360) as i16;
+                } else {
+                    data.rotation[i] = from.rotation[i];
+                }
+            }
+        });
+    }
+
+    pub fn drop_to_ground(&mut self) {
+        let Some(map) = self.service.session().and_then(|s| {
+            let level = s.level().ok()?;
+            Some(level.area(level.current_area_id())?.collision.clone())
+        }) else {
+            return;
+        };
+        self.update_objects(|_, object| {
+            let data = object.data_mut();
+            data.position[1] = map.drop_to_ground(data.position);
+            true
+        });
+    }
+
     pub fn commit_object(&mut self, before: &ObjectData, after: &ObjectData) -> bool {
         self.update_objects(|id, object| {
             let mut after = *after;

@@ -24,6 +24,7 @@ impl Quad64App {
                 adapter: info.name,
             }
         });
+        state.viewport.format = cc.wgpu_render_state.as_ref().map(|rs| rs.target_format);
         match &state.renderer {
             Some(r) => eprintln!("renderer: wgpu {} ({})", r.backend, r.adapter),
             None => eprintln!("renderer: wgpu render state unavailable"),
