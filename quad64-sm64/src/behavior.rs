@@ -47,6 +47,16 @@ pub enum BehaviorCommandKind {
         field: u8,
         value: u16,
     },
+    Delay {
+        frames: u16,
+    },
+    OrLong {
+        field: u8,
+        value: u32,
+    },
+    SpawnWaterDroplet {
+        params: u32,
+    },
     BitClear {
         field: u8,
         value: u16,
@@ -185,6 +195,7 @@ pub struct BehaviorCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BehaviorScript {
+    pub decomp: bool,
     pub address: u32,
     pub commands: Vec<BehaviorCommand>,
 }
@@ -379,7 +390,44 @@ pub fn decode_behavior_command(bytes: &[u8]) -> Result<BehaviorCommandKind> {
     })
 }
 
+pub fn decomp_behavior_command_length(opcode: u8) -> usize {
+    match opcode {
+        0x0C | 0x13 | 0x37 => 0x04,
+        0x12 | 0x14..=0x18 | 0x31 | 0x33 => 0x08,
+        _ => behavior_command_length(opcode),
+    }
+}
+
+pub fn decode_decomp_behavior_command(bytes: &[u8]) -> Result<BehaviorCommandKind> {
+    use BehaviorCommandKind as K;
+    let a = Args(bytes);
+    let kernel_address = || a.u32(0).map(|w| 0x8000_0000 | (w & 0x00FF_FFFF));
+    Ok(match a.u8(0)? {
+        0x01 => K::Delay { frames: a.u16(2)? },
+        0x0C => K::CallNative {
+            function: kernel_address()?,
+        },
+        0x12 => K::OrLong {
+            field: a.u8(1)?,
+            value: a.u32(4)?,
+        },
+        opcode @ 0x13..=0x18 => {
+            let mut vanilla = bytes.to_vec();
+            vanilla[0] = opcode - 1;
+            decode_behavior_command(&vanilla)?
+        }
+        0x37 => K::SpawnWaterDroplet {
+            params: kernel_address()?,
+        },
+        _ => decode_behavior_command(bytes)?,
+    })
+}
+
 impl BehaviorCommandKind {
+    fn ends_decomp_script(&self) -> bool {
+        !matches!(self, Self::EndRepeat) && (self.ends_script() || matches!(self, Self::Deactivate))
+    }
+
     pub fn ends_script(&self) -> bool {
         use BehaviorCommandKind as K;
         matches!(
@@ -415,6 +463,11 @@ impl BehaviorCommandKind {
             K::AddInt { field, value } => format!("Add {value} to the value at obj->_0x{}", f(field)),
             K::SetInt { field, value } => format!("(Set value) obj->_0x{} = {value}", f(field)),
             K::OrInt { field, value } => format!("(Set bits) obj->_0x{} |= 0x{value:04X}", f(field)),
+            K::Delay { frames } => format!("Wait for {frames} frames"),
+            K::OrLong { field, value } => format!("(Set bits) obj->_0x{} |= 0x{value:08X}", f(field)),
+            K::SpawnWaterDroplet { params } => {
+                format!("Spawn water droplet with parameters at 0x{params:08X}")
+            }
             K::BitClear { field, value } => {
                 format!("(Clear bits) obj->_0x{} &= (0x{value:04X} ^ 0xFFFF)", f(field))
             }
@@ -522,7 +575,11 @@ pub fn parse_behavior_script(banks: &SegmentBanks, address: u32) -> Result<Behav
     let mut commands = Vec::new();
     let (segment, offset) = split_segmented(address);
     parse_into(banks, segment, offset, &mut commands, 0)?;
-    Ok(BehaviorScript { address, commands })
+    Ok(BehaviorScript {
+        decomp: banks.decomp().is_some(),
+        address,
+        commands,
+    })
 }
 
 fn parse_into(
@@ -550,9 +607,19 @@ fn parse_into(
             offset: start,
             len: 1,
         })?;
-        let len = behavior_command_length(opcode);
+        let decomp = banks.decomp().is_some();
+        let len = if decomp {
+            decomp_behavior_command_length(opcode)
+        } else {
+            behavior_command_length(opcode)
+        };
         let bytes = data[start..(start + len).min(data.len())].to_vec();
-        let kind = decode_behavior_command(&bytes).map_err(|_| {
+        let decoded = if decomp {
+            decode_decomp_behavior_command(&bytes)
+        } else {
+            decode_behavior_command(&bytes)
+        };
+        let kind = decoded.map_err(|_| {
             Quad64CoreError::InvalidData(format!(
                 "behavior command 0x{opcode:02X} at 0x{segment:02X}{offset:06X} is truncated to {} bytes",
                 bytes.len()
@@ -566,9 +633,21 @@ fn parse_into(
         });
         if let Some(target) = kind.jump_target() {
             let (seg, off) = split_segmented(target);
+            if decomp && out.iter().any(|c| c.seg_address == target) {
+                if kind.ends_script() {
+                    return Ok(());
+                }
+                offset += len as u32;
+                continue;
+            }
             parse_into(banks, seg, off, out, depth + 1)?;
         }
-        if kind.ends_script() {
+        let ends = if decomp {
+            kind.ends_decomp_script()
+        } else {
+            kind.ends_script()
+        };
+        if ends {
             return Ok(());
         }
         offset += len as u32;
@@ -659,5 +738,40 @@ mod tests {
     fn recursive_call_is_bounded() {
         let data = vec![0x02, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00];
         assert!(parse_behavior_script(&banks_with(data), 0x1300_0000).is_err());
+    }
+
+    #[test]
+    fn decomp_opcodes_are_shifted() {
+        use BehaviorCommandKind as K;
+        let decode = |raw: &[u8]| {
+            assert_eq!(decomp_behavior_command_length(raw[0]), raw.len());
+            decode_decomp_behavior_command(raw).unwrap()
+        };
+        assert_eq!(
+            decode(&[0x0C, 0x30, 1, 2]),
+            K::CallNative {
+                function: 0x8030_0102
+            }
+        );
+        assert_eq!(
+            decode(&[0x12, 1, 0, 0, 0, 1, 0, 2]),
+            K::OrLong {
+                field: 1,
+                value: 0x1_0002
+            }
+        );
+        assert_eq!(decode(&[0x13, 1, 0, 2]), K::BitClear { field: 1, value: 2 });
+        assert_eq!(
+            decode(&[0x18, 1, 0, 2, 0, 3, 0, 0]),
+            K::AddIntRandRshift {
+                field: 1,
+                min: 2,
+                shift: 3
+            }
+        );
+        assert_eq!(
+            decode(&[0x33, 1, 0, 0, 0, 0, 0, 4]),
+            K::ParentBitClear { field: 1, value: 4 }
+        );
     }
 }

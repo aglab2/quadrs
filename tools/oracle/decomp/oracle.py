@@ -10,7 +10,7 @@ import pathlib
 import subprocess
 import sys
 
-from levels import level_rows
+from levels import behavior_rows, level_rows
 
 
 def symbols(elf):
@@ -48,6 +48,8 @@ def main():
         row(f"block:{at:08X}", len(plain), hashlib.sha1(plain).hexdigest(), name)
 
     for fields in level_rows(build.parent.parent, build, sym):
+        row(*fields)
+    for fields in behavior_rows(build.parent.parent, build, sym):
         row(*fields)
 
 

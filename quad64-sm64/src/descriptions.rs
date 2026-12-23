@@ -353,6 +353,73 @@ pub fn describe_geo_command(command: &[u8]) -> String {
     geo_text(command).unwrap_or_else(|| UNKNOWN.into())
 }
 
+pub fn describe_decomp_geo_command(command: &[u8]) -> String {
+    decomp_geo_text(command)
+        .or_else(|| geo_text(command))
+        .unwrap_or_else(|| UNKNOWN.into())
+}
+
+fn decomp_geo_text(c: &[u8]) -> Option<String> {
+    let opcode = byte(c, 0)?;
+    let vec3 = |o| {
+        Some(format!(
+            "({},{},{})",
+            short(c, o)?,
+            short(c, o + 2)?,
+            short(c, o + 4)?
+        ))
+    };
+    let text = match opcode {
+        0x06 => format!("Use as view {}", half(c, 2)?),
+        0x07 => format!(
+            "Update node flags (operation = {}, bits = 0x{:04X})",
+            byte(c, 1)?,
+            half(c, 2)?
+        ),
+        0x09 => format!("Set orthographic projection (scale = {}%)", short(c, 2)?),
+        0x0F => format!(
+            "Set camera (type = {}, position = {}, focus = {}, calls ASM function 0x{:08X})",
+            half(c, 2)?,
+            vec3(4)?,
+            vec3(10)?,
+            word(c, 16)?
+        ),
+        0x10 => match (byte(c, 1)? & 0x70) >> 4 {
+            0 => format!("Translate by {} and rotate by {}", vec3(4)?, vec3(10)?),
+            1 => format!("Translate by {}", vec3(2)?),
+            2 => format!("Rotate by {}", vec3(2)?),
+            _ => format!("Rotate by (0,{},0)", short(c, 2)?),
+        },
+        0x11 => format!("Translate by {}", vec3(2)?),
+        0x12 => format!("Rotate by {}", vec3(2)?),
+        0x13 => format!(
+            "Load display list 0x{:08X} into layer {} and offset position by {}",
+            word(c, 8)?,
+            byte(c, 1)?,
+            vec3(2)?
+        ),
+        0x14 => format!("Billboard model offset by {}", vec3(4)?),
+        0x1B => format!("Copy view {}", half(c, 2)?),
+        0x1C => format!(
+            "Draw held object offset by {}, calls ASM function 0x{:08X}",
+            vec3(2)?,
+            word(c, 8)?
+        ),
+        0x1D => geo_text(c)?,
+        _ => return None,
+    };
+    let attached = matches!(opcode, 0x10 | 0x11 | 0x12 | 0x14 | 0x1D) && byte(c, 1)? & 0x80 != 0;
+    Some(if attached {
+        format!(
+            "{text}; load display list 0x{:08X} into layer {}",
+            word(c, c.len() - 4)?,
+            c[1] & 0xF
+        )
+    } else {
+        text
+    })
+}
+
 fn geo_text(c: &[u8]) -> Option<String> {
     let fixed = |s: &str| Some(s.to_string());
     let doubled = |o| half(c, o).map(|v| v.wrapping_mul(2) as i16);

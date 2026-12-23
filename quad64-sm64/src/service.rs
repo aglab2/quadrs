@@ -1,7 +1,8 @@
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
 use crate::descriptions::{
-    LevelScriptDescriber, describe_fast3d_command, describe_geo_command, format_command_bytes,
+    LevelScriptDescriber, describe_decomp_geo_command, describe_fast3d_command,
+    describe_geo_command, format_command_bytes,
 };
 use crate::fast3d::{DisplayList, LevelModel, ModelSource, parse_level_models};
 use crate::geolayout::{GeoLayout, GeoSource};
@@ -325,6 +326,8 @@ pub struct DumpEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptDump {
     pub kind: ScriptKind,
+    #[serde(default)]
+    pub decomp: bool,
     pub entries: Vec<DumpEntry>,
 }
 
@@ -354,6 +357,7 @@ impl ScriptDump {
         let mut describer = LevelScriptDescriber::for_script(script);
         Self {
             kind: ScriptKind::LevelScript,
+            decomp: script.decomp,
             entries: script
                 .flatten()
                 .into_iter()
@@ -371,8 +375,14 @@ impl ScriptDump {
     }
 
     pub fn from_geo_layout(layout: &GeoLayout) -> Self {
+        let describe = if layout.decomp {
+            describe_decomp_geo_command
+        } else {
+            describe_geo_command
+        };
         Self {
             kind: ScriptKind::GeoLayout,
+            decomp: layout.decomp,
             entries: layout
                 .flatten()
                 .into_iter()
@@ -380,7 +390,7 @@ impl ScriptDump {
                     seg_address: n.seg_address,
                     rom_address: n.rom_address,
                     bytes: n.command.raw().to_vec(),
-                    description: describe_geo_command(n.command.raw()),
+                    description: describe(n.command.raw()),
                 })
                 .collect(),
         }
@@ -389,6 +399,7 @@ impl ScriptDump {
     pub fn from_display_list(display_list: &DisplayList) -> Self {
         Self {
             kind: ScriptKind::Fast3D,
+            decomp: false,
             entries: display_list
                 .flatten()
                 .into_iter()
@@ -405,6 +416,7 @@ impl ScriptDump {
     pub fn from_behavior(script: &BehaviorScript) -> Self {
         Self {
             kind: ScriptKind::Behavior,
+            decomp: script.decomp,
             entries: script
                 .commands
                 .iter()
@@ -454,7 +466,13 @@ impl ScriptDump {
                 let opcode = e.bytes.first().copied().unwrap_or(0);
                 indent += self.indent_delta(opcode, indent.max(0) as usize);
             }
-            out.push_str(&format_command_bytes(self.kind, &e.bytes, options.format));
+            let grouped = format_command_bytes(self.kind, &e.bytes, options.format);
+            let digits = grouped.bytes().filter(|b| *b != b' ').count();
+            if self.decomp && digits != e.bytes.len() * 2 {
+                out.push_str(&format_command_bytes(self.kind, &e.bytes, false));
+            } else {
+                out.push_str(&grouped);
+            }
             if options.comments {
                 let _ = write!(out, "// {}", e.description);
             }
@@ -1190,6 +1208,7 @@ mod tests {
     fn dump_render_follows_original_layout() {
         let dump = ScriptDump {
             kind: ScriptKind::GeoLayout,
+            decomp: false,
             entries: vec![
                 DumpEntry {
                     seg_address: 0x0E00_0000,

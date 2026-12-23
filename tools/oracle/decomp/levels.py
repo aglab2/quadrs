@@ -9,6 +9,8 @@ import hashlib
 import re
 import subprocess
 
+from scripts import GEO_MACROS, behavior_lines, behavior_text, geo_lines
+
 DEFINES = [
     "VERSION_US=1", "F3DZEX_NON_GBI_2=1", "F3DEX_GBI_2=1", "F3DEX_GBI_SHARED=1", "NO_ERRNO_H=1",
     "_FINALROM=1", "NDEBUG=1", "LZ4T=1", "TARGET_N64", "_LANGUAGE_C", "N_AUDIO=1", "EEP=1", "EEP4K=1",
@@ -21,8 +23,17 @@ MACROS = {
     "SPECIAL_OBJECT": 4, "SPECIAL_OBJECT_WITH_YAW": 5, "SPECIAL_OBJECT_WITH_YAW_AND_PARAM": 6,
     "COL_VERTEX": 3, "COL_TRI_INIT": 2, "COL_TRI": 3, "COL_TRI_SPECIAL": 4,
 }
+MACROS |= {name: len(spec[1]) for name, spec in GEO_MACROS.items()}
 OBJECT_FIELDS = 10
 ALL_ACTS = 0x3F
+
+
+def printing_macros(macros):
+    lines = []
+    for name, count in macros.items():
+        args = [f"a{i}" for i in range(count)]
+        lines += [f"#undef {name}", f"#define {name}({','.join(args)}) @{name};{';'.join(args)}@"]
+    return lines
 
 
 def wrapper(sources):
@@ -30,19 +41,17 @@ def wrapper(sources):
         '#include <ultra64.h>', '#include "sm64.h"', '#include "level_commands.h"',
         '#include "level_misc_macros.h"', '#include "surface_terrains.h"', '#include "model_ids.h"',
         '#include "macro_preset_names.h"', '#include "special_preset_names.h"',
-        '#include "special_presets.h"', '#include "macro_presets.h"',
+        '#include "special_presets.h"', '#include "macro_presets.h"', '#include "geo_commands.h"',
     ]
-    for name, count in MACROS.items():
-        args = [f"a{i}" for i in range(count)]
-        lines += [f"#undef {name}", f"#define {name}({','.join(args)}) @{name};{';'.join(args)}@"]
+    lines += printing_macros(MACROS)
     return "\n".join(lines + [f'#include "{s}"' for s in sources]) + "\n"
 
 
-def preprocess(tree, build, sources):
+def preprocess(tree, build, sources, text=None):
     includes = ["include/n64", "include", build, build / "include", "src", ".", "include/hvqm", "include/libc"]
     command = ["gcc", "-E", "-P", "-nostdinc", "-x", "c", "-Wno-trigraphs", "-w"]
     command += [f"-I{i}" for i in includes] + [f"-D{d}" for d in DEFINES] + ["-"]
-    out = subprocess.run(command, input=wrapper(sources), cwd=tree, check=True, capture_output=True, text=True)
+    out = subprocess.run(command, input=text or wrapper(sources), cwd=tree, check=True, capture_output=True, text=True)
     return out.stdout
 
 
@@ -63,7 +72,8 @@ class Source:
         self.macro = self.table(text, "MacroObjectPresets")
 
     def table(self, text, name):
-        body = re.search(name + r"\s*\[\]\s*=\s*\{(.*?)\};", text, re.S).group(1)
+        found = re.search(name + r"\s*\[\]\s*=\s*\{(.*?)\};", text, re.S)
+        body = found.group(1) if found else ""
         return [[self.value(v) for v in row.split(",")] for row in re.findall(r"\{([^}]*)\}", body)]
 
     def value(self, expression):
@@ -88,6 +98,7 @@ class Walk:
         self.areas = {}
         self.area = None
         self.models = {}
+        self.geo = {}
 
     def run(self, name):
         for command, *args in self.s.arrays[name]:
@@ -101,10 +112,12 @@ class Walk:
             self.area = self.areas.setdefault(
                 v(args[0]), {k: [] for k in ("obj", "macro", "special", "warp", "tri", "vtx")})
             self.area["geo"] = v(args[1])
+            self.geo[f"A{v(args[0]):02X}"] = args[1].strip()
         elif command == "END_AREA":
             self.area = None
         elif command.startswith("LOAD_MODEL"):
             self.models[v(args[0])] = v(args[1])
+            self.geo[f"M{v(args[0]):04X}"] = args[1].strip()
         elif command.startswith("OBJECT"):
             n = [v(a) for a in args] + [ALL_ACTS] * (OBJECT_FIELDS - len(args))
             fields = [u(n[-1], 8), u(n[0], 16)] + [u(i, 16) for i in n[1:7]] + [u(n[7], 32), u(n[8], 32)]
@@ -145,20 +158,35 @@ class Walk:
 def level_rows(tree, build, symbols):
     table = (tree / "levels/level_defines.h").read_text()
     levels = re.findall(r'^DEFINE_LEVEL\(\s*"[^"]*",\s*(\w+),\s*\w+,\s*(\w+)', table, re.M)
+    geo = sorted(str(p.relative_to(tree)) for p in tree.glob("actors/*_geo.c"))
+    models = [p for p in tree.glob("actors/*.c") if not p.name.endswith("_geo.c")]
+    geo += [f"actors/{name}" for p in models for name in re.findall(r'#include "(\S+/geo\.inc\.c)"', p.read_text())]
     for level, folder in levels:
         sources = ["levels/scripts.c", f"levels/{folder}/script.c"]
         if (tree / f"levels/{folder}/leveldata.c").exists():
             sources.append(f"levels/{folder}/leveldata.c")
-        source = Source(preprocess(tree, build, sources), symbols)
+        if (tree / f"levels/{folder}/geo.c").exists():
+            sources.append(f"levels/{folder}/geo.c")
+        source = Source(preprocess(tree, build, sources + geo), symbols)
         walk = Walk(source)
         walk.run("level_main_scripts_entry")
         walk.run(next(n for n in source.arrays if re.fullmatch(r"level_\w+_entry", n) and n != "level_main_scripts_entry"))
         key = f"{source.names[level]:02X}"
         yield [f"level:{key}", folder, ",".join(f"{a:02X}" for a in sorted(walk.areas)),
                *digest([f"{m:04X} {walk.models[m]:08X}" for m in sorted(walk.models)])]
+        for model, name in walk.geo.items():
+            if name in source.arrays:
+                yield [f"geo:{key}:{model}", name, *digest(geo_lines(source, name))]
         for area, data in sorted(walk.areas.items()):
             row = [f"area:{key}:{area:02X}", u(data["geo"], 32)]
             for part in ("obj", "macro", "special", "warp", "vtx", "tri"):
                 values = sorted(data[part]) if part == "warp" else data[part]
                 row += digest(values)
             yield row
+
+
+def behavior_rows(tree, build, symbols):
+    source = Source(preprocess(tree, build, [], behavior_text(tree, printing_macros)), symbols)
+    for name in source.arrays:
+        if name.startswith("bhv"):
+            yield [f"bhv:{symbols[name]:08X}", name, *digest(list(behavior_lines(source, name)))]

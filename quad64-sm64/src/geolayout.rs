@@ -53,6 +53,10 @@ pub enum GeoCommandKind {
         layer: u8,
         translation: [i16; 3],
     },
+    Rotate {
+        layer: u8,
+        rotation: [i16; 3],
+    },
     DisplayListWithOffset {
         layer: u8,
         translation: [i16; 3],
@@ -107,6 +111,28 @@ pub fn geo_command_length(opcode: u8) -> usize {
     }
 }
 
+const ATTACHED_DISPLAY_LIST: u8 = 0x80;
+const LAYER_MASK: u8 = 0x0F;
+
+pub fn decomp_geo_command_length(opcode: u8, params: u8) -> usize {
+    let base = match opcode {
+        0x0A => return if params == 0 { 0x08 } else { 0x0C },
+        0x10 => match (params & 0x70) >> 4 {
+            0 => 0x10,
+            1 | 2 => 0x08,
+            _ => 0x04,
+        },
+        0x11 | 0x12 | 0x1D => 0x08,
+        0x14 => 0x10,
+        _ => return geo_command_length(opcode),
+    };
+    if params & ATTACHED_DISPLAY_LIST != 0 {
+        base + 4
+    } else {
+        base
+    }
+}
+
 fn is_typed(opcode: u8) -> bool {
     matches!(
         opcode,
@@ -132,6 +158,7 @@ impl GeoCommandKind {
             Switch { .. } => 0x0E,
             TranslateRotate { .. } => 0x10,
             Translate { .. } => 0x11,
+            Rotate { .. } => 0x12,
             DisplayListWithOffset { .. } => 0x13,
             Billboard { .. } => 0x14,
             DisplayList { .. } => 0x15,
@@ -159,6 +186,69 @@ impl GeoCommandKind {
                 layer,
                 display_list,
             } => Some((*layer, *display_list)),
+            _ => None,
+        }
+    }
+
+    fn decode_decomp(cmd: &[u8]) -> Self {
+        use GeoCommandKind::*;
+        let (opcode, params) = (cmd[0], cmd.get(1).copied().unwrap_or(0));
+        if cmd.len() < decomp_geo_command_length(opcode, params) {
+            return Unknown {
+                opcode,
+                data: cmd[1..].to_vec(),
+            };
+        }
+        let layer = params & LAYER_MASK;
+        let i16_at = |o: usize| i16::from_be_bytes([cmd[o], cmd[o + 1]]);
+        let vec3 = |o: usize| [i16_at(o), i16_at(o + 2), i16_at(o + 4)];
+        match opcode {
+            0x0A => CameraFrustum {
+                fov: i16_at(2),
+                near: i16_at(4),
+                far: i16_at(6),
+                function: trailing_address(cmd, 8).unwrap_or(0),
+            },
+            0x10 => match (params & 0x70) >> 4 {
+                0 => TranslateRotate {
+                    layer,
+                    translation: vec3(4),
+                    rotation: vec3(10),
+                },
+                1 => Translate {
+                    layer,
+                    translation: vec3(2),
+                },
+                2 => Rotate {
+                    layer,
+                    rotation: vec3(2),
+                },
+                _ => Rotate {
+                    layer,
+                    rotation: [0, i16_at(2), 0],
+                },
+            },
+            0x11 => Translate {
+                layer,
+                translation: vec3(2),
+            },
+            0x12 => Rotate {
+                layer,
+                rotation: vec3(2),
+            },
+            0x14 => Billboard {
+                layer,
+                translation: vec3(4),
+            },
+            _ => Self::decode(cmd),
+        }
+    }
+
+    fn translation(&self) -> Option<[i16; 3]> {
+        match self {
+            Self::TranslateRotate { translation, .. }
+            | Self::Translate { translation, .. }
+            | Self::Billboard { translation, .. } => Some(*translation),
             _ => None,
         }
     }
@@ -256,9 +346,16 @@ impl GeoCommandKind {
     }
 }
 
+fn trailing_address(cmd: &[u8], at: usize) -> Option<u32> {
+    cmd.get(at..at + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeoCommand {
     pub kind: GeoCommandKind,
+    #[serde(default)]
+    pub attached_display_list: Option<u32>,
     raw: Vec<u8>,
 }
 
@@ -271,12 +368,31 @@ impl GeoCommand {
         }
         Ok(Self {
             kind: GeoCommandKind::decode(bytes),
+            attached_display_list: None,
             raw: bytes.to_vec(),
         })
     }
 
+    pub fn parse_decomp(bytes: &[u8]) -> Result<Self> {
+        let mut command = Self::parse(bytes)?;
+        command.kind = GeoCommandKind::decode_decomp(bytes);
+        let has_display_list = matches!(bytes[0], 0x10 | 0x11 | 0x12 | 0x14 | 0x1D)
+            && bytes.len() > 4
+            && bytes[1] & ATTACHED_DISPLAY_LIST != 0;
+        if has_display_list {
+            command.attached_display_list = trailing_address(bytes, bytes.len() - 4);
+        }
+        Ok(command)
+    }
+
     pub fn opcode(&self) -> u8 {
-        self.kind.opcode()
+        self.raw[0]
+    }
+
+    pub fn display_list(&self) -> Option<(u8, u32)> {
+        self.attached_display_list
+            .map(|address| (self.raw[1] & LAYER_MASK, address))
+            .or_else(|| self.kind.display_list())
     }
 
     pub fn raw(&self) -> &[u8] {
@@ -312,6 +428,8 @@ impl GeoDisplayList {
 pub struct GeoLayout {
     pub entry: u32,
     pub area: Option<u8>,
+    #[serde(default)]
+    pub decomp: bool,
     pub nodes: Vec<GeoLayoutNode>,
     pub display_lists: Vec<GeoDisplayList>,
 }
@@ -355,6 +473,7 @@ pub fn parse_geo_layout_partial(
         area,
         stack: vec![NodeState::default()],
         builder_offset: [0; 3],
+        child_offset: [0; 3],
         scale: DEFAULT_SCALE,
         seen_offsets: Vec::new(),
         display_lists: Vec::new(),
@@ -367,6 +486,7 @@ pub fn parse_geo_layout_partial(
         GeoLayout {
             entry,
             area,
+            decomp: banks.decomp().is_some(),
             nodes,
             display_lists: walker.display_lists,
         },
@@ -385,6 +505,7 @@ struct GeoWalker<'a> {
     area: Option<u8>,
     stack: Vec<NodeState>,
     builder_offset: [i32; 3],
+    child_offset: [i32; 3],
     scale: u32,
     seen_offsets: Vec<u32>,
     display_lists: Vec<GeoDisplayList>,
@@ -460,8 +581,19 @@ impl GeoWalker<'_> {
                 offset: o,
                 len: data.len(),
             })?;
-            let len = geo_command_length(opcode);
-            let command = GeoCommand::parse(&data[o..(o + len).min(data.len())])?;
+            let decomp = self.banks.decomp().is_some();
+            let len = if decomp {
+                decomp_geo_command_length(opcode, data.get(o + 1).copied().unwrap_or(0))
+            } else {
+                geo_command_length(opcode)
+            };
+            let bytes = &data[o..(o + len).min(data.len())];
+            let command = if decomp {
+                GeoCommand::parse_decomp(bytes)?
+            } else {
+                GeoCommand::parse(bytes)?
+            };
+            let node_offset = std::mem::take(&mut self.child_offset);
             let seg_address = (seg as u32) << 24 | *off;
             let rom_address = self.banks.resolve_parts(seg, *off, self.area).ok();
             let mut children = Vec::new();
@@ -477,9 +609,12 @@ impl GeoWalker<'_> {
                 } => {
                     let (s, t) = split_segmented(*target);
                     self.parse(s, t, &mut children)?;
+                    if decomp {
+                        end = *store_return == 0;
+                    }
                     let parent_switch =
                         self.stack.len() > 1 && self.stack[self.stack.len() - 2].call_switch;
-                    if *store_return == 0x01 && !parent_switch {
+                    if !decomp && *store_return == 0x01 && !parent_switch {
                         let next = *data.get(o + len).ok_or(Quad64CoreError::OutOfBounds {
                             offset: o + len,
                             len: data.len(),
@@ -488,7 +623,10 @@ impl GeoWalker<'_> {
                     }
                 }
                 GeoCommandKind::End | GeoCommandKind::Return => end = true,
-                GeoCommandKind::OpenNode => self.stack.push(NodeState::default()),
+                GeoCommandKind::OpenNode => self.stack.push(NodeState {
+                    offset: node_offset,
+                    ..NodeState::default()
+                }),
                 GeoCommandKind::CloseNode => {
                     if self.stack.len() > 1 {
                         self.stack.pop();
@@ -543,6 +681,13 @@ impl GeoWalker<'_> {
                     _ => {}
                 },
                 _ => {}
+            }
+            if decomp && let Some(translation) = command.kind.translation() {
+                self.child_offset = widen(translation);
+            }
+            if let Some(address) = command.attached_display_list {
+                self.builder_offset = add3(self.child_offset, self.total_offset());
+                self.record(bytes[1] & LAYER_MASK, address, seg_address);
             }
             out.push(GeoLayoutNode {
                 seg_address,
@@ -652,6 +797,7 @@ impl Replay<'_> {
                             GeoLayout {
                                 entry: *geo_layout,
                                 area,
+                                decomp: self.banks.decomp().is_some(),
                                 nodes: Vec::new(),
                                 display_lists: Vec::new(),
                             },
@@ -856,5 +1002,36 @@ mod tests {
     fn segment_zero_entry_is_empty() {
         let layout = parse_geo_layout(&SegmentBanks::new(), 0x0000_1234, None).unwrap();
         assert!(layout.nodes.is_empty());
+    }
+
+    #[test]
+    fn decomp_commands_carry_display_lists() {
+        type Case<'a> = (&'a [u8], usize, Option<(u8, u32)>);
+        let cases: [Case; 5] = [
+            (
+                &[
+                    0x10, 0x81, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 7, 0, 0, 8,
+                ],
+                20,
+                Some((1, 0x0700_0008)),
+            ),
+            (&[0x10, 0xB4, 0, 9, 7, 0, 0, 8], 8, Some((4, 0x0700_0008))),
+            (&[0x11, 0x01, 0, 1, 0, 2, 0, 3], 8, None),
+            (
+                &[
+                    0x14, 0x81, 0, 0, 0, 1, 0, 2, 0, 3, 0, 0, 0, 0, 0, 0, 7, 0, 0, 8,
+                ],
+                20,
+                Some((1, 0x0700_0008)),
+            ),
+            (&[0x0A, 0, 0, 45, 0, 1, 0, 2], 8, None),
+        ];
+        for (raw, len, display_list) in cases {
+            assert_eq!(decomp_geo_command_length(raw[0], raw[1]), len);
+            assert_eq!(
+                GeoCommand::parse_decomp(raw).unwrap().display_list(),
+                display_list
+            );
+        }
     }
 }

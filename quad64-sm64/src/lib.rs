@@ -44,8 +44,8 @@ pub use fast3d::{
 };
 pub use geolayout::{
     GeoCommand, GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode, GeoSource,
-    LevelGeoLayout, geo_command_length, parse_geo_layout, parse_geo_layout_partial,
-    parse_level_geo_layouts,
+    LevelGeoLayout, decomp_geo_command_length, geo_command_length, parse_geo_layout,
+    parse_geo_layout_partial, parse_level_geo_layouts,
 };
 pub use level::{
     Area, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject, Object3D, ObjectData,
