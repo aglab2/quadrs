@@ -1,7 +1,6 @@
+use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
-use crate::lz4t::is_lz4t;
-use crate::segments::MIO0_MAGIC;
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeSet;
 
@@ -45,10 +44,6 @@ fn is_range(rom: &[u8], start: u32, end: u32) -> bool {
     start as usize >= CODE_START && start < end && end as usize <= rom.len()
 }
 
-pub fn is_compressed(data: &[u8]) -> bool {
-    is_lz4t(data) || data.starts_with(&MIO0_MAGIC)
-}
-
 fn find_scripts(rom: &[u8]) -> Option<((u32, u32), u32)> {
     let execute = u32::from_be_bytes([0, EXECUTE_LENGTH, 0, SCRIPT_SEGMENT]);
     words(rom, CODE_START)
@@ -81,7 +76,7 @@ fn find_compressed_load(rom: &[u8], segment: u32) -> Option<(u32, u32)> {
         if delay_slot
             && id == segment
             && is_range(rom, start, end)
-            && is_compressed(&rom[start as usize..end as usize])
+            && find_compressor(&rom[start as usize..end as usize]).is_some()
         {
             return Some((start, end));
         }
@@ -187,9 +182,10 @@ impl DecompLayout {
             return Ok(None);
         };
         let segment_02 = find_compressed_load(rom, 0x02).ok_or_else(|| {
-            Quad64CoreError::UnsupportedFormat(
-                "a decomp ROM whose segment 0x02 is not compressed with LZ4T or MIO0".into(),
-            )
+            Quad64CoreError::UnsupportedFormat(format!(
+                "a decomp ROM whose segment 0x02 is not compressed with any of {}",
+                compressor_names()
+            ))
         })?;
         let presets = find_presets(rom).ok_or_else(|| {
             Quad64CoreError::UnsupportedFormat(

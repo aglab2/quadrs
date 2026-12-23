@@ -1,9 +1,8 @@
 use crate::assembly::find_jals_in_function;
-use crate::decomp::{DecompLayout, is_compressed};
+use crate::compression::find_compressor;
+use crate::decomp::DecompLayout;
 use crate::fast3d::Microcode;
 use crate::level::PresetTables;
-use crate::lz4t::{decode_lz4t, is_lz4t};
-use crate::mio0::decode_mio0;
 use crate::rom::{RomDescriptor, RomRegion};
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeMap;
@@ -11,6 +10,7 @@ use std::sync::Arc;
 
 pub const SEG02_DEFAULT_LOCATION: (u32, u32) = (0x108A40, 0x114750);
 pub const MIO0_MAGIC: [u8; 4] = *b"MIO0";
+const BLOCK_HEADER_SIZE: usize = 0x10;
 pub const LEVEL_SCRIPT_START: u32 = 0x1500_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,15 +116,7 @@ impl SegmentBanks {
         banks.load_raw(rom, 0x15, start, end, None)?;
         let seg02 = find_segment_02(rom, region)?;
         if seg02.is_mio0 {
-            banks.load_mio0(
-                rom,
-                0x02,
-                seg02.rom_start,
-                seg02.rom_end,
-                seg02.is_fake_mio0,
-                seg02.uncompressed_offset,
-                None,
-            )?;
+            banks.load_compressed(rom, 0x02, seg02.rom_start, seg02.rom_end)?;
         } else {
             banks.load_raw(rom, 0x02, seg02.rom_start, seg02.rom_end, None)?;
         }
@@ -196,70 +188,32 @@ impl SegmentBanks {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn load_mio0(
-        &mut self,
-        rom: &[u8],
-        segment: u8,
-        start: u32,
-        end: u32,
-        fake: bool,
-        uncompressed_offset: u32,
-        area: Option<u8>,
-    ) -> Result<()> {
-        if start > end {
-            return Ok(());
-        }
-        let from = (start as usize).min(rom.len());
-        let to = (end as usize).min(rom.len());
-        let data = decode_mio0(&rom[from..to])?;
-        let (rom_start, is_compressed) = if fake {
-            (start.wrapping_add(uncompressed_offset), false)
-        } else {
-            (0, true)
-        };
-        self.insert(
-            segment,
-            SegmentBank {
-                rom_start,
-                is_compressed,
-                data: Arc::new(data),
-            },
-            area,
-        );
-        Ok(())
-    }
-
     pub fn load_compressed(&mut self, rom: &[u8], segment: u8, start: u32, end: u32) -> Result<()> {
-        let s = start as usize;
-        let Some(header) = rom.get(s..s + 0x10) else {
-            return Ok(());
-        };
-        if is_lz4t(header) {
-            let data = decode_lz4t(&rom[s..(end as usize).clamp(s, rom.len())])?;
-            self.insert(
-                segment,
-                SegmentBank {
-                    rom_start: 0,
-                    is_compressed: true,
-                    data: Arc::new(data),
-                },
-                None,
-            );
+        let (from, to) = (start as usize, (end as usize).min(rom.len()));
+        if start > end || rom.len() < from + BLOCK_HEADER_SIZE {
             return Ok(());
         }
-        if !is_compressed(header) {
+        let Some(compressor) = find_compressor(&rom[from..]) else {
             return match self.decomp {
                 Some(_) if start < end => Err(Quad64CoreError::UnsupportedFormat(format!(
                     "compression of segment 0x{segment:02X} at 0x{start:X}"
                 ))),
                 _ => Ok(()),
             };
-        }
-        let comp = i32::from_be_bytes([header[8], header[9], header[10], header[11]]);
-        let uncomp = i32::from_be_bytes([header[12], header[13], header[14], header[15]]);
-        let fake = is_fake_mio0_at(rom, start, comp, uncomp);
-        self.load_mio0(rom, segment, start, end, fake, uncomp as u32, None)
+        };
+        let block = &rom[from..to];
+        let data = Arc::new(compressor.decode(block)?);
+        let stored = compressor.stored_payload(block);
+        self.insert(
+            segment,
+            SegmentBank {
+                rom_start: stored.map_or(0, |offset| start.wrapping_add(offset)),
+                is_compressed: stored.is_none(),
+                data,
+            },
+            None,
+        );
+        Ok(())
     }
 
     pub fn unload(&mut self, segment: u8, area: Option<u8>) -> Option<SegmentBank> {
@@ -375,7 +329,7 @@ fn read_u32(data: &[u8], o: usize) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mio0::encode_mio0;
+    use crate::compression::mio0::encode_mio0;
 
     fn rom() -> Vec<u8> {
         (0..0x2000u32).map(|i| i as u8).collect()

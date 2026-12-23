@@ -34,6 +34,18 @@ is the ROM's sha1), so regenerate it after rebuilding (needs `mips-linux-gnu-nm`
 python3 tools/oracle/decomp/oracle.py HackerSM64/build/us_n64 > quad64-sm64/golden/decomp.tsv
 ```
 
+`decomp_compression` needs one ROM per HackerSM64 `COMPRESS` option, in `$QUAD64_DECOMP_VARIANTS`, else
+`decomp-variants/` in the repo root (gitignored). Building them needs the N64 toolchain and takes about a minute;
+regenerate the golden data afterwards, because the ROMs depend on the toolchain version:
+
+```bash
+tools/oracle/decomp/build_variants.sh HackerSM64 decomp-variants
+python3 tools/oracle/decomp/compression.py decomp-variants > quad64-sm64/golden/decomp_compression.tsv
+```
+
+To support another format, implement `Compressor` (`quad64-sm64/src/compression/mod.rs`), add it to `COMPRESSORS`, and
+move the variant from `UNSUPPORTED` to `SUPPORTED` in `checks/decomp_compression.rs`.
+
 `decomp_fast3d` and `decomp_service` also compare geometry and backgrounds with the retail ROM. The app tests
 `decomp` and `viewer` open the same decomp ROM and are skipped without it.
 

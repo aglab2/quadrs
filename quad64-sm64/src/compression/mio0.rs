@@ -1,6 +1,30 @@
+use crate::compression::Compressor;
 use quad64_core::{Quad64CoreError, Result};
 
 const MIO0_HEADER_SIZE: usize = 0x10;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Mio0;
+
+impl Compressor for Mio0 {
+    fn name(&self) -> &'static str {
+        "MIO0"
+    }
+
+    fn detect(&self, data: &[u8]) -> bool {
+        data.starts_with(b"MIO0")
+    }
+
+    fn decode(&self, block: &[u8]) -> Result<Vec<u8>> {
+        decode_mio0(block)
+    }
+
+    fn stored_payload(&self, block: &[u8]) -> Option<u32> {
+        let header = decode_header(block).ok()?;
+        is_fake_mio0(block, header.comp_offset, header.uncomp_offset)
+            .then_some(header.uncomp_offset as u32)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mio0Header {

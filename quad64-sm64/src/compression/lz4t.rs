@@ -1,9 +1,26 @@
+use crate::compression::{Compressor, check_decoded_size};
 use quad64_core::{Quad64CoreError, Result};
 
 const LZ4T_HEADER_SIZE: usize = 0x10;
 const FIRST_NIBBLES_OFFSET: usize = 0x0C;
 const LONG_LITERAL_BASE: usize = 22;
-const MAX_DECODED_SIZE: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Lz4t;
+
+impl Compressor for Lz4t {
+    fn name(&self) -> &'static str {
+        "LZ4T"
+    }
+
+    fn detect(&self, data: &[u8]) -> bool {
+        is_lz4t(data)
+    }
+
+    fn decode(&self, block: &[u8]) -> Result<Vec<u8>> {
+        decode_lz4t(block)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lz4tHeader {
@@ -23,11 +40,7 @@ pub fn decode_lz4t_header(data: &[u8]) -> Result<Lz4tHeader> {
         ));
     }
     let dest_size = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
-    if dest_size > MAX_DECODED_SIZE {
-        return Err(Quad64CoreError::InvalidData(format!(
-            "LZ4T block claims to unpack to {dest_size} bytes"
-        )));
-    }
+    check_decoded_size(dest_size, "LZ4T")?;
     Ok(Lz4tHeader {
         dest_size,
         short_offsets: data[8] != 0,

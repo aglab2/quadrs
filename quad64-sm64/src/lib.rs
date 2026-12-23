@@ -2,6 +2,7 @@ pub mod assembly;
 pub mod behavior;
 pub mod collision;
 pub mod combos;
+pub mod compression;
 pub mod decomp;
 pub mod descriptions;
 pub mod dump_objects;
@@ -10,8 +11,6 @@ pub mod fast3d;
 pub mod geolayout;
 pub mod level;
 pub mod levelscript;
-pub mod lz4t;
-pub mod mio0;
 pub mod mutation;
 pub mod rom;
 pub mod segments;
@@ -29,6 +28,13 @@ pub use combos::{
     BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
     UNDEFINED_BEHAVIOR, behavior_names_file_name, object_combos_file_name, undefined_combo_name,
 };
+pub use compression::deflate::{Deflate, decode_deflate};
+pub use compression::lz4t::{Lz4t, Lz4tHeader, decode_lz4t, decode_lz4t_header, is_lz4t};
+pub use compression::mio0::{
+    Mio0, Mio0Header, decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0,
+};
+pub use compression::yay0::{Yay0, decode_yay0};
+pub use compression::{COMPRESSORS, Compressor, compressor_names, find_compressor};
 pub use decomp::DecompLayout;
 pub use descriptions::{
     LevelScriptDescriber, describe_fast3d_command, describe_geo_command, format_command_bytes,
@@ -58,8 +64,6 @@ pub use levelscript::{
     LevelScriptNode, SegmentLoad, WarpNode, decode_commands, encode_commands, parse_level_script,
     parse_level_script_from, parse_level_script_visit, parse_level_script_with,
 };
-pub use lz4t::{Lz4tHeader, decode_lz4t, decode_lz4t_header, is_lz4t};
-pub use mio0::{Mio0Header, decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0};
 pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
     encode_macro_rotation, encode_special_rotation,

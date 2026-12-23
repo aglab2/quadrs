@@ -9,6 +9,7 @@ use crate::ctx::Ctx;
 
 mod behavior;
 mod decomp;
+mod decomp_compression;
 mod decomp_fast3d;
 mod decomp_levels;
 mod decomp_scripts;
@@ -51,6 +52,7 @@ pub const CHECKS: &[Check] = &[
     ("textures", textures::run),
     ("dumps", dumps::run),
     ("decomp", decomp::run),
+    ("decomp_compression", decomp_compression::run),
     ("decomp_levels", decomp_levels::run),
     ("decomp_scripts", decomp_scripts::run),
     ("decomp_fast3d", decomp_fast3d::run),

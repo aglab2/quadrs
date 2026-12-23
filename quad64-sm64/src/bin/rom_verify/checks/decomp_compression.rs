@@ -1,0 +1,157 @@
+//! HackerSM64 built with every `COMPRESS` option vs the files each build packed
+//! (golden/decomp_compression.tsv, from tools/oracle/decomp/compression.py).
+
+use crate::ctx::{Ctx, sha1_hex};
+use quad64_sm64::{DecompLayout, LEVEL_IDS, RomDescriptor, RomSession, SegmentBanks};
+use quad64_sm64::{compressor_names, find_compressor};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::thread;
+
+const SUPPORTED: [(&str, &str); 4] = [
+    ("mio0", "MIO0"),
+    ("lz4t", "LZ4T"),
+    ("yay0", "Yay0"),
+    ("gzip", "DEFLATE"),
+];
+const UNSUPPORTED: [&str; 3] = ["rnc1", "rnc2", "uncomp"];
+
+type Golden = BTreeMap<String, Vec<String>>;
+type Problems = Vec<String>;
+
+fn variant_dir() -> PathBuf {
+    std::env::var_os("QUAD64_DECOMP_VARIANTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../decomp-variants"))
+        })
+}
+
+fn blocks(rom: &[u8], variant: &str, format: &str, want: &Golden) -> (usize, Problems) {
+    let prefix = format!("{variant}:block:");
+    let rows: Vec<_> = want
+        .iter()
+        .filter_map(|(key, row)| Some((key.strip_prefix(&prefix)?, row)))
+        .collect();
+    let bad = rows
+        .iter()
+        .filter_map(|(at, row)| {
+            let block = usize::from_str_radix(at, 16)
+                .ok()
+                .and_then(|at| rom.get(at..));
+            let Some((block, found)) = block.and_then(|b| Some((b, find_compressor(b)?))) else {
+                return Some(format!("{}: not recognized", row[2]));
+            };
+            if found.name() != format {
+                return Some(format!("{}: taken for {}", row[2], found.name()));
+            }
+            match found.decode(block) {
+                Ok(d) if d.len().to_string() == row[0] && sha1_hex(&d) == row[1] => None,
+                Ok(d) => Some(format!("{}: {} bytes, {}", row[2], d.len(), sha1_hex(&d))),
+                Err(e) => Some(format!("{}: {e}", row[2])),
+            }
+        })
+        .collect();
+    (rows.len(), bad)
+}
+
+fn levels(rom: Vec<u8>) -> Problems {
+    let mut session = match RomSession::from_bytes(rom) {
+        Ok(s) => s,
+        Err(e) => return vec![e.to_string()],
+    };
+    LEVEL_IDS
+        .iter()
+        .filter_map(|(name, id)| {
+            let error = session.load_level(*id).err()?;
+            Some(format!("{name}: {error}"))
+        })
+        .collect()
+}
+
+pub fn run(r: &mut Ctx) {
+    r.section("decomp ROMs in every compression format vs HackerSM64 build output");
+    let Some(want) = r.golden("decomp_compression") else {
+        return;
+    };
+    let mut roms = BTreeMap::new();
+    for variant in SUPPORTED.iter().map(|(v, _)| *v).chain(UNSUPPORTED) {
+        let path = variant_dir().join(variant).join("sm64.z64");
+        match std::fs::read(&path) {
+            Ok(rom) => {
+                r.eq(
+                    &format!("{variant}: golden data belongs to this ROM"),
+                    sha1_hex(&rom),
+                    want[&format!("{variant}:rom")][0].clone(),
+                );
+                roms.insert(variant, rom);
+            }
+            Err(e) => r.check(&format!("{variant}: ROM"), false, || {
+                format!("{}: {e}", path.display())
+            }),
+        }
+    }
+    let opened: BTreeMap<&str, Problems> = thread::scope(|scope| {
+        let running: Vec<_> = SUPPORTED
+            .iter()
+            .filter_map(|(v, _)| Some((*v, roms.get(v)?.clone())))
+            .map(|(v, rom)| (v, scope.spawn(move || levels(rom))))
+            .collect();
+        running
+            .into_iter()
+            .map(|(v, job)| (v, job.join().unwrap()))
+            .collect()
+    });
+    for (variant, format) in SUPPORTED {
+        let Some(rom) = roms.get(variant) else {
+            continue;
+        };
+        let (count, bad) = blocks(rom, variant, format, &want);
+        r.check(
+            &format!("{variant}: {count} blocks unpack to the files that were packed"),
+            count > 0 && bad.is_empty(),
+            || bad.join("; "),
+        );
+        let segment_02 = &want[&format!("{variant}:segment2")];
+        let banks = RomDescriptor::from_bytes(rom.clone()).and_then(|d| SegmentBanks::for_rom(&d));
+        match banks {
+            Ok(banks) => {
+                r.eq(
+                    &format!("{variant}: segment 0x02 location"),
+                    banks.decomp().map(|l| {
+                        [l.segment_02.0, l.segment_02.1]
+                            .map(|v| format!("{v:08X}"))
+                            .to_vec()
+                    }),
+                    Some(segment_02.clone()),
+                );
+                r.eq(
+                    &format!("{variant}: segment 0x02 content"),
+                    banks.data(0x02, None).map(|d| sha1_hex(d)),
+                    want.get(&format!("{variant}:block:{}", segment_02[0]))
+                        .map(|row| row[1].clone()),
+                );
+            }
+            Err(e) => r.check(&format!("{variant}: SegmentBanks::for_rom"), false, || {
+                e.to_string()
+            }),
+        }
+        let bad = &opened[variant];
+        r.check(
+            &format!("{variant}: all {} levels open", LEVEL_IDS.len()),
+            bad.is_empty(),
+            || bad.join("; "),
+        );
+    }
+    for variant in UNSUPPORTED {
+        let Some(rom) = roms.get(variant) else {
+            continue;
+        };
+        let result = DecompLayout::detect(rom);
+        r.check(
+            &format!("{variant}: reported as unsupported"),
+            matches!(&result, Err(e) if e.to_string().contains(&compressor_names())),
+            || format!("{result:?}"),
+        );
+    }
+}

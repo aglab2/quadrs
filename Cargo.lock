@@ -2560,6 +2560,7 @@ dependencies = [
 name = "quad64-sm64"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "quad64-core",
  "serde",
  "serde_json",
