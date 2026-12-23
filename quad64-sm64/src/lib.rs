@@ -60,8 +60,10 @@ pub use segments::{
 };
 pub use service::{
     DumpEntry, DumpOptions, EXTRA_LEVEL_NAME, LevelInfo, LevelObject, LevelWarp, LoadedLevel,
-    ObjectEntry, ObjectKind, ObjectRef, RomMetadata, RomSession, STARTUP_LEVEL, ScriptDump,
-    ScriptKind, ServiceError, ServiceResult, TextureInfo, WarpEntry, WarpKind, WarpRef, open_rom,
+    ObjectEntry, ObjectKind, ObjectRef, OtherTexture, OtherTextureBlock, RomMetadata, RomSession,
+    SKYBOX_ADDRESS, SKYBOX_DRAW_FUNCTION, STARTUP_LEVEL, ScriptDump, ScriptKind, ServiceError,
+    ServiceResult, SkyBackground, SkyTexture, TextureCategory, TextureInfo, WarpEntry, WarpKind,
+    WarpRef, open_rom,
 };
 pub use texture::{
     TextureFormat, bits_for_format_byte, decode_texture, encode_ci, encode_texture,

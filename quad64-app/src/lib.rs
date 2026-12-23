@@ -11,6 +11,7 @@ pub mod selection;
 pub mod service;
 pub mod settings;
 pub mod state;
+pub mod textures;
 pub mod viewer;
 
 pub use app::{APP_TITLE, Quad64App, native_options, run};
@@ -25,3 +26,4 @@ pub use selection::{ItemRef, Selection};
 pub use service::{AreaSummary, RomService};
 pub use settings::{Settings, ThemeChoice};
 pub use state::{AppState, RendererInfo};
+pub use textures::{TextureEditor, TextureTab, TextureTarget};

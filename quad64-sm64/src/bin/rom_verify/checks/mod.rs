@@ -21,6 +21,7 @@ mod rominfo;
 mod segments;
 mod service;
 mod texture;
+mod textures;
 mod warps;
 
 type Check = (&'static str, fn(&mut Ctx));
@@ -41,4 +42,5 @@ pub const CHECKS: &[Check] = &[
     ("regression", regression::run),
     ("rominfo", rominfo::run),
     ("editing", editing::run),
+    ("textures", textures::run),
 ];

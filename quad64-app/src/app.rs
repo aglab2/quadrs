@@ -4,6 +4,7 @@ use crate::menu::MenuAction;
 use crate::panels::compose;
 use crate::settings::config_dir;
 use crate::state::{AppState, RendererInfo};
+use crate::textures;
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -39,6 +40,7 @@ impl Quad64App {
 impl eframe::App for Quad64App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         file_dialog::poll(ui.ctx(), &mut self.state);
+        textures::poll(ui.ctx(), &mut self.state);
         shortcuts(ui.ctx(), &mut self.state);
         compose(ui, &mut self.state);
         close_guard(ui.ctx(), &mut self.state);

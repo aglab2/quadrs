@@ -20,6 +20,13 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
+mod textures;
+
+pub use textures::{
+    OtherTexture, OtherTextureBlock, SKYBOX_ADDRESS, SKYBOX_DRAW_FUNCTION, SkyBackground,
+    SkyTexture, TextureCategory,
+};
+
 const ROM_HEADER_SIZE: usize = 0x40;
 pub const STARTUP_LEVEL: u16 = 0x10;
 pub const EXTRA_LEVEL_NAME: &str = "[EXT] Extra Level";
@@ -52,6 +59,16 @@ pub enum ServiceError {
     UnsupportedTextureFormat(&'static str),
     #[error("RGBA buffer is {got} bytes, expected {expected} for the texture size")]
     TextureSize { expected: usize, got: usize },
+    #[error("{format} data needs {needed} bytes but the texture only has {available}")]
+    TextureOverflow {
+        format: &'static str,
+        needed: usize,
+        available: usize,
+    },
+    #[error("texture 0x{0:08X} is not used by the loaded level")]
+    TextureNotFound(u32),
+    #[error("area 0x{0:02X} has no editable background")]
+    NoBackground(u8),
     #[error("no script found for {0}")]
     ScriptNotFound(String),
 }
@@ -408,6 +425,7 @@ pub struct LoadedLevel {
     pub warps: Vec<AreaWarps>,
     pub models: Vec<LevelModel>,
     pub banks: SegmentBanks,
+    pub revision: u64,
 }
 
 impl LoadedLevel {
@@ -630,6 +648,7 @@ impl RomSession {
             warps,
             models,
             banks,
+            revision: textures::next_revision(),
         })
     }
 
@@ -893,22 +912,9 @@ impl RomSession {
         banks.read(address, bytes.len(), area)?;
         self.buffer.apply(&RomPatch {
             address: rom_address,
-            bytes: bytes.clone(),
+            bytes,
         })?;
-        match &mut self.level {
-            Some(l) => {
-                l.banks.write(address, &bytes, area)?;
-                let level_id = l.level_id();
-                let mut banks = self.base_banks.clone();
-                banks.clear_level();
-                let models = parse_level_models(self.buffer.data(), &mut banks, level_id)?;
-                let l = self.level_mut()?;
-                l.models = models;
-                l.banks = banks;
-            }
-            None => self.base_banks.write(address, &bytes, area)?,
-        }
-        Ok(())
+        self.reload_models()
     }
 
     pub fn dump_levelscript(&self) -> ServiceResult<ScriptDump> {

@@ -2527,11 +2527,14 @@ dependencies = [
  "dirs",
  "eframe",
  "glam",
+ "image",
  "pollster",
  "quad64-sm64",
  "rfd",
  "serde",
  "serde_json",
+ "sha1",
+ "tempfile",
 ]
 
 [[package]]

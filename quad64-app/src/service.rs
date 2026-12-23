@@ -14,7 +14,6 @@ pub struct AreaSummary {
 #[derive(Default)]
 pub struct RomService {
     session: Option<RomSession>,
-    revision: u64,
 }
 
 impl RomService {
@@ -24,27 +23,16 @@ impl RomService {
 
     pub fn open<P: AsRef<Path>>(&mut self, path: P) -> ServiceResult<RomMetadata> {
         let session = RomSession::open(path)?;
-        self.touch();
         Ok(self.session.insert(session).metadata())
     }
 
     pub fn open_bytes(&mut self, data: Vec<u8>) -> ServiceResult<RomMetadata> {
         let session = RomSession::from_bytes(data)?;
-        self.touch();
         Ok(self.session.insert(session).metadata())
     }
 
     pub fn close(&mut self) -> Option<RomSession> {
-        self.touch();
         self.session.take()
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub fn touch(&mut self) {
-        self.revision += 1;
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -90,9 +78,7 @@ impl RomService {
 
     pub fn load_level(&mut self, level_id: u16) -> ServiceResult<()> {
         let session = self.session.as_mut().ok_or(ServiceError::NoLevelLoaded)?;
-        session.switch_level(level_id)?;
-        self.touch();
-        Ok(())
+        session.switch_level(level_id).map(drop)
     }
 
     pub fn load_area(&mut self, area_id: u8) -> ServiceResult<()> {

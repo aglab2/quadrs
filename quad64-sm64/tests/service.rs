@@ -241,3 +241,24 @@ fn texture_encode_writes_raw_segments() {
     );
     assert_eq!(&s.data()[0x2ABCA0..0x2ABCA2], &[0xF8, 0x01]);
 }
+
+#[test]
+fn texture_edits_in_global_segments_survive_the_level_reload() {
+    let Some(rom) = fixture() else { return };
+    let mut s = open_rom(rom).unwrap();
+    s.load_level(BOB).unwrap();
+    let revision = s.level().unwrap().revision;
+    let address = 0x1500_0A00;
+    let white = [0xFF; 16];
+    s.texture_encode(address, TextureFormat::Rgba16, 4, 1, &white)
+        .unwrap();
+    assert!(s.level().unwrap().revision > revision);
+    let expected = [0xF8, 0xF8, 0xF8, 0xFF].repeat(4);
+    let read = |s: &RomSession| {
+        s.texture_decode(address, TextureFormat::Rgba16, 4, 1, &[])
+            .unwrap()
+    };
+    assert_eq!(read(&s), expected);
+    s.load_level(BOB).unwrap();
+    assert_eq!(read(&s), expected);
+}

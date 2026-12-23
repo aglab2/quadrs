@@ -104,18 +104,14 @@ impl Default for ViewportState {
 
 impl ViewportState {
     pub fn scene(&mut self, service: &RomService) -> Arc<Scene> {
-        let revision = service.revision();
+        let level = service.session().and_then(|s| s.level().ok());
+        let revision = level.map_or(0, |l| l.revision);
         if let Some((known, scene)) = &self.scene
             && *known == revision
         {
             return scene.clone();
         }
-        let scene = Arc::new(
-            service
-                .session()
-                .and_then(|s| s.level().ok())
-                .map_or_else(Scene::empty, Scene::from_level),
-        );
+        let scene = Arc::new(level.map_or_else(Scene::empty, Scene::from_level));
         self.scene = Some((revision, scene.clone()));
         scene
     }

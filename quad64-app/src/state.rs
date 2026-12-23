@@ -7,6 +7,7 @@ use crate::picker::{Picker, PickerKind};
 use crate::selection::{ItemRef, Selection};
 use crate::service::RomService;
 use crate::settings::{SETTINGS_FILE, Settings, ThemeChoice};
+use crate::textures::TextureEditor;
 use crate::viewer::{CameraMode, ViewportState};
 use quad64_sm64::{RomFormat, STARTUP_LEVEL, object_combos_file_name};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,7 @@ pub struct AppState {
     pub settings_draft: Option<Settings>,
     pub config_dir: Option<PathBuf>,
     pub viewport: ViewportState,
+    pub textures: TextureEditor,
 }
 
 impl AppState {
