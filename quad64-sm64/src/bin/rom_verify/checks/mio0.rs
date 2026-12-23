@@ -58,6 +58,14 @@ pub fn run(r: &mut Ctx) {
             Err(e) => bad_dec.push(format!("{off_hex}: {e}")),
         }
     }
-    r.check("every block decodes identically to original (len + sha1)", bad_dec.is_empty(), || bad_dec.join("; "));
-    r.check("every block survives encode->decode round trip", bad_rt.is_empty(), || bad_rt.join(", "));
+    r.check(
+        "every block decodes identically to original (len + sha1)",
+        bad_dec.is_empty(),
+        || bad_dec.join("; "),
+    );
+    r.check(
+        "every block survives encode->decode round trip",
+        bad_rt.is_empty(),
+        || bad_rt.join(", "),
+    );
 }

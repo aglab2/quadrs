@@ -50,7 +50,9 @@ impl Ctx {
                     .collect(),
             ),
             Err(e) => {
-                self.check(&format!("golden file {name}.tsv"), false, || format!("{}: {e}", path.display()));
+                self.check(&format!("golden file {name}.tsv"), false, || {
+                    format!("{}: {e}", path.display())
+                });
                 None
             }
         }
@@ -58,7 +60,10 @@ impl Ctx {
 }
 
 pub fn sha1_hex(data: &[u8]) -> String {
-    Sha1::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    Sha1::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub fn be32(d: &[u8], o: usize) -> u32 {

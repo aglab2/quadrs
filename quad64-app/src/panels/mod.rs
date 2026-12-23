@@ -8,6 +8,7 @@ pub mod textures;
 pub mod top_bar;
 pub mod viewport;
 
+use crate::dialogs;
 use crate::state::AppState;
 use eframe::egui;
 
@@ -22,6 +23,7 @@ pub fn compose(ui: &mut egui::Ui, state: &mut AppState) -> PanelRects {
     let top_bar = top_bar::show(ui, state);
     let sidebar = sidebar::show(ui, state);
     let central = central::show(ui, state);
+    dialogs::show(ui.ctx(), state);
     PanelRects {
         top_bar,
         sidebar,

@@ -23,6 +23,22 @@ Exit 0 = all pass. A missing golden file is a FAIL, never a skip.
 
 `mio0` is the worked example: read `tools/oracle/mio0/Oracle.cs` and `checks/mio0.rs` side by side.
 
+## Golden regression suite (`cargo test -p quad64-sm64 --test regression`)
+
+ROM fixtures are supplied out-of-band and never committed. The suite looks for them in:
+
+| Source | Meaning |
+|---|---|
+| `QUAD64_FIXTURES=<dir>` | every `*.z64`/`*.v64`/`*.n64` in the directory (any region, vanilla or extended) |
+| `QUAD64_ROM=<file>` | a single ROM; defaults to `baserom.us.z64` in the repo root |
+
+Every fixture goes through edit -> save -> reopen in all three byte orders. Golden byte diffs, script dump
+snapshots and the fake-MIO0 / extra-level variants (derived in memory from the ROM) need the US retail ROM.
+With no fixtures the ROM-dependent tests print `skipping: ...` and pass, which is what happens in CI.
+
+The cases live in `quad64-sm64/tests/regression/cases.rs` and are shared with the `regression` area of
+`rom_verify`; expected values come from `tools/oracle/regression`.
+
 ## Recipe: adding an area (do this in every ticket that extracts data from a ROM)
 
 1. **Oracle.** Create `tools/oracle/<area>/Oracle.cs` with a `Main(string[] args)` that loads `args[0]`

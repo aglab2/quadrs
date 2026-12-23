@@ -5,6 +5,7 @@
 // passed in as `listSelected` and the special-object hide flags set as LevelScripts.CMD_2E sets them.
 // ROM.writeByte/writeHalfword/writeWord are verbatim from orig/src/ROM.cs (write mask omitted).
 // Every level is parsed from the pristine ROM; edits are written to separate copies of it.
+// LevelScriptOracle is partial so tools/oracle/regression can reuse this code unmodified (Regression hook).
 // Rows (tab separated, first column = key):
 //   counts                      n_regular n_macro n_special n_warp n_painting n_instant (written, i.e. with address)
 //   mutated:<O|M|S|W|P|I>       sha1 of the ROM after only that kind is edited (see mutate*) and updateROMData'd
@@ -170,7 +171,9 @@ class Area {
     public List<WarpInstant> InstantWarps = new List<WarpInstant>();
 }
 
-class LevelScriptOracle {
+partial class LevelScriptOracle {
+    static partial void Regression(string[] args, ref bool handled);
+
     static List<Area> Areas = new List<Area>();
     static ushort CurrentAreaID;
     static List<Preset> MacroObjectPresets = new List<Preset>();
@@ -810,6 +813,9 @@ class LevelScriptOracle {
     static string[] kinds = { "O", "M", "S", "W", "P", "I" };
 
     static void Main(string[] args) {
+        bool handled = false;
+        Regression(args, ref handled);
+        if (handled) return;
         bytes = File.ReadAllBytes(args[0]);
         presetTables();
         uint[] seg15 = seg15Location();

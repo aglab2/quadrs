@@ -15,12 +15,16 @@ mod levelscript;
 mod mio0;
 mod mutation;
 mod objects;
+mod regression;
+mod rominfo;
 mod segments;
 mod service;
 mod texture;
 mod warps;
 
-pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
+type Check = (&'static str, fn(&mut Ctx));
+
+pub const CHECKS: &[Check] = &[
     ("identity", identity::run),
     ("mio0", mio0::run),
     ("levelscript", levelscript::run),
@@ -33,4 +37,6 @@ pub const CHECKS: &[(&str, fn(&mut Ctx))] = &[
     ("mutation", mutation::run),
     ("fast3d", fast3d::run),
     ("service", service::run),
+    ("regression", regression::run),
+    ("rominfo", rominfo::run),
 ];

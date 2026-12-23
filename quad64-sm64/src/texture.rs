@@ -169,13 +169,9 @@ pub fn decode_texture(
     }
     match format {
         TextureFormat::OneBpp => {
-            for i in 0..count / 8 {
+            for (i, byte) in data.iter().enumerate().take(count / 8) {
                 for x in 0..8 {
-                    let v = if (data[i] >> (7 - x)) & 1 != 0 {
-                        0xFF
-                    } else {
-                        0
-                    };
+                    let v = if (byte >> (7 - x)) & 1 != 0 { 0xFF } else { 0 };
                     let pos = (i * 8 + x) * 4;
                     grey(&mut px[pos..pos + 4], v, v);
                 }
@@ -255,7 +251,7 @@ fn scale(value: u32, divisor: f32, factor: f32) -> u8 {
 }
 
 pub fn encode_texture(format: TextureFormat, rgba: &[u8]) -> Result<Vec<u8>> {
-    if rgba.len() % 4 != 0 {
+    if !rgba.len().is_multiple_of(4) {
         return Err(Quad64CoreError::InvalidData(format!(
             "RGBA buffer length {} is not a multiple of 4",
             rgba.len()
@@ -329,7 +325,7 @@ pub fn encode_ci(format: TextureFormat, rgba: &[u8], palette: &[u16]) -> Result<
             )));
         }
     };
-    if rgba.len() % 4 != 0 {
+    if !rgba.len().is_multiple_of(4) {
         return Err(Quad64CoreError::InvalidData(format!(
             "RGBA buffer length {} is not a multiple of 4",
             rgba.len()

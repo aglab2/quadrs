@@ -5,7 +5,7 @@ use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
     Area, Level, MacroObject, Object3D, ObjectData, PresetTables, SpecialObject, parse_level_from,
 };
-use crate::levelscript::{LEVEL_IDS, LevelScript};
+use crate::levelscript::{LEVEL_IDS, LevelScript, parse_level_script_with};
 use crate::mutation::{RomBuffer, RomPatch, RomWrite};
 use crate::rom::{
     RomFormat, RomKind, RomRegion, detect_format, detect_kind, detect_region,
@@ -21,6 +21,8 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 const ROM_HEADER_SIZE: usize = 0x40;
+pub const STARTUP_LEVEL: u16 = 0x10;
+pub const EXTRA_LEVEL_NAME: &str = "[EXT] Extra Level";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -32,6 +34,8 @@ pub enum ServiceError {
     NoLevelLoaded,
     #[error("level 0x{0:02X} has no area 0x{1:02X}")]
     UnknownArea(u16, u8),
+    #[error("no areas found in level ID: 0x{0:X}")]
+    NoAreas(u16),
     #[error("object {0:?} does not exist")]
     ObjectNotFound(ObjectRef),
     #[error("warp {0:?} does not exist")]
@@ -448,13 +452,38 @@ pub struct RomSession {
     region: RomRegion,
     buffer: RomBuffer,
     base_banks: SegmentBanks,
+    extra_level_ids: Vec<u16>,
     level: Option<LoadedLevel>,
     behavior_names: BehaviorNames,
     object_combos: ObjectCombos,
 }
 
+fn discover_extra_level_ids(rom: &[u8], base_banks: &SegmentBanks) -> Vec<u16> {
+    let mut banks = base_banks.clone();
+    let Ok(script) = parse_level_script_with(rom, &mut banks, STARTUP_LEVEL, 0x15, 0) else {
+        return Vec::new();
+    };
+    script
+        .flatten()
+        .into_iter()
+        .filter(|n| n.seg_address >> 24 == 0x15 && n.command.opcode() == 0x0C)
+        .filter_map(|n| {
+            let b = n.command.to_bytes();
+            b.get(4..8)
+                .map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as u16)
+        })
+        .filter(|id| !LEVEL_IDS.iter().any(|(_, known)| known == id))
+        .collect()
+}
+
 pub fn open_rom<P: AsRef<Path>>(path: P) -> ServiceResult<RomSession> {
     RomSession::open(path)
+}
+
+impl LevelInfo {
+    pub fn label(&self) -> String {
+        format!("{} (0x{:02X})", self.name, self.level_id)
+    }
 }
 
 impl RomSession {
@@ -477,6 +506,7 @@ impl RomSession {
         normalize_to_big_endian(&mut data, format);
         let region = detect_region(&data)?;
         let base_banks = SegmentBanks::for_rom_bytes(&data, region)?;
+        let extra_level_ids = discover_extra_level_ids(&data, &base_banks);
         let behavior_names = BehaviorNames::bundled();
         let object_combos = ObjectCombos::bundled(region, &behavior_names);
         Ok(Self {
@@ -485,6 +515,7 @@ impl RomSession {
             region,
             buffer: RomBuffer::new(data),
             base_banks,
+            extra_level_ids,
             level: None,
             behavior_names,
             object_combos,
@@ -531,11 +562,27 @@ impl RomSession {
         LEVEL_IDS
             .iter()
             .map(|&(name, level_id)| LevelInfo { name, level_id })
+            .chain(self.extra_level_ids.iter().map(|&level_id| LevelInfo {
+                name: EXTRA_LEVEL_NAME,
+                level_id,
+            }))
             .collect()
+    }
+
+    pub fn extra_level_ids(&self) -> &[u16] {
+        &self.extra_level_ids
     }
 
     pub fn load_level(&mut self, level_id: u16) -> ServiceResult<&LoadedLevel> {
         let loaded = self.parse_level(level_id)?;
+        Ok(self.level.insert(loaded))
+    }
+
+    pub fn switch_level(&mut self, level_id: u16) -> ServiceResult<&LoadedLevel> {
+        let loaded = self.parse_level(level_id)?;
+        if loaded.level.areas.is_empty() {
+            return Err(ServiceError::NoAreas(level_id));
+        }
         Ok(self.level.insert(loaded))
     }
 

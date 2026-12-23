@@ -1,5 +1,5 @@
 use crate::rom::{RomDescriptor, RomRegion};
-use crate::segments::{split_segmented, SegmentBanks};
+use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 

@@ -8,4 +8,6 @@ path = "src/lib.rs"
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11", "accesskit"] }
+pollster = "1.0.3"
 quad64-sm64 = { version = "0.1.0", path = "../quad64-sm64" }
+rfd = "0.18.0"

@@ -13,60 +13,59 @@ pub mod service;
 pub mod texture;
 pub mod warps;
 
-pub use assembly::{find_jals_in_function, JalCall};
+pub use assembly::{JalCall, find_jals_in_function};
 pub use behavior::{
-    behavior_command_length, behavior_field_offset, decode_behavior_command, parse_behavior_script,
-    BehaviorCommand, BehaviorCommandKind, BehaviorScript,
+    BehaviorCommand, BehaviorCommandKind, BehaviorScript, behavior_command_length,
+    behavior_field_offset, decode_behavior_command, parse_behavior_script,
 };
 pub use combos::{
-    behavior_names_file_name, object_combos_file_name, undefined_combo_name, BehaviorNameEntry,
-    BehaviorNames, ObjectCombo, ObjectCombos, BEHAVIOR_NAMES_FILE, UNDEFINED_BEHAVIOR,
+    BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
+    UNDEFINED_BEHAVIOR, behavior_names_file_name, object_combos_file_name, undefined_combo_name,
 };
 pub use fast3d::{
-    build_display_list_model, build_geo_model, parse_display_list, parse_level_models,
-    DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd, Fast3DModel, Fast3DNode,
-    Fast3DState, Fog, LevelModel, Mesh, ModelBuilder, ModelDisplayList, ModelSource,
-    ModelTexture, TextureReference, TextureWrap, DISPLAY_LIST_MODEL_LAYER,
-    MAX_DISPLAY_LIST_COMMANDS, MAX_DISPLAY_LIST_DEPTH,
+    DISPLAY_LIST_MODEL_LAYER, DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd,
+    Fast3DModel, Fast3DNode, Fast3DState, Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS,
+    MAX_DISPLAY_LIST_DEPTH, Mesh, ModelBuilder, ModelDisplayList, ModelSource, ModelTexture,
+    TextureReference, TextureWrap, build_display_list_model, build_geo_model, parse_display_list,
+    parse_level_models,
 };
 pub use geolayout::{
-    geo_command_length, parse_geo_layout, parse_geo_layout_partial, parse_level_geo_layouts,
     GeoCommand, GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode, GeoSource,
-    LevelGeoLayout,
+    LevelGeoLayout, geo_command_length, parse_geo_layout, parse_geo_layout_partial,
+    parse_level_geo_layouts,
 };
 pub use level::{
-    macro_presets, parse_all_levels, parse_level, parse_level_from, special_object_length,
-    special_preset_entry, Area, Level, MacroObject, Object3D, ObjectData, ObjectFlags,
-    ObjectSource, PresetMacroEntry, PresetTables, SpecialObject, MACRO_PRESET_COUNT,
-    MACRO_PRESET_FIRST_ID,
+    Area, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject, Object3D, ObjectData,
+    ObjectFlags, ObjectSource, PresetMacroEntry, PresetTables, SpecialObject, macro_presets,
+    parse_all_levels, parse_level, parse_level_from, special_object_length, special_preset_entry,
 };
 pub use levelscript::{
-    decode_commands, encode_commands, parse_level_script, parse_level_script_from,
-    parse_level_script_visit, parse_level_script_with, CommandKind, CommandVisit, Condition,
-    LevelScript, LevelScriptCommand, LevelScriptNode, SegmentLoad, WarpNode, LEVEL_IDS,
+    CommandKind, CommandVisit, Condition, LEVEL_IDS, LevelScript, LevelScriptCommand,
+    LevelScriptNode, SegmentLoad, WarpNode, decode_commands, encode_commands, parse_level_script,
+    parse_level_script_from, parse_level_script_visit, parse_level_script_with,
 };
-pub use mio0::{decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0, Mio0Header};
+pub use mio0::{Mio0Header, decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0};
 pub use mutation::{
-    decode_macro_rotation, decode_special_rotation, encode_macro_rotation, encode_special_rotation,
-    RomBuffer, RomPatch, RomWrite,
+    RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
+    encode_macro_rotation, encode_special_rotation,
 };
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
 pub use segments::{
-    find_segment_02, is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented,
-    Segment02Info, SegmentBank, SegmentBanks, SEG02_DEFAULT_LOCATION,
+    SEG02_DEFAULT_LOCATION, Segment02Info, SegmentBank, SegmentBanks, find_segment_02,
+    is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented,
 };
 pub use service::{
-    open_rom, DumpEntry, DumpOptions, LevelInfo, LevelObject, LevelWarp, LoadedLevel, ObjectEntry,
-    ObjectKind, ObjectRef, RomMetadata, RomSession, ScriptDump, ScriptKind, ServiceError,
-    ServiceResult, TextureInfo, WarpEntry, WarpKind, WarpRef,
+    DumpEntry, DumpOptions, EXTRA_LEVEL_NAME, LevelInfo, LevelObject, LevelWarp, LoadedLevel,
+    ObjectEntry, ObjectKind, ObjectRef, RomMetadata, RomSession, STARTUP_LEVEL, ScriptDump,
+    ScriptKind, ServiceError, ServiceResult, TextureInfo, WarpEntry, WarpKind, WarpRef, open_rom,
 };
 pub use texture::{
-    bits_for_format_byte, decode_texture, encode_ci, encode_texture, format_to_string,
-    TextureFormat,
+    TextureFormat, bits_for_format_byte, decode_texture, encode_ci, encode_texture,
+    format_to_string,
 };
 pub use warps::{
-    parse_level_warps, parse_level_warps_with, warps_from_script, AreaWarps, InstantWarp,
-    PaintingWarp, Warp,
+    AreaWarps, InstantWarp, PaintingWarp, Warp, parse_level_warps, parse_level_warps_with,
+    warps_from_script,
 };
 
 pub fn stub() -> &'static str {

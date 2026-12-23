@@ -15,6 +15,16 @@ pub enum RomFormat {
     N64,
 }
 
+impl RomFormat {
+    pub fn endian_label(&self) -> &'static str {
+        match self {
+            Self::Z64 => "Big Endian",
+            Self::V64 => "Middle Endian",
+            Self::N64 => "Little Endian",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RomRegion {
     NorthAmerica,
@@ -32,6 +42,16 @@ impl RomRegion {
             Self::Japan => "JP",
             Self::JapanShindou => "JS",
             Self::IQue => "IQue",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NorthAmerica => "North America",
+            Self::Europe => "Europe",
+            Self::Japan => "Japan",
+            Self::JapanShindou => "Japan (Shindou edition)",
+            Self::IQue => "Chinese (IQue Player)",
         }
     }
 }
@@ -97,7 +117,7 @@ pub fn detect_format(data: &[u8]) -> Result<RomFormat> {
     }
 }
 
-pub fn normalize_to_big_endian(data: &mut Vec<u8>, format: RomFormat) {
+pub fn normalize_to_big_endian(data: &mut [u8], format: RomFormat) {
     match format {
         RomFormat::Z64 => {}
         RomFormat::V64 => {

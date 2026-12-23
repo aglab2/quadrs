@@ -30,7 +30,9 @@ fn main() -> ExitCode {
         .first()
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("QUAD64_ROM").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64")));
+        .unwrap_or_else(|| {
+            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64"))
+        });
     let golden_dir = positional
         .get(1)
         .map(PathBuf::from)
@@ -51,7 +53,12 @@ fn main() -> ExitCode {
     }
 
     println!("ROM: {}", rom_path.display());
-    let mut ctx = Ctx { rom, golden_dir, passed: 0, failed: Vec::new() };
+    let mut ctx = Ctx {
+        rom,
+        golden_dir,
+        passed: 0,
+        failed: Vec::new(),
+    };
     for (name, run) in checks::CHECKS {
         if only.is_empty() || only.iter().any(|o| o == name) {
             run(&mut ctx);
@@ -59,5 +66,9 @@ fn main() -> ExitCode {
     }
 
     println!("\n{} passed, {} failed", ctx.passed, ctx.failed.len());
-    if ctx.failed.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    if ctx.failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
 }

@@ -1,4 +1,4 @@
-use quad64_sm64::{ObjectKind, RomMetadata, RomSession, ServiceError, ServiceResult};
+use quad64_sm64::{LevelInfo, ObjectKind, RomMetadata, RomSession, ServiceError, ServiceResult};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,37 @@ impl RomService {
 
     pub fn metadata(&self) -> Option<RomMetadata> {
         self.session.as_ref().map(RomSession::metadata)
+    }
+
+    pub fn levels(&self) -> Vec<LevelInfo> {
+        self.session
+            .as_ref()
+            .map_or_else(Vec::new, RomSession::list_levels)
+    }
+
+    pub fn current_level_id(&self) -> Option<u16> {
+        Some(self.session.as_ref()?.level().ok()?.level_id())
+    }
+
+    pub fn current_area_id(&self) -> Option<u8> {
+        self.session.as_ref()?.current_area_id().ok()
+    }
+
+    pub fn area_ids(&self) -> Vec<u8> {
+        self.session
+            .as_ref()
+            .and_then(|s| s.level().ok())
+            .map_or_else(Vec::new, |l| l.area_ids())
+    }
+
+    pub fn load_level(&mut self, level_id: u16) -> ServiceResult<()> {
+        let session = self.session.as_mut().ok_or(ServiceError::NoLevelLoaded)?;
+        session.switch_level(level_id).map(drop)
+    }
+
+    pub fn load_area(&mut self, area_id: u8) -> ServiceResult<()> {
+        let session = self.session.as_mut().ok_or(ServiceError::NoLevelLoaded)?;
+        session.load_area(area_id).map(drop)
     }
 
     pub fn area_summary(&self) -> ServiceResult<AreaSummary> {

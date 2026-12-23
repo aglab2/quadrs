@@ -1,3 +1,4 @@
+use crate::file_dialog;
 use crate::layout::{MIN_WINDOW_SIZE, WINDOW_SIZE};
 use crate::panels::compose;
 use crate::state::{AppState, RendererInfo};
@@ -30,6 +31,7 @@ impl Quad64App {
 
 impl eframe::App for Quad64App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        file_dialog::poll(ui.ctx(), &mut self.state);
         compose(ui, &mut self.state);
         if self.state.quit_requested {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);

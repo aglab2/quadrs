@@ -1,6 +1,9 @@
+use crate::dialogs::level_label;
+use crate::file_dialog::OpenDialog;
 use crate::layout::LayoutState;
 use crate::menu::MenuAction;
 use crate::service::RomService;
+use quad64_sm64::STARTUP_LEVEL;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +19,10 @@ pub struct AppState {
     pub renderer: Option<RendererInfo>,
     pub layout: LayoutState,
     pub quit_requested: bool,
+    pub open_dialog: OpenDialog,
+    pub level_dialog: Option<u16>,
+    pub rom_info_open: bool,
+    pub error: Option<String>,
 }
 
 impl AppState {
@@ -30,25 +37,77 @@ impl AppState {
         let path = path.as_ref();
         match self.service.open(path) {
             Ok(meta) => {
-                self.status = format!(
-                    "Loaded {} ({:?}, {:?})",
+                self.level_dialog = None;
+                self.error = None;
+                let loaded = format!(
+                    "Loaded {} ({}, {})",
                     meta.internal_name.trim_end(),
-                    meta.region,
-                    meta.format
+                    meta.region.label(),
+                    meta.format.endian_label()
                 );
+                if self.load_level(STARTUP_LEVEL) {
+                    self.status = loaded;
+                }
                 true
             }
             Err(e) => {
-                self.status = format!("Failed to open {}: {e}", path.display());
+                self.fail(format!("Failed to open {}: {e}", path.display()));
                 false
             }
         }
     }
 
+    fn fail(&mut self, message: String) {
+        self.status = message.clone();
+        self.error = Some(message);
+    }
+
+    fn load_level(&mut self, level_id: u16) -> bool {
+        let label = level_label(&self.service.levels(), level_id);
+        match self.service.load_level(level_id) {
+            Ok(()) => {
+                self.status = format!("Loaded {label}");
+                true
+            }
+            Err(e) => {
+                self.fail(format!("Failed to load {label}: {e}"));
+                false
+            }
+        }
+    }
+
+    fn load_area(&mut self, area_id: u8) {
+        if self.service.current_area_id() == Some(area_id) {
+            return;
+        }
+        match self.service.load_area(area_id) {
+            Ok(()) => self.status = format!("Switched to area {area_id}"),
+            Err(e) => self.fail(format!("Failed to load area {area_id}: {e}")),
+        }
+    }
+
     pub fn apply(&mut self, action: MenuAction) {
         match action {
+            MenuAction::OpenRom => {
+                if matches!(self.open_dialog, OpenDialog::Closed) {
+                    self.open_dialog = OpenDialog::Requested;
+                }
+            }
+            MenuAction::SelectLevel => {
+                self.level_dialog = self
+                    .service
+                    .is_loaded()
+                    .then(|| self.service.current_level_id().unwrap_or(STARTUP_LEVEL));
+            }
+            MenuAction::LoadLevel(level_id) => {
+                self.load_level(level_id);
+            }
+            MenuAction::LoadArea(area_id) => self.load_area(area_id),
+            MenuAction::ShowRomInfo => self.rom_info_open = self.service.is_loaded(),
             MenuAction::CloseRom => {
                 self.service.close();
+                self.level_dialog = None;
+                self.rom_info_open = false;
                 self.status = "No ROM loaded".into();
             }
             MenuAction::ShowView(view) => self.layout.central = view,
@@ -102,5 +161,18 @@ mod tests {
         assert_eq!(state.layout.central, CentralView::ScriptDumps);
         state.apply(MenuAction::Quit);
         assert!(state.quit_requested);
+    }
+
+    #[test]
+    fn level_actions_need_a_rom() {
+        let mut state = AppState::new();
+        state.apply(MenuAction::SelectLevel);
+        assert_eq!(state.level_dialog, None);
+        state.apply(MenuAction::ShowRomInfo);
+        assert!(!state.rom_info_open);
+        state.apply(MenuAction::OpenRom);
+        assert!(matches!(state.open_dialog, OpenDialog::Requested));
+        state.apply(MenuAction::LoadLevel(0x09));
+        assert!(state.error.is_some());
     }
 }
