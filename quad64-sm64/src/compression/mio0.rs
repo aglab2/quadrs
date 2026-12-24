@@ -1,4 +1,4 @@
-use crate::compression::Compressor;
+use super::Compressor;
 use quad64_core::{Quad64CoreError, Result};
 
 const MIO0_HEADER_SIZE: usize = 0x10;

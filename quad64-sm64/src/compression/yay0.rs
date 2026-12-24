@@ -1,4 +1,5 @@
-use crate::compression::{Compressor, check_decoded_size, header_words};
+use super::output::Output;
+use super::{Compressor, check_decoded_size, header_words};
 use quad64_core::{Quad64CoreError, Result};
 
 const COMMANDS_OFFSET: usize = 0x10;
@@ -52,9 +53,9 @@ pub fn decode_yay0(data: &[u8]) -> Result<Vec<u8>> {
     let stream = |at| Stream { data, at };
     let (mut commands, mut links, mut bytes) =
         (stream(COMMANDS_OFFSET), stream(links_at), stream(bytes_at));
-    let mut out = Vec::with_capacity(dest_size);
+    let mut out = Output::new(dest_size, "Yay0");
     let (mut bits, mut left) = (0u32, 0);
-    while out.len() < dest_size {
+    while !out.is_full() {
         if left == 0 {
             (bits, left) = (u32::from_be_bytes(commands.take()?), 32);
         }
@@ -62,7 +63,7 @@ pub fn decode_yay0(data: &[u8]) -> Result<Vec<u8>> {
         bits <<= 1;
         left -= 1;
         if literal {
-            out.extend(bytes.take::<1>()?);
+            out.literals(&bytes.take::<1>()?)?;
             continue;
         }
         let link = u16::from_be_bytes(links.take()?) as usize;
@@ -70,19 +71,9 @@ pub fn decode_yay0(data: &[u8]) -> Result<Vec<u8>> {
             0 => bytes.take::<1>()?[0] as usize + LONG_MATCH_BASE,
             len => len + 2,
         };
-        let distance = (link & 0xFFF) + 1;
-        if distance > out.len() || out.len() + len > dest_size {
-            return Err(Quad64CoreError::InvalidData(format!(
-                "Yay0 match of {len} bytes at distance {distance} does not fit after {} of {dest_size} bytes",
-                out.len()
-            )));
-        }
-        let from = out.len() - distance;
-        for i in from..from + len {
-            out.push(out[i]);
-        }
+        out.repeat((link & 0xFFF) + 1, len)?;
     }
-    Ok(out)
+    out.finish()
 }
 
 #[cfg(test)]

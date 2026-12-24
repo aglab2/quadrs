@@ -33,6 +33,7 @@ pub use compression::lz4t::{Lz4t, Lz4tHeader, decode_lz4t, decode_lz4t_header, i
 pub use compression::mio0::{
     Mio0, Mio0Header, decode_header, decode_mio0, decode_segment, encode_mio0, is_fake_mio0,
 };
+pub use compression::rnc::{Rnc1, Rnc2, decode_rnc1, decode_rnc2};
 pub use compression::yay0::{Yay0, decode_yay0};
 pub use compression::{COMPRESSORS, Compressor, compressor_names, find_compressor};
 pub use decomp::DecompLayout;

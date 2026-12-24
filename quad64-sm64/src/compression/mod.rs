@@ -1,12 +1,15 @@
 pub mod deflate;
 pub mod lz4t;
 pub mod mio0;
+mod output;
+pub mod rnc;
 pub mod yay0;
 
 use deflate::Deflate;
 use lz4t::Lz4t;
 use mio0::Mio0;
 use quad64_core::{Quad64CoreError, Result};
+use rnc::{Rnc1, Rnc2};
 use std::fmt::Debug;
 use yay0::Yay0;
 
@@ -25,7 +28,7 @@ pub trait Compressor: Debug + Sync {
     }
 }
 
-pub static COMPRESSORS: &[&dyn Compressor] = &[&Mio0, &Lz4t, &Yay0, &Deflate];
+pub static COMPRESSORS: &[&dyn Compressor] = &[&Mio0, &Lz4t, &Yay0, &Deflate, &Rnc1, &Rnc2];
 
 pub fn find_compressor(data: &[u8]) -> Option<&'static dyn Compressor> {
     COMPRESSORS.iter().copied().find(|c| c.detect(data))
@@ -67,19 +70,24 @@ mod tests {
             (b"LZ3U", "LZ4T"),
             (b"Yay0", "Yay0"),
             (b"LDFT", "DEFLATE"),
+            (b"RNC\x01", "RNC1"),
+            (b"RNC\x02", "RNC2"),
         ] {
             assert_eq!(find_compressor(magic).unwrap().name(), name);
             let matches = COMPRESSORS.iter().filter(|c| c.detect(magic)).count();
             assert_eq!(matches, 1, "{name}");
         }
-        for other in [&b"RNC\x01"[..], b"RNC\x02", b"MIO", b"", &[0; 16]] {
+        for other in [&b"RNC\x03"[..], b"RNC", b"MIO", b"", &[0; 16]] {
             assert!(find_compressor(other).is_none());
         }
     }
 
     #[test]
     fn truncated_blocks_are_errors() {
-        for (compressor, magic) in COMPRESSORS.iter().zip([b"MIO0", b"LZ4T", b"Yay0", b"LDFT"]) {
+        for (compressor, magic) in COMPRESSORS
+            .iter()
+            .zip([b"MIO0", b"LZ4T", b"Yay0", b"LDFT", b"RNC\x01", b"RNC\x02"])
+        {
             let mut block = magic.to_vec();
             block.extend(16u32.to_be_bytes());
             block.extend([0, 0, 0, 0x10, 0, 0, 0, 0x10]);

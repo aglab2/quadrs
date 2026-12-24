@@ -8,13 +8,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::thread;
 
-const SUPPORTED: [(&str, &str); 4] = [
+const SUPPORTED: [(&str, &str); 6] = [
     ("mio0", "MIO0"),
     ("lz4t", "LZ4T"),
     ("yay0", "Yay0"),
     ("gzip", "DEFLATE"),
+    ("rnc1", "RNC1"),
+    ("rnc2", "RNC2"),
 ];
-const UNSUPPORTED: [&str; 3] = ["rnc1", "rnc2", "uncomp"];
+const UNSUPPORTED: [&str; 1] = ["uncomp"];
 
 type Golden = BTreeMap<String, Vec<String>>;
 type Problems = Vec<String>;

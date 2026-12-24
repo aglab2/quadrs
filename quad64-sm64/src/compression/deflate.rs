@@ -1,4 +1,4 @@
-use crate::compression::{Compressor, check_decoded_size, header_words};
+use super::{Compressor, check_decoded_size, header_words};
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use quad64_core::{Quad64CoreError, Result};
 

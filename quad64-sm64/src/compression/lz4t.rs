@@ -1,4 +1,5 @@
-use crate::compression::{Compressor, check_decoded_size};
+use super::output::Output;
+use super::{Compressor, check_decoded_size};
 use quad64_core::{Quad64CoreError, Result};
 
 const LZ4T_HEADER_SIZE: usize = 0x10;
@@ -102,13 +103,7 @@ pub fn decode_lz4t(data: &[u8]) -> Result<Vec<u8>> {
         at: LZ4T_HEADER_SIZE,
         nibbles: u32::from_be_bytes([data[n], data[n + 1], data[n + 2], data[n + 3]]),
     };
-    let mut out = Vec::with_capacity(header.dest_size);
-    let overflow = || {
-        Quad64CoreError::InvalidData(format!(
-            "LZ4T block unpacks to more than {} bytes",
-            header.dest_size
-        ))
-    };
+    let mut out = Output::new(header.dest_size, "LZ4T");
     while let Some(nibble) = input.nibble()? {
         let (mut code, mut limit) = (nibble, 7);
         if nibble & 8 != 0 {
@@ -117,10 +112,7 @@ pub fn decode_lz4t(data: &[u8]) -> Result<Vec<u8>> {
                 0 => input.length()? + LONG_LITERAL_BASE,
                 len => len,
             };
-            if out.len() + len > header.dest_size {
-                return Err(overflow());
-            }
-            out.extend_from_slice(input.take(len)?);
+            out.literals(input.take(len)?)?;
             input.nibbles <<= 4;
             if short == 7 {
                 continue;
@@ -143,28 +135,9 @@ pub fn decode_lz4t(data: &[u8]) -> Result<Vec<u8>> {
         if code == limit {
             len += input.length()?;
         }
-        if distance > out.len() {
-            return Err(Quad64CoreError::InvalidData(format!(
-                "LZ4T match distance {distance} exceeds {} written bytes",
-                out.len()
-            )));
-        }
-        if out.len() + len > header.dest_size {
-            return Err(overflow());
-        }
-        let from = out.len() - distance;
-        for i in from..from + len {
-            out.push(out[i]);
-        }
+        out.repeat(distance, len)?;
     }
-    if out.len() != header.dest_size {
-        return Err(Quad64CoreError::InvalidData(format!(
-            "LZ4T block unpacks to {} bytes instead of {}",
-            out.len(),
-            header.dest_size
-        )));
-    }
-    Ok(out)
+    out.finish()
 }
 
 #[cfg(test)]
