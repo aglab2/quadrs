@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 mod parsers;
 
 pub use parsers::LevelParser;
-use parsers::{VANILLA, find_parser, find_ultrasm64_parser};
+use parsers::{VANILLA, find_music_parser, find_parser};
 
 pub const LEVEL_IDS: [(&str, u16); 31] = [
     ("[C01] Bob-omb Battlefield", 0x09),
@@ -113,7 +113,7 @@ const KNOWN_HANDLERS: [&str; 0x42] = [
     "puppylight_environment",
     "puppylight_node",
 ];
-const ULTRASM64_HANDLERS: usize = 0x3D;
+const SET_MUSIC: &str = "set_music";
 const MODEL_ID_MASK: u16 = 0x0FFF;
 const AREA_WITH_RENDER_OFFSET: usize = 0x14;
 pub(crate) const WIDE_OBJECT: usize = 0x1C;
@@ -524,6 +524,13 @@ impl Writer<'_> {
     }
 }
 
+/// Both layouts of `set_music` are 8 bytes long, only the code of the handler tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MusicLayout {
+    Sequence,
+    ReverbAndSequence,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LevelFormat {
     pub commands: Vec<LevelHandler>,
@@ -550,33 +557,24 @@ impl LevelFormat {
         &VANILLA_FORMAT
     }
 
-    fn with_parsers<'a>(
+    pub fn from_handlers<'a>(
         handlers: impl IntoIterator<Item = &'a str>,
-        find: fn(&str) -> Option<&'static LevelParser>,
+        music: Option<MusicLayout>,
     ) -> Self {
         let commands = handlers.into_iter().map(|name| LevelHandler {
             name: name.into(),
-            parser: find(name),
+            parser: match name {
+                SET_MUSIC => Some(find_music_parser(music)),
+                _ => find_parser(name),
+            },
         });
         Self {
             commands: commands.collect(),
         }
     }
 
-    pub fn from_handlers<'a>(handlers: impl IntoIterator<Item = &'a str>) -> Self {
-        Self::with_parsers(handlers, find_parser)
-    }
-
-    pub fn from_ultrasm64_handlers<'a>(handlers: impl IntoIterator<Item = &'a str>) -> Self {
-        Self::with_parsers(handlers, find_ultrasm64_parser)
-    }
-
-    pub fn hackersm64() -> Self {
-        Self::from_handlers(KNOWN_HANDLERS)
-    }
-
-    pub fn ultrasm64() -> Self {
-        Self::from_ultrasm64_handlers(KNOWN_HANDLERS[..ULTRASM64_HANDLERS].iter().copied())
+    pub fn hackersm64(music: Option<MusicLayout>) -> Self {
+        Self::from_handlers(KNOWN_HANDLERS, music)
     }
 
     pub(crate) fn parser(&self, opcode: u8) -> Option<&'static LevelParser> {
@@ -980,9 +978,9 @@ mod tests {
     }
 
     #[test]
-    fn ultrasm64_models_keep_their_layer() {
+    fn short_models_keep_their_layer() {
         let raw = bytes("2108412307001000");
-        let mut cmd = LevelScriptCommand::parse(&raw, &LevelFormat::ultrasm64()).unwrap();
+        let mut cmd = LevelScriptCommand::parse(&raw, &LevelFormat::hackersm64(None)).unwrap();
         let CommandKind::LoadModelFromDl { model, .. } = &mut cmd.kind else {
             panic!("{cmd:?}");
         };
@@ -1185,7 +1183,11 @@ mod tests {
         let kinds: Vec<CommandKind> = [&object[..], &warp, &model, &geo, &music]
             .into_iter()
             .map(|raw| {
-                let c = LevelScriptCommand::parse(raw, &LevelFormat::hackersm64()).unwrap();
+                let c = LevelScriptCommand::parse(
+                    raw,
+                    &LevelFormat::hackersm64(Some(MusicLayout::ReverbAndSequence)),
+                )
+                .unwrap();
                 assert_eq!(c.to_bytes(), raw);
                 c.kind
             })
@@ -1228,7 +1230,7 @@ mod tests {
         let mut handlers = KNOWN_HANDLERS;
         handlers[0x23] = "place_object_ns";
         handlers[0x3A] = "place_obj_not_ns";
-        let commands = LevelFormat::from_handlers(handlers);
+        let commands = LevelFormat::from_handlers(handlers, None);
         for opcode in [0x23, 0x3A] {
             let mut raw = vec![opcode, 0x1C, 0x3F, 0, 0, 1, 0, 2, 0, 3];
             raw.extend([
@@ -1255,7 +1257,7 @@ mod tests {
 
     #[test]
     fn moved_commands_keep_their_opcodes() {
-        let commands = LevelFormat::from_handlers(["sleep", "made_up", "jump"]);
+        let commands = LevelFormat::from_handlers(["sleep", "made_up", "jump"], None);
         for (raw, want) in [
             (&[0, 4, 0, 7][..], CommandKind::Sleep { frames: 7 }),
             (

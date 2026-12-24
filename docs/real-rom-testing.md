@@ -74,6 +74,11 @@ compiler emitted the behaviors from last to first, so `naming.rs` also tries the
 linker map for this ROM, so the test does not score its behavior names; compared with the sources once, 331 were right
 and 15 wrong. The other 657 have no name, because without symbols only unchanged scripts can be recognized.
 
+`set_music` is 8 bytes long in every fork, but the sequence is at byte 4 in some and at byte 6 in others, whatever the
+length of `EXECUTE` is. `find_music_layout` reads which one from the handler. Without names, the level jump table is the
+one whose handlers 0x00, 0x01 and 0x16 read three words from the script. If the layout is not found, the command stays
+undecoded. The test takes the expected layout from the sources of each fork.
+
 Lengths of geo and behavior commands come from the code of their handlers: `handlers.rs` follows every path and reads by
 how much the script pointer advances. Geo handlers are followed once for every value of the second byte of a command, so
 the exact length is known for each of them. This tells packed native calls from wide ones, short billboards from long

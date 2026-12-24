@@ -1,4 +1,6 @@
-use super::{CommandKind as K, Condition, MODEL_ID_MASK, Reader, SegmentLoad, WarpNode};
+use super::{
+    CommandKind as K, Condition, MODEL_ID_MASK, MusicLayout, Reader, SegmentLoad, WarpNode,
+};
 use super::{WIDE_INSTANT_WARP, WIDE_MODEL_FROM_DL, WIDE_OBJECT};
 use crate::descriptions::{LevelScriptDescriber, byte, condition as describe_condition};
 use crate::descriptions::{half, short, word};
@@ -525,6 +527,16 @@ pub(super) static VANILLA: [LevelParser; 0x3C] = {
     ]
 };
 
+fn model_below_layer(r: &Reader) -> K {
+    if r.0.len() >= WIDE_MODEL_FROM_DL {
+        return model_from_dl(r);
+    }
+    K::LoadModelFromDl {
+        model: r.u16(2) & MODEL_ID_MASK,
+        display_list: r.u32(4),
+    }
+}
+
 fn compressed_text(_: &LevelScriptDescriber, c: &[u8]) -> Option<String> {
     Some(format!(
         "Load Segment 0x{:02X} from compressed data at ROM addr 0x{:08X} to 0x{:08X}",
@@ -534,7 +546,10 @@ fn compressed_text(_: &LevelScriptDescriber, c: &[u8]) -> Option<String> {
     ))
 }
 
-fn wide_instant_warp_text(_: &LevelScriptDescriber, c: &[u8]) -> Option<String> {
+fn wide_instant_warp_text(d: &LevelScriptDescriber, c: &[u8]) -> Option<String> {
+    if c.len() < WIDE_INSTANT_WARP {
+        return instant_warp_text(d, c);
+    }
     Some(format!(
         "Define Instant warp (To area {},Teleport ({},{},{}), Trigger = collision id 0x{:02X})",
         byte(c, 3)?,
@@ -545,7 +560,7 @@ fn wide_instant_warp_text(_: &LevelScriptDescriber, c: &[u8]) -> Option<String> 
     ))
 }
 
-static HACKERSM64: [LevelParser; 6] = {
+static HACKERSM64: [LevelParser; 5] = {
     use LevelParser as P;
     [
         P::new("load_yay0", 12, |r| K::LoadMio0(load(r)))
@@ -554,11 +569,14 @@ static HACKERSM64: [LevelParser; 6] = {
         P::new("load_yay0_texture", 12, |r| K::LoadMio0Texture(load(r)))
             .text(compressed_text)
             .grouped(TWO_WORDS),
-        P::new("load_model_from_dl", 8, model_from_dl)
+        P::new("load_model_from_dl", 8, model_below_layer)
             .text(|_, c| {
+                let model = match half(c, 10) {
+                    Some(model) => model,
+                    None => half(c, 2)? & MODEL_ID_MASK,
+                };
                 Some(format!(
-                    "Define Model ID 0x{:02X}; Load Fast3D from 0x{:08X}",
-                    half(c, 10)?,
+                    "Define Model ID 0x{model:02X}; Load Fast3D from 0x{:08X}",
                     word(c, 4)?
                 ))
             })
@@ -576,20 +594,6 @@ static HACKERSM64: [LevelParser; 6] = {
         })
         .grouped(WORD),
         P::new("create_instant_warp", 10, instant_warp).text(wide_instant_warp_text),
-        P::new("set_music", 6, |r| {
-            if r.0.len() < 8 {
-                return K::SetBackgroundMusic {
-                    preset: r.u16(2),
-                    sequence: r.u16(4),
-                };
-            }
-            K::SetBackgroundMusicWithReverb {
-                preset: r.u16(2),
-                reverb: [r.u8(4), r.u8(5)],
-                sequence: r.u16(6),
-            }
-        })
-        .text(|_, c| Some(format!("Set music (Seq = 0x{:02X})", half(c, 6)?))),
     ]
 };
 
@@ -663,6 +667,31 @@ static STAR_ROAD: [LevelParser; 2] = {
     ]
 };
 
+static MUSIC: [LevelParser; 2] = {
+    use LevelParser as P;
+    [
+        P::opaque("set_music"),
+        P::new("set_music", 8, |r| K::SetBackgroundMusicWithReverb {
+            preset: r.u16(2),
+            reverb: [r.u8(4), r.u8(5)],
+            sequence: r.u16(6),
+        })
+        .text(|_, c| Some(format!("Set music (Seq = 0x{:02X})", half(c, 6)?))),
+    ]
+};
+
+pub(super) fn find_music_parser(layout: Option<MusicLayout>) -> &'static LevelParser {
+    let [undecoded, with_reverb] = &MUSIC;
+    match layout {
+        Some(MusicLayout::Sequence) => VANILLA
+            .iter()
+            .find(|p| p.handler == undecoded.handler)
+            .expect("the retail game sets music"),
+        Some(MusicLayout::ReverbAndSequence) => with_reverb,
+        None => undecoded,
+    }
+}
+
 pub(super) fn find_parser(handler: &str) -> Option<&'static LevelParser> {
     HACKERSM64
         .iter()
@@ -671,29 +700,4 @@ pub(super) fn find_parser(handler: &str) -> Option<&'static LevelParser> {
         .chain(&MA2)
         .chain(&STAR_ROAD)
         .find(|p| p.handler == handler)
-}
-
-/// UltraSM64 keeps the layouts of the retail game, but `load_model_from_dl` packs a layer above the model.
-static ULTRASM64: [LevelParser; 1] =
-    [
-        LevelParser::new("load_model_from_dl", 8, |r| K::LoadModelFromDl {
-            model: r.u16(2) & MODEL_ID_MASK,
-            display_list: r.u32(4),
-        })
-        .text(|_, c| {
-            Some(format!(
-                "Define Model ID 0x{:02X}; Load Fast3D from 0x{:08X}",
-                half(c, 2)? & MODEL_ID_MASK,
-                word(c, 4)?
-            ))
-        })
-        .grouped(WORD),
-    ];
-
-pub(super) fn find_ultrasm64_parser(handler: &str) -> Option<&'static LevelParser> {
-    ULTRASM64
-        .iter()
-        .chain(&VANILLA)
-        .find(|p| p.handler == handler)
-        .or_else(|| find_parser(handler))
 }

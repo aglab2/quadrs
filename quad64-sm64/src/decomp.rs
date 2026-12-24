@@ -2,9 +2,9 @@ use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat, LIT_BEHAVIOR_HAND
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{GEO_HANDLER_PREFIX, GeoFormat};
-use crate::handlers::{fixed_lengths, lengths_by_params};
+use crate::handlers::{Operand, fixed_lengths, lengths_by_params, operands};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables, SHORT_SPECIAL_PRESET_SIZE};
-use crate::levelscript::{LEVEL_HANDLER_PREFIX, LevelFormat};
+use crate::levelscript::{LEVEL_HANDLER_PREFIX, LevelFormat, MusicLayout};
 use crate::materials::{MaterialTables, find_material_tables};
 use crate::rom::detect_region;
 use crate::segments::find_segment_02_load;
@@ -30,6 +30,9 @@ const CODE_ADDRESSES: std::ops::Range<u32> = 0x8000_0400..0x8080_0000;
 const MAX_CODE_END: usize = 0x20_0000;
 const MAX_BOOT_END: usize = 0x2_0000;
 const BEHAVIOR_HANDLERS: usize = 0x38;
+const LEVEL_HANDLERS: usize = 0x3C;
+const ROM_RANGE_HANDLERS: [usize; 3] = [0x00, 0x01, 0x16];
+const SET_MUSIC: usize = 0x36;
 const MIN_GEO_HANDLERS: usize = 0x21;
 const LEVEL_BATCH_GEO_HANDLERS: usize = 0x30;
 const MAX_HANDLER_SPREAD: u32 = 0x2000;
@@ -291,6 +294,44 @@ fn find_geo_handlers(tables: &[Vec<u32>]) -> &[u32] {
         .unwrap_or_default()
 }
 
+/// Among the handlers of level commands, those that run a script or load code read a ROM range and an address.
+fn find_level_handlers<'a>(
+    rom: &[u8],
+    engine: &[EngineSegment],
+    tables: &'a [Vec<u32>],
+) -> Option<&'a [u32]> {
+    let is_level_table = |handlers: &&[u32]| {
+        let operands = operands(rom, engine, handlers);
+        ROM_RANGE_HANDLERS.iter().all(|opcode| {
+            [4, 8, 12].iter().all(|offset| {
+                operands[*opcode].contains(&Operand {
+                    offset: *offset,
+                    size: 4,
+                })
+            })
+        })
+    };
+    tables
+        .iter()
+        .flat_map(|t| t.windows(LEVEL_HANDLERS))
+        .filter(|t| is_one_file(t))
+        .find(is_level_table)
+}
+
+fn find_music_layout(
+    rom: &[u8],
+    engine: &[EngineSegment],
+    handlers: &[u32],
+) -> Option<MusicLayout> {
+    let operands = operands(rom, engine, handlers);
+    let reads_half = |offset| operands.get(SET_MUSIC)?.get(&Operand { offset, size: 2 });
+    match (reads_half(4), reads_half(6)) {
+        (Some(_), None) => Some(MusicLayout::Sequence),
+        (None, Some(_)) => Some(MusicLayout::ReverbAndSequence),
+        _ => None,
+    }
+}
+
 fn find_microcode(rom: &[u8]) -> Result<Microcode> {
     let find = |text: &'static [u8]| {
         rom.windows(text.len())
@@ -327,22 +368,19 @@ fn find_microcode(rom: &[u8]) -> Result<Microcode> {
 
 impl DecompLayout {
     pub fn detect(rom: &[u8]) -> Result<Option<Self>> {
-        let wide = find_scripts(rom, EXECUTE_LENGTH);
-        let is_ultrasm64 = wide.is_none();
-        let short = || find_scripts(rom, SHORT_EXECUTE_LENGTH).filter(|_| !is_retail_engine(rom));
-        let Some((scripts, script_entry)) = wide.or_else(short) else {
+        let is_decomp = || !is_retail_engine(rom) && find_compressed_load(rom, 0x02).is_some();
+        let retail_length = || find_scripts(rom, SHORT_EXECUTE_LENGTH).filter(|_| is_decomp());
+        let Some((scripts, script_entry)) =
+            find_scripts(rom, EXECUTE_LENGTH).or_else(retail_length)
+        else {
             return Ok(None);
         };
-        let segment_02 = match find_compressed_load(rom, 0x02) {
-            Some(location) => location,
-            None if is_ultrasm64 => return Ok(None),
-            None => {
-                return Err(Quad64CoreError::UnsupportedFormat(format!(
-                    "a decomp ROM whose segment 0x02 is not compressed with any of {}",
-                    compressor_names()
-                )));
-            }
-        };
+        let segment_02 = find_compressed_load(rom, 0x02).ok_or_else(|| {
+            Quad64CoreError::UnsupportedFormat(format!(
+                "a decomp ROM whose segment 0x02 is not compressed with any of {}",
+                compressor_names()
+            ))
+        })?;
         let tables = handler_tables(rom).collect::<Vec<_>>();
         let symbols = SymbolMap::find(rom);
         let code = &rom[..rom.len().min(MAX_CODE_END)];
@@ -372,13 +410,15 @@ impl DecompLayout {
         };
         let materials = find_material_tables(rom, geo.has_command("node_batch_display_list"));
         let (presets, special_preset_size) = find_presets(rom);
-        let level_handlers = named(LEVEL_HANDLER_PREFIX, "load_and_execute")
-            .map(|handlers| handlers.into_iter().map(|(_, name)| name));
-        let level = match (level_handlers, is_ultrasm64) {
-            (Some(names), false) => LevelFormat::from_handlers(names),
-            (Some(names), true) => LevelFormat::from_ultrasm64_handlers(names),
-            (None, false) => LevelFormat::hackersm64(),
-            (None, true) => LevelFormat::ultrasm64(),
+        let level = match named(LEVEL_HANDLER_PREFIX, "load_and_execute") {
+            Some(handlers) => {
+                let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
+                LevelFormat::from_handlers(names, find_music_layout(rom, &engine, &addresses))
+            }
+            None => {
+                let handlers = find_level_handlers(rom, &engine, &tables).unwrap_or_default();
+                LevelFormat::hackersm64(find_music_layout(rom, &engine, handlers))
+            }
         };
         Ok(Some(Self {
             scripts,
@@ -464,7 +504,7 @@ mod tests {
                 microcode: Microcode::F3dex2,
                 format: ForkFormat {
                     geo: GeoFormat::from_lengths(Vec::new()),
-                    level: LevelFormat::hackersm64(),
+                    level: LevelFormat::hackersm64(None),
                     behavior: BehaviorFormat::from_lengths(Vec::new()),
                     special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
                 },
@@ -496,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn short_executes_are_ultrasm64_unless_the_engine_is_retail() {
+    fn executes_of_retail_length_need_another_engine() {
         let mut rom = fixture();
         rom.resize(0x80_0000, 0);
         rom[0x3E] = b'E';
@@ -513,7 +553,7 @@ mod tests {
         );
         let layout = DecompLayout::detect(&rom).unwrap().unwrap();
         assert_eq!(layout.scripts, (0x3000, 0x3100));
-        assert_eq!(layout.format.level, LevelFormat::ultrasm64());
+        assert_eq!(layout.format.level, LevelFormat::hackersm64(None));
         assert_eq!(layout.format.special_preset_size, SHORT_SPECIAL_PRESET_SIZE);
         assert_eq!(layout.presets.special_table, Some(0x6000));
 

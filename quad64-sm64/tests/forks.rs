@@ -1,8 +1,8 @@
 use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
     BehaviorNames, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
-    GeoSource, LEVEL_IDS, LevelFormat, LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat,
-    RomSession, TextureCategory,
+    GeoSource, LEVEL_IDS, LevelFormat, LevelObject, LoadedLevel, Microcode, MusicLayout,
+    ObjectKind, RomFormat, RomSession, TextureCategory,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -28,7 +28,6 @@ struct Format {
     stateful_geo_commands: &'static [&'static str],
     has_packed_addresses: bool,
     has_handler_names: bool,
-    is_ultrasm64: bool,
 }
 
 struct Fork {
@@ -52,17 +51,18 @@ const fn format(has_packed_addresses: bool) -> Format {
         stateful_geo_commands: &[],
         has_packed_addresses,
         has_handler_names: true,
-        is_ultrasm64: false,
     }
 }
 
-impl Format {
-    fn unnamed_level(&self) -> LevelFormat {
-        if self.is_ultrasm64 {
-            LevelFormat::ultrasm64()
-        } else {
-            LevelFormat::hackersm64()
-        }
+/// Every fork has its own `set_music`, so what it reads comes from its source.
+fn source_music(fork: &Fork) -> MusicLayout {
+    let path = rom_path(fork.source).unwrap();
+    let source = std::fs::read_to_string(path.join("src/engine/level_script.c")).unwrap();
+    let (_, sequence) = source.split_once("].musicParam2 = CMD_GET(s16, ").unwrap();
+    match sequence.split_once(')').unwrap().0 {
+        "4" => MusicLayout::Sequence,
+        "6" => MusicLayout::ReverbAndSequence,
+        other => panic!("{}: {other}", fork.source),
     }
 }
 
@@ -134,9 +134,15 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
     );
     if want.has_handler_names {
         assert!(format.level.commands.iter().map(|c| &c.name).eq(&level));
+        let names = level.iter().map(String::as_str);
+        let expected = LevelFormat::from_handlers(names, Some(source_music(fork)));
+        assert_eq!(format.level, expected, "{}", fork.rom);
     } else {
-        assert_eq!(format.level, want.unnamed_level());
-        let shared = SHARED_LEVEL_COMMANDS.min(format.level.commands.len());
+        assert_eq!(
+            format.level,
+            LevelFormat::hackersm64(Some(source_music(fork)))
+        );
+        let shared = SHARED_LEVEL_COMMANDS.min(level.len());
         let is_numbered = |name: &str| u8::from_str_radix(name, 16).is_ok();
         for (command, name) in std::iter::zip(&format.level.commands[..shared], &level[..shared]) {
             assert!(command.name == *name || is_numbered(name), "{name}");
@@ -201,7 +207,10 @@ fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
         .unwrap()
         .unwrap()
         .format;
-    assert_eq!(nameless.level, fork.format.unnamed_level());
+    assert_eq!(
+        nameless.level,
+        LevelFormat::hackersm64(Some(source_music(fork)))
+    );
     assert_eq!(&nameless.geo, geo);
     let guessed = nameless.behavior;
     let mut unnamed = Vec::new();
@@ -489,7 +498,6 @@ forks! {
             stateful_geo_commands: &[],
             has_packed_addresses: true,
             has_handler_names: true,
-            is_ultrasm64: false,
         },
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
@@ -563,7 +571,6 @@ forks! {
         rom: "mm.z64",
         format: Format {
             has_compact_transforms: true,
-            is_ultrasm64: true,
             ..without_handler_names(format(false))
         },
         microcode: Microcode::F3dex2,

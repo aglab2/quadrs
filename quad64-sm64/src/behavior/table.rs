@@ -94,7 +94,7 @@ mod tests {
         let names = ["begin", "break", "randomize_object", "hide"];
         let dialect = HackerSm64::with_format(&ForkFormat {
             geo: GeoFormat::from_lengths(Vec::new()),
-            level: LevelFormat::hackersm64(),
+            level: LevelFormat::hackersm64(None),
             behavior: BehaviorFormat::from_handlers(names, vec![None; 4]),
             special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
         });

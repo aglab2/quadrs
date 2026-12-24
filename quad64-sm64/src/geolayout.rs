@@ -1134,7 +1134,7 @@ mod tests {
         let mut banks = banks_with(0x0E, 0, bytes(script));
         banks.set_decomp_for_tests(ForkFormat {
             geo,
-            level: LevelFormat::hackersm64(),
+            level: LevelFormat::hackersm64(None),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
             special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
         });

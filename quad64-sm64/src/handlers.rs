@@ -80,6 +80,14 @@ struct Trace {
     stores: BTreeSet<u32>,
     ends: BTreeSet<Option<u32>>,
     returned: HashSet<Value>,
+    operands: BTreeSet<Operand>,
+}
+
+/// A value that a handler reads from its command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Operand {
+    pub offset: u32,
+    pub size: u32,
 }
 
 fn fields(w: u32) -> [usize; 3] {
@@ -188,6 +196,17 @@ impl State {
             Value::Constant(address) => Some(address),
             _ => None,
         };
+        if let Value::Script(offset) = r[rs].add(immediate(w)) {
+            let size = match w >> 26 {
+                0x20 | 0x24 => 1,
+                0x21 | 0x25 => 2,
+                0x23 => 4,
+                _ => 0,
+            };
+            if size > 0 {
+                trace.operands.insert(Operand { offset, size });
+            }
+        }
         let (register, value) = match (w >> 26, w & 0x3F) {
             (0, 0x21 | 0x25) if r[rt] == Value::Constant(0) => (rd, r[rs]),
             (0, 0x21 | 0x25) if r[rs] == Value::Constant(0) => (rd, r[rt]),
@@ -402,6 +421,24 @@ pub(crate) fn fixed_lengths(
     handlers.iter().map(length).collect()
 }
 
+/// What each handler reads from its command, nothing if the handlers do not share a script pointer.
+pub(crate) fn operands(
+    rom: &[u8],
+    segments: &[EngineSegment],
+    handlers: &[u32],
+) -> Vec<BTreeSet<Operand>> {
+    let code = Code { rom, segments };
+    let pointer = code.script_pointer(handlers);
+    let operands = |handler: &u32| {
+        let trace = code.trace(State::new(*handler, None), Some(pointer?), 0)?;
+        Some(trace.operands)
+    };
+    handlers
+        .iter()
+        .map(|handler| operands(handler).unwrap_or_default())
+        .collect()
+}
+
 pub(crate) fn lengths_by_params(
     rom: &[u8],
     segments: &[EngineSegment],
@@ -488,6 +525,18 @@ mod tests {
             })]
         );
         assert_eq!(fixed_lengths(&rom, &segments, &[RAM + 8]), [None]);
+    }
+
+    #[test]
+    fn operands_are_read_through_the_script_pointer() {
+        let handler = [LOAD, 0x8443_0006, 0x9044_0004, advance(8), JR_RA, STORE];
+        let rom: Vec<u8> = handler.iter().flat_map(|w| u32::to_be_bytes(*w)).collect();
+        let segments = [EngineSegment {
+            ram: RAM,
+            rom: (0, rom.len() as u32),
+        }];
+        let want = [(4, 1), (6, 2)].map(|(offset, size)| Operand { offset, size });
+        assert_eq!(operands(&rom, &segments, &[RAM]), [BTreeSet::from(want)]);
     }
 
     #[test]

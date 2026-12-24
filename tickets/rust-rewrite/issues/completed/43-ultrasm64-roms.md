@@ -8,7 +8,7 @@
 
 - [x] The 16 byte `EXECUTE` is recognized without taking retail ROMs for decomp ROMs
 - [x] 8 byte special presets are found and read
-- [x] `load_model_from_dl`, `create_instant_warp` and `set_music` are read in their older layouts
+- [x] The layouts of `load_model_from_dl` and `create_instant_warp` follow from their lengths, the one of `set_music` from the code of its handler
 - [x] The lighting commands of geo layouts and behaviors have names and the right lengths
 - [x] Behaviors that are the same as in HackerSM64 are named, though they are linked in reverse
 - [x] Real-ROM verification: `cargo test --test forks` compares the command tables and the number of areas, warps and objects with the sources, and an edit survives a save

@@ -67,9 +67,9 @@ pub use level::{
 };
 pub use levelscript::{
     CommandKind, CommandVisit, Condition, LEVEL_IDS, LevelFormat, LevelHandler, LevelParser,
-    LevelScript, LevelScriptCommand, LevelScriptNode, SegmentLoad, WarpNode, decode_commands,
-    encode_commands, parse_level_script, parse_level_script_from, parse_level_script_visit,
-    parse_level_script_with,
+    LevelScript, LevelScriptCommand, LevelScriptNode, MusicLayout, SegmentLoad, WarpNode,
+    decode_commands, encode_commands, parse_level_script, parse_level_script_from,
+    parse_level_script_visit, parse_level_script_with,
 };
 pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
