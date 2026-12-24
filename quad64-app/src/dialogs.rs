@@ -1,5 +1,4 @@
 use crate::file_dialog::{FileDialog, FileRequest, SAVE_FORMATS};
-use crate::menu::MenuAction;
 use crate::numbers::NumberFormat;
 use crate::settings::{FAR_RANGE, FOV_RANGE, NEAR_RANGE, ThemeChoice};
 use crate::state::AppState;
@@ -7,7 +6,6 @@ use eframe::egui;
 use quad64_sm64::{LevelInfo, RomMetadata};
 
 pub const UNSAVED_MESSAGE: &str = "You have unsaved changes, would you like to save the ROM?";
-const LEVEL_LIST_HEIGHT: f32 = 320.0;
 
 pub fn level_label(levels: &[LevelInfo], level_id: u16) -> String {
     levels
@@ -33,47 +31,12 @@ pub fn rom_info_rows(meta: &RomMetadata) -> [(&'static str, String); 5] {
 }
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
-    select_level(ctx, state);
     rom_info(ctx, state);
     settings(ctx, state);
     rename(ctx, state);
     save_as(ctx, state);
     unsaved(ctx, state);
     error(ctx, state);
-}
-
-fn select_level(ctx: &egui::Context, state: &mut AppState) {
-    let Some(mut selected) = state.level_dialog else {
-        return;
-    };
-    let levels = state.service.levels();
-    let mut load = false;
-    let mut cancel = false;
-    let modal = egui::Modal::new(egui::Id::unique("select_level")).show(ctx, |ui| {
-        ui.heading("Select a Level");
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .max_height(LEVEL_LIST_HEIGHT)
-            .show(ui, |ui| {
-                for level in &levels {
-                    let row = ui.selectable_value(&mut selected, level.level_id, level.label());
-                    load |= row.double_clicked();
-                }
-            });
-        ui.separator();
-        ui.horizontal(|ui| {
-            load |= ui.button("Load").clicked();
-            cancel = ui.button("Cancel").clicked();
-        });
-    });
-    if load {
-        state.level_dialog = None;
-        state.apply(MenuAction::LoadLevel(selected));
-    } else if cancel || modal.should_close() {
-        state.level_dialog = None;
-    } else {
-        state.level_dialog = Some(selected);
-    }
 }
 
 fn rom_info(ctx: &egui::Context, state: &mut AppState) {

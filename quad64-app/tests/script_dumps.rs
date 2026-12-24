@@ -67,7 +67,7 @@ fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
 impl Harness {
     fn new() -> Self {
         let mut state = AppState::new();
-        state.apply(MenuAction::ShowView(CentralView::ScriptDumps));
+        state.layout.central = CentralView::ScriptDumps;
         Self {
             ctx: egui::Context::default(),
             state,
@@ -471,8 +471,7 @@ fn clicking_around_never_panics() {
                 h.sized_frame(egui::vec2(820.0, 522.0), Vec::new());
             }
             17 => {
-                h.state
-                    .apply(MenuAction::ShowView(CentralView::ScriptDumps));
+                h.state.layout.central = CentralView::ScriptDumps;
             }
             _ => {}
         }

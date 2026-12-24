@@ -1,13 +1,12 @@
 use crate::dialogs::level_label;
-use crate::editor::Field;
 use crate::file_dialog::{FileDialog, FileRequest};
 use crate::layout::{LayoutState, SidebarTab};
 use crate::menu::MenuAction;
-use crate::picker::{Picker, PickerKind};
+use crate::picker::Picker;
 use crate::script_dumps::ScriptDumpState;
 use crate::selection::{ItemRef, Selection};
 use crate::service::RomService;
-use crate::settings::{SETTINGS_FILE, Settings, ThemeChoice};
+use crate::settings::{SETTINGS_FILE, Settings};
 use crate::textures::TextureEditor;
 use crate::viewer::{CameraMode, ViewportState};
 use quad64_sm64::{RomFormat, RomKind, STARTUP_LEVEL, object_combos_file_name};
@@ -27,12 +26,10 @@ pub struct AppState {
     pub layout: LayoutState,
     pub quit_requested: bool,
     pub file_dialog: FileDialog,
-    pub level_dialog: Option<u16>,
     pub rom_info_open: bool,
     pub error: Option<String>,
     pub selection: Selection,
     pub reveal_selection: bool,
-    pub focus: Option<Field>,
     pub picker: Option<Picker>,
     pub rename: Option<String>,
     pub unsaved: Option<MenuAction>,
@@ -136,7 +133,6 @@ impl AppState {
         match self.service.open(path) {
             Ok(meta) => {
                 self.reset_editing();
-                self.level_dialog = None;
                 self.error = None;
                 let loaded = format!(
                     "Loaded {} ({}, {})",
@@ -167,7 +163,6 @@ impl AppState {
         self.selection.clear();
         self.picker = None;
         self.rename = None;
-        self.focus = None;
         self.viewport.drag = None;
         self.viewport.pad = None;
     }
@@ -356,12 +351,6 @@ impl AppState {
                     self.launch_rom();
                 }
             }
-            MenuAction::SelectLevel => {
-                self.level_dialog = self
-                    .service
-                    .is_loaded()
-                    .then(|| self.service.current_level_id().unwrap_or(STARTUP_LEVEL));
-            }
             MenuAction::LoadLevel(level_id) => {
                 self.load_level(level_id);
             }
@@ -370,38 +359,24 @@ impl AppState {
             MenuAction::CloseRom => {
                 self.service.close();
                 self.reset_editing();
-                self.level_dialog = None;
                 self.rom_info_open = false;
                 self.status = "No ROM loaded".into();
             }
-            MenuAction::ShowView(view) => self.layout.central = view,
-            MenuAction::ReplacePreset => self.open_picker(PickerKind::Preset),
-            MenuAction::ReplaceBehavior => self.open_picker(PickerKind::Behavior),
-            MenuAction::Focus(field) => self.focus = Some(field),
             MenuAction::RenameCombo => {
                 self.rename = self.primary_object().and_then(|(_, object)| {
                     let session = self.service.session()?;
                     session.object_name(object.data()).ok()
                 });
             }
-            MenuAction::SetTheme(theme) => self.set_theme(theme),
             MenuAction::ShowSettings => self.settings_draft = Some(self.settings.clone()),
             MenuAction::Quit => self.quit_requested = true,
         }
-    }
-
-    fn set_theme(&mut self, theme: ThemeChoice) {
-        self.update_settings(Settings {
-            theme,
-            ..self.settings.clone()
-        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::CentralView;
 
     #[test]
     fn starts_without_rom() {
@@ -437,10 +412,6 @@ mod tests {
         state.apply(MenuAction::CloseRom);
         assert!(!state.service.is_loaded());
         assert_eq!(state.status, "No ROM loaded");
-        state.apply(MenuAction::ShowView(CentralView::Textures));
-        assert_eq!(state.layout.central, CentralView::Textures);
-        state.apply(MenuAction::ShowView(CentralView::ScriptDumps));
-        assert_eq!(state.layout.central, CentralView::ScriptDumps);
         state.apply(MenuAction::Quit);
         assert!(state.quit_requested);
     }
@@ -448,8 +419,6 @@ mod tests {
     #[test]
     fn level_actions_need_a_rom() {
         let mut state = AppState::new();
-        state.apply(MenuAction::SelectLevel);
-        assert_eq!(state.level_dialog, None);
         state.apply(MenuAction::ShowRomInfo);
         assert!(!state.rom_info_open);
         state.apply(MenuAction::OpenRom);

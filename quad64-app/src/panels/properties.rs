@@ -1,4 +1,5 @@
-use crate::editor::{Field, PARAM_FLAGS, ROTATION_FLAGS};
+use crate::editor::{PARAM_FLAGS, ROTATION_FLAGS};
+use crate::menu::MenuAction;
 use crate::numbers::{Number, NumberFormat, edit};
 use crate::panels::placeholder;
 use crate::picker::PickerKind;
@@ -14,7 +15,6 @@ pub fn address_text(address: Option<u32>) -> String {
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    let focus = state.focus.take();
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| match state.selection.primary() {
@@ -24,8 +24,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.weak(format!("{} items selected", state.selection.len()));
                 }
                 match item {
-                    ItemRef::Object(id) => object(ui, state, id, focus),
-                    ItemRef::Warp(id) => warp(ui, state, id, focus),
+                    ItemRef::Object(id) => object(ui, state, id),
+                    ItemRef::Warp(id) => warp(ui, state, id),
                 }
             }
         });
@@ -59,8 +59,8 @@ impl Rows<'_> {
         self.ui.end_row();
     }
 
-    fn number<T: Number>(&mut self, label: &str, value: &mut T, focus: bool) -> egui::Response {
-        self.number_as(label, value, self.enabled, focus, self.format)
+    fn number<T: Number>(&mut self, label: &str, value: &mut T) -> egui::Response {
+        self.number_as(label, value, self.enabled, self.format)
     }
 
     fn number_as<T: Number>(
@@ -68,19 +68,13 @@ impl Rows<'_> {
         label: &str,
         value: &mut T,
         enabled: bool,
-        focus: bool,
         format: NumberFormat,
     ) -> egui::Response {
         let name = self.ui.label(label);
-        let field = self
-            .ui
+        self.ui
             .add_enabled_ui(enabled, |ui| edit(ui, value, format))
             .inner
             .labelled_by(name.id);
-        if focus {
-            field.request_focus();
-            field.scroll_to_me(None);
-        }
         self.ui.end_row();
         name
     }
@@ -100,7 +94,7 @@ fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
         .show(ui, add);
 }
 
-fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<Field>) {
+fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef) {
     let Some(session) = state.service.session() else {
         return;
     };
@@ -124,20 +118,25 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
     let regular = id.kind == ObjectKind::Regular;
     let mut after = before;
 
-    ui.add_enabled_ui(editable, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let label = if regular {
-                "Object Combo..."
-            } else {
-                "Preset..."
-            };
-            if ui.button(label).clicked() {
-                state.open_picker(PickerKind::Preset);
-            }
-            if regular && ui.button("Behavior...").clicked() {
-                state.open_picker(PickerKind::Behavior);
-            }
-        });
+    ui.horizontal_wrapped(|ui| {
+        let label = if regular {
+            "Object Combo..."
+        } else {
+            "Preset..."
+        };
+        if ui.add_enabled(editable, egui::Button::new(label)).clicked() {
+            state.open_picker(PickerKind::Preset);
+        }
+        if regular
+            && ui
+                .add_enabled(editable, egui::Button::new("Behavior..."))
+                .clicked()
+        {
+            state.open_picker(PickerKind::Behavior);
+        }
+        if ui.button("Rename...").clicked() {
+            state.apply(MenuAction::RenameCombo);
+        }
     });
     if !editable {
         ui.weak("Read-only: stored in compressed data");
@@ -160,27 +159,27 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
             LevelObject::Special(o) => rows.text("Preset ID", &o.preset_id.to_string()),
         }
         rows.section("Model");
-        let (enabled, focused) = (editable && regular, focus == Some(Field::ModelId));
+        let enabled = editable && regular;
         let format = state.settings.number_format;
         match u8::try_from(after.model_id) {
             Ok(mut id) if !wide_model => {
-                rows.number_as("Model ID", &mut id, enabled, focused, format);
+                rows.number_as("Model ID", &mut id, enabled, format);
                 after.model_id = id.into();
             }
             _ => {
-                rows.number_as("Model ID", &mut after.model_id, enabled, focused, format);
+                rows.number_as("Model ID", &mut after.model_id, enabled, format);
             }
         }
         rows.section("Position");
         for (i, label) in ["X", "Y", "Z"].into_iter().enumerate() {
-            rows.number(label, &mut after.position[i], false);
+            rows.number(label, &mut after.position[i]);
         }
         if ROTATION_FLAGS.into_iter().any(shown) {
             rows.section("Rotation");
         }
         for (i, label) in ["RX", "RY", "RZ"].into_iter().enumerate() {
             if shown(ROTATION_FLAGS[i]) {
-                rows.number(label, &mut after.rotation[i], false);
+                rows.number(label, &mut after.rotation[i]);
             }
         }
         rows.section("Behavior");
@@ -188,7 +187,6 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
             "Behavior",
             &mut after.behavior,
             editable && regular,
-            false,
             NumberFormat::UnsignedHex,
         );
         rows.text_with_hint("Beh. Name", &behavior_name, evidence.as_deref());
@@ -201,11 +199,7 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
                 .as_ref()
                 .and_then(|c| named(&c.bp_names))
                 .unwrap_or_else(|| format!("B.Param {}", i + 1));
-            let title = rows.number(
-                &label,
-                &mut after.behavior_params[i],
-                focus == Some(Field::BehaviorParam(i)),
-            );
+            let title = rows.number(&label, &mut after.behavior_params[i]);
             if let Some(text) = combo.as_ref().and_then(|c| named(&c.bp_descriptions)) {
                 title.on_hover_text(text);
             }
@@ -225,14 +219,13 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
     }
 }
 
-fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef, focus: Option<Field>) {
+fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef) {
     let Some(Ok(before)) = state.service.session().map(|s| s.warp(id)) else {
         return;
     };
     let editable = !before.is_read_only();
     let levels = state.service.levels();
     let mut after = before;
-    let focus = focus == Some(Field::Warp);
     if !editable {
         ui.weak("Read-only: stored in compressed data");
     }
@@ -246,7 +239,7 @@ fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef, focus: Option<Fiel
         rows.text("Address", &address_text(before.address()));
         let mut connects = |from: &mut u8, level: &mut u8, area: &mut u8, to: &mut u8| {
             rows.section("Connects From");
-            rows.number("From ID", from, focus);
+            rows.number("From ID", from);
             rows.section("Connects To");
             rows.ui.label("To Level");
             rows.ui.add_enabled_ui(editable, |ui| {
@@ -261,8 +254,8 @@ fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef, focus: Option<Fiel
                     });
             });
             rows.ui.end_row();
-            rows.number("To Area", area, false);
-            rows.number("To ID", to, false);
+            rows.number("To Area", area);
+            rows.number("To ID", to);
         };
         match &mut after {
             LevelWarp::Normal(w) => connects(
@@ -279,19 +272,19 @@ fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef, focus: Option<Fiel
             ),
             LevelWarp::Instant(w) => {
                 rows.section("Instant Warp");
-                rows.number("Trigger ID", &mut w.trigger_id, focus);
-                rows.number("To Area", &mut w.to_area, false);
+                rows.number("Trigger ID", &mut w.trigger_id);
+                rows.number("To Area", &mut w.to_area);
                 for (i, label) in ["Teleport X", "Teleport Y", "Teleport Z"]
                     .into_iter()
                     .enumerate()
                 {
                     match i16::try_from(w.teleport[i]) {
                         Ok(mut v) if !w.wide => {
-                            rows.number(label, &mut v, false);
+                            rows.number(label, &mut v);
                             w.teleport[i] = v.into();
                         }
                         _ => {
-                            rows.number(label, &mut w.teleport[i], false);
+                            rows.number(label, &mut w.teleport[i]);
                         }
                     }
                 }

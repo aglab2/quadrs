@@ -16,7 +16,7 @@ fn open_every_level(rom: &Path) {
     assert!(
         shown
             .iter()
-            .any(|(text, _)| text.ends_with(" | North America | Big Endian")),
+            .any(|(text, _)| text.ends_with(" (North America, Big Endian)")),
         "{}",
         rom.display()
     );

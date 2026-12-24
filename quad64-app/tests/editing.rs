@@ -82,8 +82,7 @@ fn objects_are_listed_by_name_and_edited_in_the_property_panel() {
 fn combo_and_behavior_pickers_replace_the_object() {
     let Some(mut h) = loaded() else { return };
     h.click("Tilting Bridge");
-    h.click("Edit");
-    h.click("Object Combo/Preset");
+    h.click("Object Combo...");
     assert!(h.shows("Select an object combo"));
     let filter = h.position("Filter");
     h.click_at(filter + egui::vec2(100.0, 0.0));
@@ -326,9 +325,10 @@ fn settings_and_combo_names_survive_a_restart() {
     let mut h = start();
     h.visible();
     assert_eq!(h.ctx.theme(), egui::Theme::Dark);
-    h.click("View");
-    h.click("Theme");
+    h.click("File");
+    h.click("Settings");
     h.click("Light");
+    h.click("Save");
     h.visible();
     assert_eq!(h.ctx.theme(), egui::Theme::Light);
     h.state.apply(MenuAction::ShowSettings);
@@ -342,7 +342,7 @@ fn settings_and_combo_names_survive_a_restart() {
     assert!(h.state.open_rom(&rom));
     h.state.apply(MenuAction::LoadLevel(BOB));
     h.click("Tilting Bridge");
-    h.state.apply(MenuAction::RenameCombo);
+    h.click("Rename...");
     h.state.rename = Some("My Bridge".into());
     h.click("Rename");
     assert!(h.shows("My Bridge"));

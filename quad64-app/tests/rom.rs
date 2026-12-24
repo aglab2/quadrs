@@ -5,7 +5,6 @@ mod golden;
 
 use common::{Harness, fixture};
 use golden::{id, records, text};
-use quad64_app::panels::top_bar::summary_text;
 use quad64_app::{AppState, AreaSummary, MenuAction};
 use quad64_sm64::{RomFormat, RomRegion};
 use serde_json::Value;
@@ -79,40 +78,30 @@ fn level_and_area_are_selected_through_the_ui() {
     let mut h = Harness::new();
     assert!(h.shows("No ROM loaded"));
     assert!(h.state.open_rom(&rom));
-    assert!(h.shows("SUPER MARIO 64 | North America | Big Endian"));
+    assert!(h.shows("Loaded SUPER MARIO 64 (North America, Big Endian)"));
 
     let want = expected_summaries();
-    let summary = |level, area| {
+    let check = |h: &mut Harness, level, area| {
+        h.visible();
         let s = want
             .iter()
             .find(|s| (s.level_id, s.area_id) == (level, area))
             .unwrap();
-        summary_text(s)
+        assert_eq!(h.state.service.area_summary().unwrap(), *s);
     };
-    assert!(h.shows(&summary(0x10, 1)));
+    check(&mut h, 0x10, 1);
 
     h.click("[OW1] Castle Grounds (0x10)");
     h.click("[C01] Bob-omb Battlefield (0x09)");
-    assert!(h.shows(&summary(0x09, 1)));
+    check(&mut h, 0x09, 1);
 
-    h.click("View");
-    h.click("Select Level");
-    assert!(h.shows("Select a Level"));
+    h.click("[C01] Bob-omb Battlefield (0x09)");
     h.click("[C03] Jolly Roger Bay (0x0C)");
-    assert_eq!(h.state.service.current_level_id(), Some(0x09));
-    h.click("Cancel");
-    assert_eq!(h.state.level_dialog, None);
-    assert_eq!(h.state.service.current_level_id(), Some(0x09));
-
-    h.click("View");
-    h.click("Select Level");
-    h.click("[C03] Jolly Roger Bay (0x0C)");
-    h.click("Load");
-    assert!(h.shows(&summary(0x0C, 1)));
+    check(&mut h, 0x0C, 1);
     h.click("Area 2");
-    assert!(h.shows(&summary(0x0C, 2)));
+    check(&mut h, 0x0C, 2);
 
-    h.click("View");
+    h.click("File");
     h.click("ROM Info");
     let visible = h.visible();
     let rows: Vec<_> = records("rom_info")
@@ -129,5 +118,5 @@ fn level_and_area_are_selected_through_the_ui() {
     h.state.apply(MenuAction::LoadLevel(0x30));
     h.click("OK");
     assert_eq!(h.state.error, None);
-    assert!(h.shows(&summary(0x0C, 2)));
+    check(&mut h, 0x0C, 2);
 }

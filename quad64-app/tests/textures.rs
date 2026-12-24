@@ -85,7 +85,7 @@ impl Harness {
         let mut state = AppState::new();
         state.service.open_bytes(rom).unwrap();
         state.apply(MenuAction::LoadLevel(level));
-        state.apply(MenuAction::ShowView(CentralView::Textures));
+        state.layout.central = CentralView::Textures;
         assert_eq!(state.error, None);
         Self {
             ctx: egui::Context::default(),

@@ -4,19 +4,10 @@ use crate::state::AppState;
 use eframe::egui;
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    let Some(meta) = state.service.metadata() else {
+    if !state.service.is_loaded() {
         ui.weak("No ROM loaded");
         return;
-    };
-    ui.add(
-        egui::Label::new(format!(
-            "{} | {} | {}",
-            meta.internal_name.trim_end(),
-            meta.region.label(),
-            meta.format.endian_label()
-        ))
-        .truncate(),
-    );
+    }
     let levels = state.service.levels();
     let current = state.service.current_level_id();
     let mut action = None;

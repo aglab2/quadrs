@@ -5,22 +5,6 @@ use quad64_sm64::{
     PresetChoice, ServiceError, ServiceResult,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Field {
-    ModelId,
-    BehaviorParam(usize),
-    Warp,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct EditContext {
-    pub preset: bool,
-    pub regular: bool,
-    pub params: [bool; 4],
-    pub warp: bool,
-    pub rename: bool,
-}
-
 pub const PARAM_FLAGS: [ObjectFlags; 4] = [
     ObjectFlags::BPARAM_1,
     ObjectFlags::BPARAM_2,
@@ -121,34 +105,6 @@ impl AppState {
         match self.selection.primary()? {
             ItemRef::Object(id) => Some((id, self.object(id)?)),
             ItemRef::Warp(_) => None,
-        }
-    }
-
-    pub fn edit_context(&self) -> EditContext {
-        match self.selection.primary() {
-            Some(ItemRef::Object(id)) => {
-                let Some(object) = self.object(id) else {
-                    return EditContext::default();
-                };
-                let editable = !object.is_read_only();
-                let hidden = object.hidden_flags();
-                EditContext {
-                    preset: editable,
-                    regular: editable && id.kind == ObjectKind::Regular,
-                    params: PARAM_FLAGS.map(|f| editable && !hidden.contains(f)),
-                    warp: false,
-                    rename: true,
-                }
-            }
-            Some(ItemRef::Warp(id)) => EditContext {
-                warp: self
-                    .service
-                    .session()
-                    .and_then(|s| s.warp(id).ok())
-                    .is_some_and(|w| !w.is_read_only()),
-                ..EditContext::default()
-            },
-            None => EditContext::default(),
         }
     }
 

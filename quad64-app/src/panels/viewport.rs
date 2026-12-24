@@ -22,14 +22,6 @@ const AXIS_COLORS: [egui::Color32; 3] = [
 ];
 const ACTIVE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 230, 80);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pad {
-    MoveXz,
-    MoveY,
-    RotateXz,
-    RotateY,
-}
-
 fn vec2(v: egui::Vec2) -> Vec2 {
     Vec2::new(v.x, v.y)
 }
@@ -359,12 +351,12 @@ fn camera_plane(yaw: f32, dx: f32, dy: f32, speed: f32) -> [f32; 2] {
     [part(yaw.sin(), side.sin()), part(-yaw.cos(), -side.cos())]
 }
 
-fn pad(ui: &mut egui::Ui, state: &mut AppState, enabled: bool, label: &str, kind: Pad) {
-    let button = egui::Button::new(label).sense(egui::Sense::drag());
+fn move_pad(ui: &mut egui::Ui, state: &mut AppState, enabled: bool) {
+    let button = egui::Button::new("Move X/Z").sense(egui::Sense::drag());
     let response = ui
         .add_enabled(enabled, button)
         .on_hover_cursor(egui::CursorIcon::Grab)
-        .on_hover_text("Drag to change the selected objects");
+        .on_hover_text("Drag to move the selected objects");
     if response.drag_started() {
         state.viewport.pad = Some(PadDrag {
             offset: Vec2::ZERO,
@@ -381,20 +373,10 @@ fn pad(ui: &mut egui::Ui, state: &mut AppState, enabled: bool, label: &str, kind
     let PadDrag { offset, start } = drag.clone();
     let speed = state.viewport.object_speed;
     let yaw = state.viewport.camera.yaw();
-    match kind {
-        Pad::MoveXz => {
-            let [x, z] = camera_plane(yaw, offset.x, offset.y, 30.0 * speed);
-            state.move_objects(&start, [x, 0.0, z]);
-            if state.viewport.keep_on_ground {
-                state.drop_to_ground();
-            }
-        }
-        Pad::MoveY => state.move_objects(&start, [0.0, -30.0 * offset.y * speed, 0.0]),
-        Pad::RotateXz => {
-            let [x, z] = camera_plane(yaw, offset.x, offset.y, 0.5 * speed);
-            state.rotate_objects(&start, [x, 0.0, z]);
-        }
-        Pad::RotateY => state.rotate_objects(&start, [0.0, -offset.y * speed, 0.0]),
+    let [x, z] = camera_plane(yaw, offset.x, offset.y, 30.0 * speed);
+    state.move_objects(&start, [x, 0.0, z]);
+    if state.viewport.keep_on_ground {
+        state.drop_to_ground();
     }
 }
 
@@ -472,10 +454,7 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
         }
         ui.separator();
         ui.label("Object:");
-        pad(ui, state, editable, "Move X/Z", Pad::MoveXz);
-        pad(ui, state, editable, "Move Y", Pad::MoveY);
-        pad(ui, state, editable, "Rotate X/Z", Pad::RotateXz);
-        pad(ui, state, editable, "Rotate Y", Pad::RotateY);
+        move_pad(ui, state, editable);
         speed_slider(ui, "Move speed:", &mut state.viewport.object_speed);
         if ui
             .add_enabled(editable, egui::Button::new("Drop to ground"))

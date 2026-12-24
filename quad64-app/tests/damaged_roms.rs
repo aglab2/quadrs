@@ -66,12 +66,12 @@ fn explore(rom: Vec<u8>, level: u16) -> bool {
             CentralView::Textures,
             CentralView::ScriptDumps,
         ] {
-            h.state.apply(MenuAction::ShowView(view));
+            h.state.layout.central = view;
             h.frame(Vec::new());
         }
         for tab in TextureTab::ALL {
             h.state.textures.tab = tab;
-            h.state.apply(MenuAction::ShowView(CentralView::Textures));
+            h.state.layout.central = CentralView::Textures;
             h.frame(Vec::new());
         }
         for kind in DUMP_KINDS {

@@ -98,6 +98,7 @@ fn tabs(ui: &mut egui::Ui, dumps: &mut ScriptDumpState) {
 
 fn areas(ui: &mut egui::Ui, dumps: &mut ScriptDumpState, service: &RomService) {
     ui.horizontal_wrapped(|ui| {
+        ui.label("Dump area:");
         for id in service.area_ids() {
             if ui
                 .selectable_label(dumps.area_id == id, format!("Area {id}"))
