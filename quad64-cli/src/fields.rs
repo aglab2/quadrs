@@ -1,5 +1,6 @@
 use quad64_sm64::{
-    LevelObject, LevelWarp, ObjectKind, ObjectRef, RomPatch, RomWrite, WarpKind, WarpRef,
+    LevelObject, LevelWarp, ObjectKind, ObjectRef, RomPatch, RomSession, RomWrite, WarpKind,
+    WarpRef,
 };
 
 pub fn parse_level_id(s: &str) -> Result<u16, String> {
@@ -117,8 +118,13 @@ pub fn describe_object(o: &LevelObject) -> String {
     format!("{}  {}", address(o.address()), join(&object_fields(o)))
 }
 
-pub fn describe_warp(w: &LevelWarp) -> String {
-    format!("{}  {}  {w}", address(w.address()), join(&warp_fields(w)))
+pub fn describe_warp(s: &RomSession, w: &LevelWarp) -> String {
+    let name = s.warp_name(w);
+    format!(
+        "{}  {}  {name}",
+        address(w.address()),
+        join(&warp_fields(w))
+    )
 }
 
 pub fn changed_fields(a: &[(&str, String)], b: &[(&str, String)]) -> String {

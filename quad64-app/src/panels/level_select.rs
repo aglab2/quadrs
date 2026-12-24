@@ -15,10 +15,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .width(ui.available_width())
         .truncate()
         .selected_text(
-            current.map_or_else(|| "Select a level".into(), |id| level_label(&levels, id)),
+            current.map_or_else(|| "Select a level".into(), |id| level_label(levels, id)),
         )
         .show_ui(ui, |ui| {
-            for level in &levels {
+            for level in levels {
                 let selected = current == Some(level.level_id);
                 if ui.selectable_label(selected, level.label()).clicked() && !selected {
                     action = Some(MenuAction::LoadLevel(level.level_id));

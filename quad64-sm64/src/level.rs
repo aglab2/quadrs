@@ -1,10 +1,12 @@
 use crate::collision::{CollisionMap, CollisionTriangles};
+use crate::courses::level_ids;
 use crate::dialect::Dialect;
 use crate::levelscript::{
-    CommandKind, CommandVisit, LEVEL_IDS, LevelScript, WIDE_OBJECT, parse_level_script_visit,
+    CommandKind, CommandVisit, LevelScript, WIDE_OBJECT, parse_level_script_visit,
 };
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::segments::{SegmentBanks, split_segmented};
+use crate::service::load_startup_script;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -522,9 +524,10 @@ pub fn parse_level_from(
 
 pub fn parse_all_levels(rom: &RomDescriptor) -> Result<Vec<Level>> {
     let mut banks = SegmentBanks::for_rom(rom)?;
-    LEVEL_IDS
-        .iter()
-        .map(|(_, id)| parse_level(rom, &mut banks, *id))
+    let startup = load_startup_script(&rom.data, &mut banks.clone())?;
+    level_ids(&startup)
+        .into_iter()
+        .map(|id| parse_level(rom, &mut banks, id))
         .collect()
 }
 

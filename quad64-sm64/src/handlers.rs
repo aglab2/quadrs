@@ -1,4 +1,4 @@
-use crate::decomp::{EngineSegment, word};
+use crate::decomp::{EngineSegment, is_code_address, word};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_VISITS: usize = 64;
@@ -10,9 +10,13 @@ const PARAMS: u32 = 1;
 const PARAMS_VALUES: usize = 0x100;
 const MAX_CALL_DEPTH: usize = 1;
 const RETURN_VALUES: [usize; 2] = [2, 3];
+const SECOND_ARGUMENT: usize = 5;
 const GP: usize = 28;
+const SP: usize = 29;
 const RA: usize = 31;
 const GP_VALUE: u32 = 0xC000_0000;
+const SP_VALUE: u32 = 0xD000_0000;
+const STACK: std::ops::Range<u32> = SP_VALUE - 0x1000..SP_VALUE + 0x10;
 
 /// The length of a command for every value of its second byte, where the code of its handler tells.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,12 +214,20 @@ impl State {
         let (register, value) = match (w >> 26, w & 0x3F) {
             (0, 0x21 | 0x25) if r[rt] == Value::Constant(0) => (rd, r[rs]),
             (0, 0x21 | 0x25) if r[rs] == Value::Constant(0) => (rd, r[rt]),
-            (0, _) => {
-                let result = match (r[rs], r[rt]) {
-                    (Value::Constant(a), Value::Constant(b)) => arithmetic(w, a, b),
-                    _ => None,
+            (0, function) => {
+                let value = match (r[rs], r[rt]) {
+                    (Value::Constant(a), Value::Constant(b)) => {
+                        arithmetic(w, a, b).map_or(Value::Unknown, Value::Constant)
+                    }
+                    (script @ Value::Script(_), Value::Constant(offset))
+                    | (Value::Constant(offset), script @ Value::Script(_))
+                        if function == 0x21 =>
+                    {
+                        script.add(offset)
+                    }
+                    _ => Value::Unknown,
                 };
-                (rd, result.map_or(Value::Unknown, Value::Constant))
+                (rd, value)
             }
             (0x08 | 0x09, _) => (rt, r[rs].add(immediate(w))),
             (0x0A..=0x0E, _) => {
@@ -439,6 +451,29 @@ pub(crate) fn operands(
         .collect()
 }
 
+/// The address that a function adds its second argument to, to read a byte. The argument may be kept on the stack.
+pub(crate) fn table_of_second_argument(
+    rom: &[u8],
+    segments: &[EngineSegment],
+    function: u32,
+) -> Option<u32> {
+    let code = Code { rom, segments };
+    let mut state = State::new(function, None);
+    state.registers[SECOND_ARGUMENT] = Value::Script(0);
+    state.registers[SP] = Value::Constant(SP_VALUE);
+    state.script = Value::Unknown;
+    let trace = |slot| code.trace(state.clone(), slot, MAX_CALL_DEPTH);
+    let direct = trace(None)?;
+    let slots = direct.stores.iter().filter(|a| STACK.contains(*a));
+    let kept = slots.filter_map(|slot| trace(Some(*slot)));
+    let operands = kept.flat_map(|t| t.operands).chain(direct.operands.clone());
+    let tables: BTreeSet<u32> = operands
+        .filter(|o| o.size == 1 && is_code_address(o.offset & !3))
+        .map(|o| o.offset)
+        .collect();
+    tables.first().copied().filter(|_| tables.len() == 1)
+}
+
 pub(crate) fn lengths_by_params(
     rom: &[u8],
     segments: &[EngineSegment],
@@ -537,6 +572,44 @@ mod tests {
         }];
         let want = [(4, 1), (6, 2)].map(|(offset, size)| Operand { offset, size });
         assert_eq!(operands(&rom, &segments, &[RAM]), [BTreeSet::from(want)]);
+    }
+
+    #[test]
+    fn tables_are_found_by_what_indexes_them() {
+        let table = |code: &[u32]| {
+            let rom: Vec<u8> = code.iter().flat_map(|w| w.to_be_bytes()).collect();
+            let segments = [EngineSegment {
+                ram: RAM,
+                rom: (0, rom.len() as u32),
+            }];
+            table_of_second_argument(&rom, &segments, RAM)
+        };
+        let optimized = [0x3C02_8033, 0x0045_1021, JR_RA, 0x8042_DD97];
+        let unoptimized = [
+            0x27BD_FFE8,
+            0xAFA5_001C,
+            0x8FAE_001C,
+            0x3C04_8033,
+            0x008E_2021,
+            0x8084_DD97,
+            JR_RA,
+            0x27BD_0018,
+        ];
+        let kept_over_a_call = [
+            0x27BD_FFF0,
+            0xAFA5_0000,
+            0x0C04_0000,
+            0,
+            0x8FA5_0000,
+            0x3C02_8033,
+            0x0045_1021,
+            JR_RA,
+            0x8043_DD97,
+        ];
+        assert_eq!(table(&kept_over_a_call), Some(0x8032_DD97));
+        assert_eq!(table(&optimized), Some(0x8032_DD97));
+        assert_eq!(table(&unoptimized), Some(0x8032_DD97));
+        assert_eq!(table(&[JR_RA, 0x80A2_0001]), None);
     }
 
     #[test]

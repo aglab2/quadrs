@@ -1,8 +1,9 @@
 use crate::format::{Failure, Rows, Sections, hex2, hex8, row, text_sha1};
+use crate::levels::RETAIL_LEVELS;
 use quad64_core::Result as CoreResult;
 use quad64_sm64::{
-    DumpObjectSort, DumpOptions, GeoSource, LEVEL_IDS, RomSession, ScriptDump, SegmentBanks,
-    ServiceError, ServiceResult, parse_behavior_script, parse_display_list, parse_geo_layout,
+    DumpObjectSort, DumpOptions, GeoSource, RomSession, ScriptDump, SegmentBanks, ServiceError,
+    ServiceResult, parse_behavior_script, parse_display_list, parse_geo_layout,
     parse_level_script_with,
 };
 use serde_json::Value;
@@ -197,7 +198,7 @@ fn window_text(dump: ServiceResult<ScriptDump>, empty: &str) -> String {
 pub fn dumps(rom: &[u8]) -> Sections {
     let mut session = RomSession::from_bytes(rom.to_vec())?;
     let mut dumps = Dumps::default();
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         dumps.level(&mut session, id)?;
     }
     let mut samples = Rows::new();

@@ -3,6 +3,7 @@ pub mod behavior;
 pub mod collision;
 pub mod combos;
 pub mod compression;
+mod courses;
 pub mod decomp;
 pub mod descriptions;
 pub mod dialect;
@@ -20,6 +21,7 @@ pub mod rom;
 pub mod segments;
 pub mod service;
 pub mod symbols;
+mod text;
 pub mod texture;
 pub mod transform;
 pub mod warps;
@@ -42,6 +44,7 @@ pub use compression::mio0::{
 pub use compression::rnc::{Rnc1, Rnc2, decode_rnc1, decode_rnc2};
 pub use compression::yay0::{Yay0, decode_yay0};
 pub use compression::{COMPRESSORS, Compressor, compressor_names, find_compressor};
+pub use courses::{LevelInfo, level_ids};
 pub use decomp::{DecompLayout, EngineSegment, ForkFormat};
 pub use descriptions::{LevelScriptDescriber, describe_fast3d_command};
 pub use dialect::{Dialect, HackerSm64, Vanilla};
@@ -66,10 +69,10 @@ pub use level::{
     special_preset_entry,
 };
 pub use levelscript::{
-    CommandKind, CommandVisit, Condition, LEVEL_IDS, LevelFormat, LevelHandler, LevelParser,
-    LevelScript, LevelScriptCommand, LevelScriptNode, MusicLayout, SegmentLoad, WarpNode,
-    decode_commands, encode_commands, parse_level_script, parse_level_script_from,
-    parse_level_script_visit, parse_level_script_with,
+    CommandKind, CommandVisit, Condition, LevelFormat, LevelHandler, LevelParser, LevelScript,
+    LevelScriptCommand, LevelScriptNode, MusicLayout, SegmentLoad, WarpNode, decode_commands,
+    encode_commands, parse_level_script, parse_level_script_from, parse_level_script_visit,
+    parse_level_script_with,
 };
 pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
@@ -81,11 +84,11 @@ pub use segments::{
     is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented,
 };
 pub use service::{
-    DumpEntry, DumpOptions, EXTRA_LEVEL_NAME, LevelInfo, LevelObject, LevelWarp, LoadedLevel,
-    ObjectEntry, ObjectKind, ObjectRef, OtherTexture, OtherTextureBlock, RomMetadata, RomSession,
-    SKYBOX_ADDRESS, SKYBOX_DRAW_FUNCTION, STARTUP_LEVEL, ScriptDump, ScriptKind, ServiceError,
-    ServiceResult, SkyBackground, SkyTexture, TextureCategory, TextureInfo, UNRESOLVED_ROM_ADDRESS,
-    WarpEntry, WarpKind, WarpRef, open_rom,
+    DumpEntry, DumpOptions, LevelObject, LevelWarp, LoadedLevel, ObjectEntry, ObjectKind,
+    ObjectRef, OtherTexture, OtherTextureBlock, RomMetadata, RomSession, SKYBOX_ADDRESS,
+    SKYBOX_DRAW_FUNCTION, STARTUP_LEVEL, ScriptDump, ScriptKind, ServiceError, ServiceResult,
+    SkyBackground, SkyTexture, TextureCategory, TextureInfo, UNRESOLVED_ROM_ADDRESS, WarpEntry,
+    WarpKind, WarpRef, open_rom,
 };
 pub use texture::{
     TextureFormat, bits_for_format_byte, decode_texture, encode_ci, encode_texture,

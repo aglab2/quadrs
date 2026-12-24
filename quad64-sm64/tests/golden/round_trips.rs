@@ -1,12 +1,13 @@
 use crate::cases::{item_address, write_item};
 use crate::edits::{mutate_ids, mutate_instant, mutations, write_lossless, write_verbatim};
 use crate::format::{Failure, sha1_hex};
+use crate::levels::RETAIL_LEVELS;
 use crate::rom;
 use crate::scripts::{BEHAVIOR_LEVEL, behavior_banks, known_behaviors};
 use crate::textures::segment_02_textures;
 use quad64_sm64::{
-    BehaviorNames, CommandKind, GeoSource, LEVEL_IDS, ModelSource, RomDescriptor, RomFormat,
-    RomSession, STARTUP_LEVEL, ScriptDump, SegmentBanks, ServiceError, decode_mio0, decode_texture,
+    BehaviorNames, CommandKind, GeoSource, ModelSource, RomDescriptor, RomFormat, RomSession,
+    STARTUP_LEVEL, ScriptDump, SegmentBanks, ServiceError, decode_mio0, decode_texture,
     encode_mio0, parse_all_levels, parse_behavior_script, parse_level_geo_layouts,
     parse_level_script, parse_level_warps,
 };
@@ -22,7 +23,7 @@ fn level_scripts_write_back() -> Result<(), Failure> {
     let mut session = RomSession::from_bytes(rom.to_vec())?;
     let mut written = rom.to_vec();
     let mut unknown = 0;
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         let script = parse_level_script(&descriptor, id)?;
         script.write_to(&mut written)?;
         session.load_level(id)?;
@@ -66,7 +67,7 @@ fn warps_write_back() -> Result<(), Failure> {
     let Some(rom) = rom() else { return Ok(()) };
     let descriptor = RomDescriptor::from_bytes(rom.to_vec())?;
     let (mut same, mut edited) = (rom.to_vec(), rom.to_vec());
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         for mut area in parse_level_warps(&descriptor, id)? {
             area.write_to(&mut same)?;
             for w in &mut area.warps {
@@ -166,7 +167,7 @@ fn session_views_match_the_parsers() -> Result<(), Failure> {
     let descriptor = RomDescriptor::from_bytes(rom.to_vec())?;
     let mut s = RomSession::from_bytes(rom.to_vec())?;
     let mut banks = SegmentBanks::for_rom(&descriptor)?;
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         for area in s.load_level(id)?.area_ids() {
             s.load_area(area)?;
         }

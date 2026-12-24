@@ -1,9 +1,14 @@
 use eframe::egui;
 use quad64_app::script_dumps::{DUMP_KINDS, NO_SCRIPT, UNREADABLE_LIST_TEXT};
 use quad64_app::{AppState, CentralView, DumpSection, MenuAction, compose};
-use quad64_sm64::{DumpObjectSort, LEVEL_IDS, RomSession, ScriptKind};
+use quad64_sm64::{DumpObjectSort, RomSession, ScriptKind};
 use sha1::{Digest, Sha1};
 use std::path::PathBuf;
+
+#[path = "../../quad64-sm64/tests/support/levels.rs"]
+mod levels;
+
+use levels::RETAIL_LEVELS;
 
 #[allow(dead_code)]
 #[path = "../../quad64-sm64/tests/support/golden.rs"]
@@ -207,7 +212,7 @@ fn every_tab_of_every_level_matches_original() {
     let Some(rom) = fixture() else { return };
     let mut state = AppState::new();
     assert!(state.open_rom(&rom));
-    for (_, level) in LEVEL_IDS {
+    for level in RETAIL_LEVELS {
         state.apply(MenuAction::LoadLevel(level));
         let AppState {
             service,

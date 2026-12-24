@@ -1,8 +1,9 @@
 use crate::extended_rom::{extended_rom, test_image};
 use crate::format::{Failure, Rows, Sections, hex8, lines_sha1, row, sha1_hex};
+use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{
-    LEVEL_IDS, RomSession, ServiceError, ServiceResult, TextureCategory, TextureFormat,
-    TextureInfo, decode_texture, encode_texture,
+    RomSession, ServiceError, ServiceResult, TextureCategory, TextureFormat, TextureInfo,
+    decode_texture, encode_texture,
 };
 use std::collections::HashSet;
 
@@ -277,7 +278,7 @@ impl Editor {
     fn run(&mut self) -> Result<(), Failure> {
         self.edit(format!("{}:unedited", self.variant), sha1_hex(&self.rom));
         let mut s = RomSession::from_bytes(self.rom.clone())?;
-        for (_, level) in LEVEL_IDS {
+        for level in RETAIL_LEVELS {
             let areas = s.switch_level(level)?.area_ids();
             self.level_tab(&s, level)?;
             for area in areas {

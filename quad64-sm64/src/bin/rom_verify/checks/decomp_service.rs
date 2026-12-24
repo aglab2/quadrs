@@ -2,14 +2,18 @@
 //! linker symbol (golden/decomp.tsv), and an edit -> encode -> reopen round trip.
 
 use crate::ctx::{Ctx, sha1_hex};
-use quad64_sm64::{LEVEL_IDS, LevelObject, RomFormat, RomKind, RomSession, ServiceResult};
+use quad64_sm64::{LevelObject, RomFormat, RomKind, RomSession, ServiceResult};
 
 const CASTLE_GROUNDS: u16 = 0x10;
 const BOB_OMB_BATTLEFIELD: u16 = 0x09;
 
+pub fn level_ids(session: &RomSession) -> Vec<u16> {
+    session.list_levels().iter().map(|l| l.level_id).collect()
+}
+
 fn backgrounds(session: &mut RomSession) -> ServiceResult<Vec<String>> {
     let mut out = Vec::new();
-    for (_, id) in LEVEL_IDS {
+    for id in level_ids(session) {
         let areas = session.load_level(id)?.area_ids();
         for area in areas {
             session.load_area(area)?;
@@ -63,7 +67,11 @@ pub fn run(r: &mut Ctx) {
         Err(e) => return r.check("open ROMs", false, || e.to_string()),
     };
     r.eq("metadata kind", decomp.metadata().kind, RomKind::Decomp);
-    r.eq("no extra levels", decomp.extra_level_ids().len(), 0);
+    r.eq(
+        "levels, courses and names",
+        decomp.list_levels(),
+        retail.list_levels(),
+    );
     match (backgrounds(&mut decomp), backgrounds(&mut retail)) {
         (Ok(got), Ok(want)) => {
             let bad: Vec<String> = got

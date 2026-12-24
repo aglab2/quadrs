@@ -1,7 +1,8 @@
 use crate::format::{Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex, text_sha1};
+use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{
-    BehaviorNames, LEVEL_IDS, ObjectCombos, RomDescriptor, RomFormat, RomRegion, RomSession,
-    SegmentBank, SegmentBanks, behavior_names_file_name, compare_names, decode_header, decode_mio0,
+    BehaviorNames, ObjectCombos, RomDescriptor, RomFormat, RomRegion, RomSession, SegmentBank,
+    SegmentBanks, behavior_names_file_name, compare_names, decode_header, decode_mio0,
     find_jals_in_function, find_segment_02, object_combos_file_name, parse_behavior_script,
     parse_level_script_with, seg02_init_function,
 };
@@ -42,7 +43,7 @@ pub fn rom_info(rom: &[u8]) -> Sections {
 pub fn level_scripts(rom: &[u8]) -> Sections {
     let mut session = RomSession::from_bytes(rom.to_vec())?;
     let mut rows = Vec::new();
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         session.load_level(id)?;
         for (i, e) in session.dump_levelscript()?.entries.iter().enumerate() {
             rows.push(row! {
@@ -97,7 +98,7 @@ pub fn segments(rom: &[u8]) -> Sections {
         .global_banks()
         .map(|(segment, bank)| bank_row(format!("startup:{segment:02X}"), bank, None))
         .collect();
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         banks.clear_level();
         parse_level_script_with(&rom.data, &mut banks, id, 0x15, 0)?;
         for (segment, bank) in banks.global_banks() {

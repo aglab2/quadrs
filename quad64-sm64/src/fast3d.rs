@@ -1842,7 +1842,6 @@ impl Replay<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::levelscript::LEVEL_IDS;
     use crate::rom::RomDescriptor;
     use crate::segments::SegmentBank;
 
@@ -2120,12 +2119,7 @@ mod tests {
             return;
         };
         let mut banks = SegmentBanks::for_rom(&rom).unwrap();
-        let (_, bob) = LEVEL_IDS
-            .iter()
-            .find(|(_, id)| *id == 0x09)
-            .copied()
-            .unwrap();
-        let models = parse_level_models(&rom.data, &mut banks, bob).unwrap();
+        let models = parse_level_models(&rom.data, &mut banks, 0x09).unwrap();
         let area = models
             .iter()
             .find(|m| m.source == ModelSource::Area(1))

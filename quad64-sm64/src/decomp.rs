@@ -103,7 +103,7 @@ fn is_retail_engine(rom: &[u8]) -> bool {
         .is_ok_and(|load| load.is_some())
 }
 
-fn find_compressed_load(rom: &[u8], segment: u32) -> Option<(u32, u32)> {
+pub(crate) fn find_compressed_load(rom: &[u8], segment: u32) -> Option<(u32, u32)> {
     let mut regs = [0u32; 32];
     let mut delay_slot = false;
     for (_, w) in words(rom, CODE_START) {

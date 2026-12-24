@@ -275,7 +275,7 @@ pub fn diff_sessions(a: &mut RomSession, b: &mut RomSession, levels: &[u16]) -> 
                 (
                     warp_patch(&e.warp),
                     warp_fields(&e.warp),
-                    describe_warp(&e.warp),
+                    describe_warp(a, &e.warp),
                     e.warp.address(),
                 )
             },

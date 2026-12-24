@@ -1,6 +1,4 @@
-use crate::levelscript::{
-    CommandKind, LEVEL_IDS, LevelScript, WIDE_INSTANT_WARP, parse_level_script_with,
-};
+use crate::levelscript::{CommandKind, LevelScript, WIDE_INSTANT_WARP, parse_level_script_with};
 use crate::rom::RomDescriptor;
 use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
@@ -60,14 +58,6 @@ fn rom_slice(rom: &mut [u8], address: Option<u32>, len: usize) -> Result<Option<
     rom.get_mut(start..start + len)
         .map(Some)
         .ok_or(Quad64CoreError::OutOfBounds { offset: start, len })
-}
-
-fn level_name(level: u8, area: u8) -> String {
-    let name = LEVEL_IDS
-        .iter()
-        .find(|(_, id)| *id == level as u16)
-        .map_or("Unknown", |(n, _)| n);
-    format!("{name} ({area})")
 }
 
 macro_rules! connect_warp {
@@ -165,30 +155,26 @@ impl InstantWarp {
     }
 }
 
-impl fmt::Display for Warp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Warp {
+    pub fn describe(&self, target: &str) -> String {
         let kind = match self.from_id {
             0xF0 => " (Success)",
             0xF1 => " (Failure)",
             0xF2 | 0xF3 => " (Special)",
             _ => "",
         };
-        write!(
-            f,
-            "Warp 0x{:02X}{kind} [to {}]",
-            self.from_id,
-            level_name(self.to_level, self.to_area)
+        format!(
+            "Warp 0x{:02X}{kind} [to {target}, area {}]",
+            self.from_id, self.to_area
         )
     }
 }
 
-impl fmt::Display for PaintingWarp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Painting 0x{:02X} [to {}]",
-            self.from_id,
-            level_name(self.to_level, self.to_area)
+impl PaintingWarp {
+    pub fn describe(&self, target: &str) -> String {
+        format!(
+            "Painting 0x{:02X} [to {target}, area {}]",
+            self.from_id, self.to_area
         )
     }
 }
@@ -278,6 +264,8 @@ pub fn parse_level_warps(rom: &RomDescriptor, level_id: u16) -> Result<Vec<AreaW
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::courses::level_ids;
+    use crate::service::load_startup_script;
 
     #[test]
     fn warp_round_trips_and_writes_only_its_fields() {
@@ -300,8 +288,8 @@ mod tests {
         assert_eq!(rom[7], 0x33);
         assert_eq!(&rom[8..], &[0x80, 0x77]);
         assert_eq!(
-            w.to_string(),
-            "Warp 0x0A [to [C01] Bob-omb Battlefield (1)]"
+            w.describe("BOB (0x09)"),
+            "Warp 0x0A [to BOB (0x09), area 1]"
         );
     }
 
@@ -314,8 +302,8 @@ mod tests {
         assert_eq!(out, raw);
         assert!(p.is_read_only());
         assert_eq!(
-            p.to_string(),
-            "Painting 0x00 [to [C01] Bob-omb Battlefield (1)]"
+            p.describe("BOB (0x09)"),
+            "Painting 0x00 [to BOB (0x09), area 1]"
         );
 
         let raw = [
@@ -355,7 +343,8 @@ mod tests {
         let mut banks = SegmentBanks::for_rom(&rom).unwrap();
         let mut out = rom.data.clone();
         let mut counts = [0usize; 3];
-        for (_, id) in LEVEL_IDS {
+        let startup = load_startup_script(&rom.data, &mut banks.clone()).unwrap();
+        for id in level_ids(&startup) {
             for area in parse_level_warps_with(&rom.data, &mut banks, id).unwrap() {
                 counts[0] += area.warps.len();
                 counts[1] += area.painting_warps.len();

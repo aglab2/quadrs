@@ -1,7 +1,8 @@
 use crate::format::{Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
+use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{
-    GeoLayoutNode, GeoSource, LEVEL_IDS, LevelModel, Mesh, ModelSource, RomDescriptor,
-    SegmentBanks, parse_level_geo_layouts, parse_level_models,
+    GeoLayoutNode, GeoSource, LevelModel, Mesh, ModelSource, RomDescriptor, SegmentBanks,
+    parse_level_geo_layouts, parse_level_models,
 };
 
 const DETAILED_LEVEL: u16 = 0x09;
@@ -14,7 +15,7 @@ pub fn geo_layouts(rom: &[u8]) -> Sections {
     let rom = RomDescriptor::from_bytes(rom.to_vec())?;
     let mut banks = SegmentBanks::for_rom(&rom)?;
     let (mut layouts, mut commands, mut lists) = (Rows::new(), Rows::new(), Rows::new());
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         banks.clear_level();
         let level = parse_level_geo_layouts(&rom.data, &mut banks, id)?;
         for (n, geo) in level.iter().enumerate() {
@@ -124,7 +125,7 @@ pub fn models(rom: &[u8]) -> Sections {
     let rom = RomDescriptor::from_bytes(rom.to_vec())?;
     let mut banks = SegmentBanks::for_rom(&rom)?;
     let (mut models, mut meshes) = (Rows::new(), Rows::new());
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         banks.clear_level();
         for (n, lm) in parse_level_models(&rom.data, &mut banks, id)?
             .iter()

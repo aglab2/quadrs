@@ -6,6 +6,8 @@ mod edits;
 #[path = "../support/extended_rom.rs"]
 mod extended_rom;
 mod format;
+#[path = "../support/levels.rs"]
+mod levels;
 mod models;
 mod placement;
 mod round_trips;

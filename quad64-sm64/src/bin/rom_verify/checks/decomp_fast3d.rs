@@ -1,10 +1,9 @@
 //! F3DEX2 display lists of the HackerSM64 decomp ROM vs its C sources (golden/decomp.tsv, from
 //! tools/oracle/decomp), and level geometry vs the same levels of the retail ROM.
 
+use super::decomp_service::level_ids;
 use crate::ctx::{Ctx, sha1_hex};
-use quad64_sm64::{
-    DisplayList, Fast3DCommandKind, GeoSource, LEVEL_IDS, LevelModel, Microcode, RomSession,
-};
+use quad64_sm64::{DisplayList, Fast3DCommandKind, GeoSource, LevelModel, Microcode, RomSession};
 use std::collections::BTreeMap;
 
 const LIGHT_COLOR: u8 = 0x0A;
@@ -111,7 +110,7 @@ pub fn run(r: &mut Ctx) {
     let mut microcodes = Vec::new();
     let mut different_areas = Vec::new();
     let mut triangles = 0;
-    for (_, id) in LEVEL_IDS {
+    for id in level_ids(&retail) {
         let (level, original) = match (decomp.load_level(id), retail.load_level(id)) {
             (Ok(a), Ok(b)) => (a, b),
             (a, b) => {

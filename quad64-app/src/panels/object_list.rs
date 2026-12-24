@@ -40,7 +40,7 @@ fn warp_groups(state: &AppState) -> Option<Vec<Group>> {
         items: entries
             .iter()
             .filter(|e| e.id.kind == kind)
-            .map(|e| (ItemRef::Warp(e.id), e.warp.to_string()))
+            .map(|e| (ItemRef::Warp(e.id), session.warp_name(&e.warp)))
             .collect(),
     };
     Some(vec![

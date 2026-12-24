@@ -161,7 +161,7 @@ impl AppState {
     }
 
     fn load_level(&mut self, level_id: u16) -> bool {
-        let label = level_label(&self.service.levels(), level_id);
+        let label = level_label(self.service.levels(), level_id);
         match self.service.load_level(level_id) {
             Ok(()) => {
                 self.reset_editing();

@@ -187,9 +187,9 @@ fn inspect(s: &mut RomSession, areas: bool, out: &mut dyn Write) -> CliResult<()
     writeln!(out, "crc2:          {:08X}", m.crc2)?;
     writeln!(out, "size:          {} (0x{:X})", m.size, m.size)?;
     writeln!(out, "levels:")?;
-    for info in s.list_levels() {
+    for info in s.list_levels().to_vec() {
         if !areas {
-            writeln!(out, "  {:02X}  {}", info.level_id, info.name)?;
+            writeln!(out, "  {:02X}  {}", info.level_id, info.title())?;
             continue;
         }
         let detail = match s.load_level(info.level_id) {
@@ -199,7 +199,12 @@ fn inspect(s: &mut RomSession, areas: bool, out: &mut dyn Write) -> CliResult<()
             }
             Err(e) => format!("error: {e}"),
         };
-        writeln!(out, "  {:02X}  {:<32} {detail}", info.level_id, info.name)?;
+        writeln!(
+            out,
+            "  {:02X}  {:<32} {detail}",
+            info.level_id,
+            info.title()
+        )?;
     }
     Ok(())
 }
@@ -269,7 +274,7 @@ fn list(s: &mut RomSession, level: u16, area: Option<u8>, out: &mut dyn Write) -
                 out,
                 "  {}  {}",
                 fields::warp_key(level, &e.id),
-                fields::describe_warp(&e.warp)
+                fields::describe_warp(s, &e.warp)
             )?;
         }
     }

@@ -155,7 +155,9 @@ fn warps_are_listed_and_edited() {
     };
     let warp = |h: &Harness| h.state.service.session().unwrap().warp(id).unwrap();
     let before = warp(&h);
-    h.click(&before.to_string());
+    let name = |h: &Harness, warp: LevelWarp| h.state.service.session().unwrap().warp_name(&warp);
+    let shown = name(&h, before);
+    h.click(&shown);
     h.enter("To Area", "3");
     h.enter("To ID", "0x1F");
     let (LevelWarp::Normal(old), LevelWarp::Normal(new)) = (before, warp(&h)) else {
@@ -166,7 +168,8 @@ fn warps_are_listed_and_edited() {
     let at = new.rom_address.unwrap() as usize;
     let raw = rom_bytes(&h);
     assert_eq!(raw[at + 2..at + 6], [new.from_id, new.to_level, 3, 0x1F]);
-    assert!(h.shows(&warp(&h).to_string()));
+    let shown = name(&h, warp(&h));
+    assert!(h.shows(&shown));
 
     for (level, kind) in [(0x06, WarpKind::Painting), (0x08, WarpKind::Instant)] {
         h.state.apply(MenuAction::LoadLevel(level));
@@ -187,7 +190,8 @@ fn warps_are_listed_and_edited() {
         for _ in 0..60 {
             h.frame(Vec::new());
         }
-        assert!(h.shows(&entry.warp.to_string()));
+        let shown = name(&h, entry.warp);
+        assert!(h.shows(&shown));
         h.enter("To Area", "5");
         let session = h.state.service.session().unwrap();
         match session.warp(entry.id).unwrap() {

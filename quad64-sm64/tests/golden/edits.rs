@@ -3,10 +3,11 @@ use crate::cases::{
     item_address, known_edit, patch_at_zero, read_item, variant, write_item,
 };
 use crate::format::{Failure, Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
+use crate::levels::RETAIL_LEVELS;
 use crate::placement::object_kind;
 use quad64_sm64::{
-    CollisionMap, EXTRA_LEVEL_NAME, InstantWarp, LEVEL_IDS, LevelObject, LevelWarp, ObjectData,
-    ObjectKind, RomSession, RomWrite, ServiceError, ServiceResult,
+    CollisionMap, InstantWarp, LevelObject, LevelWarp, ObjectData, ObjectKind, RomSession,
+    RomWrite, ServiceError, ServiceResult,
 };
 
 const VARIANT_LEVELS: [u16; 8] = [
@@ -112,7 +113,7 @@ impl Mutation {
 pub fn mutations(session: &mut RomSession) -> ServiceResult<Vec<Mutation>> {
     let mut out = Vec::new();
     let mut counter = [0usize; 3];
-    for (_, level) in LEVEL_IDS {
+    for level in RETAIL_LEVELS {
         session.load_level(level)?;
         let loaded = session.level()?;
         for area in loaded.area_ids() {
@@ -288,12 +289,12 @@ pub fn rom_variants(us: &[u8]) -> Sections {
     for name in VARIANTS {
         let rom = variant(us, name)?;
         let mut s = RomSession::from_bytes(rom.clone())?;
-        let extra = s.list_levels().into_iter();
+        let extra = s.list_levels().iter();
         variants.push(row! {
             "id": name,
             "sha1": sha1_hex(&rom),
             "extra_levels": extra
-                .filter(|l| l.name == EXTRA_LEVEL_NAME)
+                .filter(|l| !RETAIL_LEVELS.contains(&l.level_id))
                 .map(|l| hex2(l.level_id))
                 .collect::<Vec<_>>(),
         });
@@ -377,7 +378,7 @@ pub fn choices(rom: &[u8]) -> Sections {
     let (mut lists, mut collisions) = (Rows::new(), Rows::new());
     let mut count = [0usize; 3];
     let mut encoded: [Vec<u8>; 3] = Default::default();
-    for (_, id) in LEVEL_IDS {
+    for id in RETAIL_LEVELS {
         session.load_level(id)?;
         edited.load_level(id)?;
         let level = session.level()?;

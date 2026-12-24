@@ -191,7 +191,7 @@ pub fn apply(s: &mut RomSession, args: &PatchArgs) -> CliResult<(String, String)
     }
     s.edit_warp(id, after)?;
     let after = s.warp(id)?;
-    Ok((describe_warp(&before), describe_warp(&after)))
+    Ok((describe_warp(s, &before), describe_warp(s, &after)))
 }
 
 pub fn run(args: &PatchArgs, out: &mut dyn Write) -> CliResult<()> {

@@ -1,4 +1,5 @@
 use crate::format::{Sections, hex_bytes, hex8, line, sha1_hex};
+use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{LevelObject, LevelWarp, ObjectKind, PresetMacroEntry, RomSession, WarpKind};
 use serde::Serialize;
 
@@ -18,6 +19,7 @@ struct LevelRow {
     id: String,
     areas: usize,
     current_area: String,
+    course: Option<u8>,
     label: String,
 }
 
@@ -115,7 +117,7 @@ fn object_row(id: String, object: &LevelObject, ground: i16, name: String) -> Ob
     }
 }
 
-fn warp_row(id: String, warp: &LevelWarp) -> WarpRow {
+fn warp_row(id: String, warp: &LevelWarp, name: String) -> WarpRow {
     let hex = |v: u8| format!("{v:02X}");
     let rom = warp.address().map(hex8);
     let placed = |from, level, area, to_warp, name| WarpRow {
@@ -129,20 +131,8 @@ fn warp_row(id: String, warp: &LevelWarp) -> WarpRow {
         name,
     };
     match warp {
-        LevelWarp::Normal(w) => placed(
-            w.from_id,
-            w.to_level,
-            w.to_area,
-            w.to_warp_id,
-            w.to_string(),
-        ),
-        LevelWarp::Painting(w) => placed(
-            w.from_id,
-            w.to_level,
-            w.to_area,
-            w.to_warp_id,
-            w.to_string(),
-        ),
+        LevelWarp::Normal(w) => placed(w.from_id, w.to_level, w.to_area, w.to_warp_id, name),
+        LevelWarp::Painting(w) => placed(w.from_id, w.to_level, w.to_area, w.to_warp_id, name),
         LevelWarp::Instant(w) => WarpRow {
             id: id.clone(),
             rom: rom.clone(),
@@ -151,7 +141,7 @@ fn warp_row(id: String, warp: &LevelWarp) -> WarpRow {
             to_area: hex(w.to_area),
             to_warp: None,
             teleport: Some(w.teleport),
-            name: w.to_string(),
+            name,
         },
     }
 }
@@ -180,16 +170,19 @@ pub fn placement(rom: &[u8]) -> Sections {
     });
     let (mut levels, mut areas, mut objects, mut warps) = (vec![], vec![], vec![], vec![]);
     let (mut macro_presets, mut special_presets) = (vec![], vec![]);
-    for info in session.list_levels() {
-        let id = info.level_id;
-        session.load_level(id)?;
-        let loaded = session.level()?;
+    for info in session.list_levels().to_vec() {
+        let loaded = session.load_level(info.level_id)?;
         levels.push(line(&LevelRow {
-            id: format!("{id:02X}"),
+            id: format!("{:02X}", info.level_id),
             areas: loaded.level.areas.len(),
             current_area: format!("{:02X}", loaded.current_area_id()),
+            course: info.course,
             label: info.label(),
         }));
+    }
+    for id in RETAIL_LEVELS {
+        session.load_level(id)?;
+        let loaded = session.level()?;
         for area in &loaded.level.areas {
             areas.push(line(&AreaRow {
                 id: format!("{id:02X}:{:02X}", area.area_id),
@@ -210,7 +203,11 @@ pub fn placement(rom: &[u8]) -> Sections {
             for entry in session.list_warps(area.area_id)? {
                 let kind = warp_kind(entry.id.kind);
                 let key = format!("{id:02X}:{:02X}:{kind}:{:02}", area.area_id, entry.id.index);
-                warps.push(line(&warp_row(key, &entry.warp)));
+                warps.push(line(&warp_row(
+                    key,
+                    &entry.warp,
+                    session.warp_name(&entry.warp),
+                )));
             }
         }
         let level = &loaded.level;

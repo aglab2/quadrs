@@ -1,6 +1,7 @@
 use crate::behavior::naming::name_behaviors;
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos, undefined_combo_name};
+use crate::courses::{LevelInfo, find_levels};
 use crate::descriptions::{
     LevelScriptDescriber, describe_f3dex2_command, describe_f3dex3_command,
     describe_fast3d_command, fast3d_layouts,
@@ -13,7 +14,7 @@ use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
     Area, Level, MacroObject, Object3D, ObjectData, SpecialObject, parse_level_from,
 };
-use crate::levelscript::{CommandKind, LEVEL_IDS, LevelScript, parse_level_script_with};
+use crate::levelscript::{LevelScript, parse_level_script_with};
 use crate::listing::{Listing, group_bytes, group_bytes_losslessly, plain_bytes};
 use crate::mutation::{RomBuffer, RomPatch, RomWrite};
 use crate::rom::{
@@ -41,7 +42,6 @@ pub use textures::{
 const ROM_HEADER_SIZE: usize = 0x40;
 pub const UNRESOLVED_ROM_ADDRESS: u32 = 0xFFFF_FFFF;
 pub const STARTUP_LEVEL: u16 = 0x10;
-pub const EXTRA_LEVEL_NAME: &str = "[EXT] Extra Level";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -278,26 +278,10 @@ impl LevelWarp {
     }
 }
 
-impl std::fmt::Display for LevelWarp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Normal(w) => w.fmt(f),
-            Self::Painting(w) => w.fmt(f),
-            Self::Instant(w) => w.fmt(f),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WarpEntry {
     pub id: WarpRef,
     pub warp: LevelWarp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LevelInfo {
-    pub name: &'static str,
-    pub level_id: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -580,7 +564,7 @@ pub struct RomSession {
     region: RomRegion,
     buffer: RomBuffer,
     base_banks: SegmentBanks,
-    extra_level_ids: Vec<u16>,
+    levels: Vec<LevelInfo>,
     level: Option<LoadedLevel>,
     behavior_names: BehaviorNames,
     object_combos: ObjectCombos,
@@ -594,27 +578,8 @@ pub(crate) fn load_startup_script(
     parse_level_script_with(rom, banks, STARTUP_LEVEL, segment, offset)
 }
 
-fn extra_level_ids(script: &LevelScript) -> Vec<u16> {
-    script
-        .flatten()
-        .into_iter()
-        .filter(|n| n.seg_address >> 24 == 0x15)
-        .filter_map(|n| match &n.command.kind {
-            CommandKind::JumpIf { condition, .. } => Some(condition.argument as u16),
-            _ => None,
-        })
-        .filter(|id| !LEVEL_IDS.iter().any(|(_, known)| known == id))
-        .collect()
-}
-
 pub fn open_rom<P: AsRef<Path>>(path: P) -> ServiceResult<RomSession> {
     RomSession::open(path)
-}
-
-impl LevelInfo {
-    pub fn label(&self) -> String {
-        format!("{} (0x{:02X})", self.name, self.level_id)
-    }
 }
 
 impl RomSession {
@@ -638,8 +603,8 @@ impl RomSession {
         let region = detect_region(&data)?;
         let base_banks = SegmentBanks::for_rom_bytes(&data, region)?;
         let mut startup_banks = base_banks.clone();
-        let extra_level_ids = load_startup_script(&data, &mut startup_banks)
-            .map(|script| extra_level_ids(&script))
+        let levels = load_startup_script(&data, &mut startup_banks)
+            .map(|script| find_levels(&data, region, &base_banks, &script))
             .unwrap_or_default();
         let (behavior_names, object_combos) = if base_banks.decomp().is_some() {
             (
@@ -658,7 +623,7 @@ impl RomSession {
             region,
             buffer: RomBuffer::new(data),
             base_banks,
-            extra_level_ids,
+            levels,
             level: None,
             behavior_names,
             object_combos,
@@ -761,19 +726,20 @@ impl RomSession {
         Ok(())
     }
 
-    pub fn list_levels(&self) -> Vec<LevelInfo> {
-        LEVEL_IDS
-            .iter()
-            .map(|&(name, level_id)| LevelInfo { name, level_id })
-            .chain(self.extra_level_ids.iter().map(|&level_id| LevelInfo {
-                name: EXTRA_LEVEL_NAME,
-                level_id,
-            }))
-            .collect()
+    pub fn list_levels(&self) -> &[LevelInfo] {
+        &self.levels
     }
 
-    pub fn extra_level_ids(&self) -> &[u16] {
-        &self.extra_level_ids
+    pub fn warp_name(&self, warp: &LevelWarp) -> String {
+        let target = |id: u8| {
+            let level = self.levels.iter().find(|l| l.level_id == u16::from(id));
+            level.map_or_else(|| format!("Unknown (0x{id:02X})"), LevelInfo::label)
+        };
+        match warp {
+            LevelWarp::Normal(w) => w.describe(&target(w.to_level)),
+            LevelWarp::Painting(w) => w.describe(&target(w.to_level)),
+            LevelWarp::Instant(w) => w.to_string(),
+        }
     }
 
     pub fn load_level(&mut self, level_id: u16) -> ServiceResult<&LoadedLevel> {

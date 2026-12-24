@@ -1,12 +1,13 @@
 use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
     BehaviorNames, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
-    GeoSource, LEVEL_IDS, LevelFormat, LevelObject, LoadedLevel, Microcode, MusicLayout,
+    GeoSource, LevelFormat, LevelInfo, LevelObject, LoadedLevel, Microcode, MusicLayout,
     ObjectKind, RomFormat, RomSession, TextureCategory,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+const BOB: u16 = 0x09;
 const ENDING: u16 = 0x19;
 const UNNAMED_LEVEL_COMMANDS: [u8; 4] = [0x23, 0x29, 0x38, 0x3C];
 const SHARED_LEVEL_COMMANDS: usize = 0x3F;
@@ -365,6 +366,59 @@ fn score_behavior_names(fork: &Fork, names: &BehaviorNames) -> [usize; 4] {
     score
 }
 
+fn source_lines(fork: &str, file: &str, macros: &[&str]) -> Vec<(usize, Vec<String>)> {
+    let source = std::fs::read_to_string(rom_path(fork).unwrap().join(file)).unwrap();
+    source
+        .lines()
+        .filter_map(|line| {
+            let (name, arguments) = line.trim().split_once('(')?;
+            let kind = macros.iter().position(|m| *m == name.trim())?;
+            let arguments = arguments.split(',').map(|a| a.trim().to_owned());
+            Some((kind, arguments.collect()))
+        })
+        .collect()
+}
+
+fn source_course_names(fork: &str) -> Vec<String> {
+    let source = rom_path(fork).unwrap().join("text/us/courses.h");
+    let source = std::fs::read_to_string(source).unwrap();
+    let names = source.lines().filter_map(|line| {
+        let line = line.trim();
+        let is_name = line.starts_with("COURSE_ACTS(") || line.starts_with("SECRET_STAR(");
+        let (_, name) = line.split_once('"').filter(|_| is_name)?;
+        Some(name.split_once('"')?.0.trim().to_owned())
+    });
+    names.collect()
+}
+
+fn source_levels(fork: &str) -> Vec<LevelInfo> {
+    let macros = ["DEFINE_COURSE", "DEFINE_BONUS_COURSE"];
+    let courses = source_lines(fork, "levels/course_defines.h", &macros);
+    let course = |name: &str| {
+        let is_course = |(_, a): &(usize, Vec<String>)| a[0].trim_end_matches(')') == name;
+        courses.iter().position(is_course).unwrap() as u8
+    };
+    let names = source_course_names(fork);
+    let macros = ["DEFINE_LEVEL", "STUB_LEVEL"];
+    let levels = source_lines(fork, "levels/level_defines.h", &macros);
+    let mut levels: Vec<LevelInfo> = levels
+        .iter()
+        .enumerate()
+        .filter(|(_, (kind, _))| *kind == 0)
+        .map(|(i, (_, arguments))| {
+            let course = course(&arguments[2]);
+            let name = (course as usize).checked_sub(1).and_then(|c| names.get(c));
+            LevelInfo {
+                level_id: i as u16 + 1,
+                course: Some(course),
+                name: name.filter(|n| !n.is_empty()).cloned(),
+            }
+        })
+        .collect();
+    levels.sort_by_key(|l| (l.course == Some(0), l.course, l.level_id));
+    levels
+}
+
 fn check(fork: &Fork) {
     let Some(path) = rom_path(fork.rom) else {
         return;
@@ -394,10 +448,13 @@ fn check(fork: &Fork) {
         "{}: names without symbols",
         fork.rom
     );
+    let levels = session.list_levels().to_vec();
+    assert_eq!(levels, source_levels(fork.source), "{}", fork.rom);
     let mut totals = [0; 3];
     let mut behaviors = BTreeSet::new();
-    let mut matching = Vec::new();
-    for (name, id) in LEVEL_IDS {
+    let mut matching = BTreeSet::new();
+    for info in &levels {
+        let (name, id) = (&info.label(), info.level_id);
         let level = session
             .load_level(id)
             .unwrap_or_else(|e| panic!("{name} ({id:02X}): {e}"));
@@ -405,7 +462,7 @@ fn check(fork: &Fork) {
         if id != ENDING {
             assert!(!level.level.areas.is_empty(), "{name}");
             if has_matching_collision(level) {
-                matching.push(id);
+                matching.insert(id);
             }
         }
         let areas = level.area_ids();
@@ -441,8 +498,9 @@ fn check(fork: &Fork) {
         "{}",
         fork.rom
     );
-    assert_eq!(matching, fork.levels_with_matching_collision);
-    check_edits_survive_a_save(&mut session, LEVEL_IDS[0].1, fork.rom);
+    let want = fork.levels_with_matching_collision.iter().copied();
+    assert_eq!(matching, want.collect(), "{}", fork.rom);
+    check_edits_survive_a_save(&mut session, BOB, fork.rom);
 }
 
 macro_rules! forks {
@@ -488,11 +546,11 @@ forks! {
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
         has_special_presets: true,
-        totals: [58, 337, 1232],
+        totals: [81, 437, 2195],
         behavior_names: [595, 34, 16, 3],
         behavior_names_without_symbols: [490, 0, 0, 158],
         placed_behaviors_without_names: 1,
-        levels_with_matching_collision: &[0x04, 0x0B, 0x1B],
+        levels_with_matching_collision: &[0x04, 0x0B, 0x1B, 0x27, 0x29, 0x2A, 0x2B, 0x2C, 0x2E],
     };
     hackersm64_parses: Fork {
         source: "HackerSM64",
@@ -550,7 +608,7 @@ forks! {
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,
-        totals: [31, 499, 2500],
+        totals: [32, 501, 2506],
         behavior_names: [307, 22, 57, 7],
         behavior_names_without_symbols: [0, 0, 0, 393],
         placed_behaviors_without_names: 7,
@@ -567,11 +625,11 @@ forks! {
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,
-        totals: [98, 363, 5412],
+        totals: [134, 866, 6479],
         behavior_names: [407, 0, 0, 0],
         behavior_names_without_symbols: [221, 16, 0, 170],
-        placed_behaviors_without_names: 1,
-        levels_with_matching_collision: &[0x09],
+        placed_behaviors_without_names: 2,
+        levels_with_matching_collision: &[0x09, 0x25, 0x28, 0x33],
     };
     monstrous_manor_parses: Fork {
         source: "smmm",

@@ -1,8 +1,9 @@
 //! Levels of the HackerSM64 decomp ROM vs its C sources (golden/decomp.tsv, from tools/oracle/decomp).
 
+use super::decomp_service::level_ids;
 use crate::ctx::{Ctx, sha1_hex};
 use quad64_sm64::{
-    Area, AreaWarps, CommandKind, LEVEL_IDS, Level, ObjectData, RomDescriptor, RomWrite,
+    Area, AreaWarps, CommandKind, Level, ObjectData, RomDescriptor, RomSession, RomWrite,
     SegmentBanks, parse_level, warps_from_script,
 };
 use std::collections::BTreeMap;
@@ -124,12 +125,16 @@ pub fn run(r: &mut Ctx) {
         Ok(d) => d,
         Err(e) => return r.check("open ROM", false, || e.to_string()),
     };
+    let ids = match RomSession::from_bytes(rom.clone()) {
+        Ok(s) => level_ids(&s),
+        Err(e) => return r.check("open ROM", false, || e.to_string()),
+    };
     let mut got = BTreeMap::new();
     let mut rewritten = rom.clone();
     let mut errors = Vec::new();
     let mut edits = 0;
     let mut bad_edits = Vec::new();
-    for (_, id) in LEVEL_IDS {
+    for id in ids {
         let parsed =
             open_level(&desc, id).and_then(|l| warps_from_script(&l.script).map(|w| (l, w)));
         let (level, warps) = match parsed {

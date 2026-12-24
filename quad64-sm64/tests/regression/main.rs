@@ -3,16 +3,20 @@ mod cases;
 #[allow(dead_code)]
 #[path = "../support/golden.rs"]
 mod golden;
+#[path = "../support/levels.rs"]
+mod levels;
 
 use cases::{
     EXTRA_LEVEL, Item, KINDS, PICKS, RETARGETED_LEVEL, item_address, known_edit, read_item,
     sha1_hex, variant, write_item,
 };
 use golden::{address, commands, id, record, records, text};
+use levels::RETAIL_LEVELS;
 use quad64_sm64::{
-    DumpOptions, EXTRA_LEVEL_NAME, GeoSource, LevelObject, ObjectData, ObjectFlags, ObjectKind,
-    RomFormat, RomKind, RomSession, ScriptDump, ServiceError, WarpKind,
+    DumpOptions, GeoSource, LevelObject, ObjectData, ObjectFlags, ObjectKind, RomFormat, RomKind,
+    RomSession, ScriptDump, ServiceError, WarpKind,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -101,10 +105,10 @@ fn kind_of(item: &Item) -> usize {
 
 fn first_writable_items(s: &mut RomSession) -> Vec<(u16, Item)> {
     let mut picks: [Option<(u16, Item)>; 6] = [None; 6];
-    for info in s.list_levels() {
+    for info in s.list_levels().to_vec() {
         let areas = s
             .load_level(info.level_id)
-            .unwrap_or_else(|e| panic!("{}: {e}", info.name))
+            .unwrap_or_else(|e| panic!("{}: {e}", info.label()))
             .area_ids();
         for area in areas {
             let objects = s.list_objects(area).unwrap();
@@ -401,11 +405,15 @@ fn segments_02_and_15_keep_their_startup_banks_across_levels() {
     }
 }
 
+fn level_ids(s: &RomSession) -> BTreeSet<u16> {
+    s.list_levels().iter().map(|l| l.level_id).collect()
+}
+
 #[test]
 fn unknown_and_extra_level_ids() {
     let Some(us) = us_rom() else { return };
     let mut retail = RomSession::from_bytes(us.clone()).unwrap();
-    assert!(retail.extra_level_ids().is_empty());
+    assert_eq!(level_ids(&retail), BTreeSet::from(RETAIL_LEVELS));
     for id in [0x00, EXTRA_LEVEL, 0xFF, 0xFFFF] {
         let level = retail.load_level(id).unwrap();
         assert!(level.area_ids().is_empty());
@@ -416,9 +424,10 @@ fn unknown_and_extra_level_ids() {
     }
 
     let mut extended = RomSession::from_bytes(variant(&us, "ext").unwrap()).unwrap();
-    assert_eq!(extended.extra_level_ids(), [EXTRA_LEVEL]);
-    let last = *extended.list_levels().last().unwrap();
-    assert_eq!((last.name, last.level_id), (EXTRA_LEVEL_NAME, EXTRA_LEVEL));
+    let mut want = level_ids(&retail);
+    want.remove(&RETARGETED_LEVEL);
+    want.insert(EXTRA_LEVEL);
+    assert_eq!(level_ids(&extended), want);
     assert_eq!(extended.load_level(EXTRA_LEVEL).unwrap().area_ids(), [1]);
     assert!(
         extended

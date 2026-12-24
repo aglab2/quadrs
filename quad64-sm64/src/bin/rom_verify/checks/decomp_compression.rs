@@ -1,13 +1,15 @@
 //! HackerSM64 built with every `COMPRESS` option vs the files each build packed
 //! (golden/decomp_compression.tsv, from tools/oracle/decomp/compression.py).
 
+use super::decomp_service::level_ids;
 use crate::ctx::{Ctx, sha1_hex};
-use quad64_sm64::{DecompLayout, LEVEL_IDS, RomDescriptor, RomSession, SegmentBanks};
+use quad64_sm64::{DecompLayout, RomDescriptor, RomSession, SegmentBanks};
 use quad64_sm64::{compressor_names, find_compressor};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::thread;
 
+const LEVELS: usize = 31;
 const SUPPORTED: [(&str, &str); 6] = [
     ("mio0", "MIO0"),
     ("lz4t", "LZ4T"),
@@ -62,13 +64,18 @@ fn levels(rom: Vec<u8>) -> Problems {
         Ok(s) => s,
         Err(e) => return vec![e.to_string()],
     };
-    LEVEL_IDS
+    let levels = level_ids(&session);
+    let mut problems: Problems = levels
         .iter()
-        .filter_map(|(name, id)| {
+        .filter_map(|id| {
             let error = session.load_level(*id).err()?;
-            Some(format!("{name}: {error}"))
+            Some(format!("{id:02X}: {error}"))
         })
-        .collect()
+        .collect();
+    if levels.len() != LEVELS {
+        problems.push(format!("{} levels", levels.len()));
+    }
+    problems
 }
 
 pub fn run(r: &mut Ctx) {
@@ -140,7 +147,7 @@ pub fn run(r: &mut Ctx) {
         }
         let bad = &opened[variant];
         r.check(
-            &format!("{variant}: all {} levels open", LEVEL_IDS.len()),
+            &format!("{variant}: all {} levels open", LEVELS),
             bad.is_empty(),
             || bad.join("; "),
         );

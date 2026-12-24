@@ -3,9 +3,14 @@ mod common;
 use common::{Harness, fixture};
 use quad64_app::script_dumps::DUMP_KINDS;
 use quad64_app::{CentralView, ItemRef, MenuAction, TextureTab};
-use quad64_sm64::{GeoSource, LEVEL_IDS, RomSession};
+use quad64_sm64::{GeoSource, RomSession};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+#[path = "../../quad64-sm64/tests/support/levels.rs"]
+mod levels;
+
+use levels::RETAIL_LEVELS;
 
 struct Random(u64);
 
@@ -110,7 +115,7 @@ fn damaged_roms_give_errors_instead_of_panics() {
             scope.spawn(move || {
                 let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
                 while start.elapsed() < limit {
-                    let level = LEVEL_IDS[random.below(LEVEL_IDS.len())].1;
+                    let level = RETAIL_LEVELS[random.below(RETAIL_LEVELS.len())];
                     let targets = script_addresses(rom, level);
                     let case = damage(rom, &targets, &mut random);
                     if !explore(case, level) {

@@ -3,7 +3,7 @@ mod common;
 use common::{Harness, decomp_fixture, fork_roms};
 use quad64_app::MenuAction;
 use quad64_app::viewer::Scene;
-use quad64_sm64::{LEVEL_IDS, UNDEFINED_BEHAVIOR};
+use quad64_sm64::UNDEFINED_BEHAVIOR;
 use std::path::Path;
 
 const END_SCREEN: u16 = 0x19;
@@ -21,13 +21,13 @@ fn open_every_level(rom: &Path) {
         rom.display()
     );
     let mut opened = 0;
-    for (_, level) in LEVEL_IDS {
+    let levels = h.state.service.levels().iter().map(|l| l.level_id);
+    for level in levels.collect::<Vec<_>>() {
         h.state.apply(MenuAction::LoadLevel(level));
-        if level == 0x30 || h.state.error.is_some() {
-            let error = h.state.error.take();
+        if let Some(error) = h.state.error.take() {
             assert!(
-                error.as_ref().is_some_and(|e| e.contains("No areas found")),
-                "level {level:02X}: {error:?}"
+                error.contains("No areas found"),
+                "level {level:02X}: {error}"
             );
             continue;
         }

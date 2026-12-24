@@ -55,10 +55,8 @@ impl RomService {
         self.session.as_ref().map(RomSession::metadata)
     }
 
-    pub fn levels(&self) -> Vec<LevelInfo> {
-        self.session
-            .as_ref()
-            .map_or_else(Vec::new, RomSession::list_levels)
+    pub fn levels(&self) -> &[LevelInfo] {
+        self.session.as_ref().map_or(&[], RomSession::list_levels)
     }
 
     pub fn current_level_id(&self) -> Option<u16> {

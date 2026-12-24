@@ -1,10 +1,10 @@
 //! Geo layouts and behavior scripts of the HackerSM64 decomp ROM vs its C sources
 //! (golden/decomp.tsv, from tools/oracle/decomp).
 
+use super::decomp_service::level_ids;
 use crate::ctx::{Ctx, sha1_hex};
 use quad64_sm64::{
-    BehaviorCommandKind, GeoCommand, GeoCommandKind, GeoSource, LEVEL_IDS, RomSession,
-    parse_behavior_script,
+    BehaviorCommandKind, GeoCommand, GeoCommandKind, GeoSource, RomSession, parse_behavior_script,
 };
 use std::collections::BTreeMap;
 
@@ -169,7 +169,7 @@ pub fn run(r: &mut Ctx) {
     };
     let mut got = BTreeMap::new();
     let mut errors = Vec::new();
-    for (_, id) in LEVEL_IDS {
+    for id in level_ids(&session) {
         let loaded = match session.load_level(id) {
             Ok(l) => l,
             Err(e) => {

@@ -50,6 +50,9 @@ git diff ROMs/golden/us.json
 `cargo test --release -p quad64-sm64 --test forks` opens the HackerSM64 forks in `_testing`. Each one is skipped
 when its ROM has not been built:
 
+Levels, their courses and their names are compared with `level_defines.h`, `course_defines.h` and `courses.h` of the
+same fork. MA2 is the one with its texts in segment 0x1B, PJ74 the one whose courses are not in the order of retail.
+
 | ROM | Billboards | Native calls in behaviors | Microcode | Macro / special presets |
 | --- | --- | --- | --- | --- |
 | `HackerSM64/build/us_n64/sm64.z64` | long | packed | F3DEX2 | yes / yes |

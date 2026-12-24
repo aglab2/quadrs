@@ -244,7 +244,7 @@ fn warp(ui: &mut egui::Ui, state: &mut AppState, id: WarpRef) {
             rows.ui.label("To Level");
             rows.ui.add_enabled_ui(editable, |ui| {
                 egui::ComboBox::from_id_salt("to_level")
-                    .selected_text(crate::dialogs::level_label(&levels, u16::from(*level)))
+                    .selected_text(crate::dialogs::level_label(levels, u16::from(*level)))
                     .width(ui.available_width())
                     .truncate()
                     .show_ui(ui, |ui| {
