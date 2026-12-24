@@ -66,11 +66,35 @@ fn outline_vertex(in: MeshIn) -> LineOut {
     return out;
 }
 
+const BOX_CORNERS = array<u32, 36>(
+    0, 1, 3, 0, 3, 2,
+    4, 5, 7, 4, 7, 6,
+    0, 1, 5, 0, 5, 4,
+    2, 3, 7, 2, 7, 6,
+    0, 2, 6, 0, 6, 4,
+    1, 3, 7, 1, 7, 5,
+);
+
 @vertex
-fn wall_vertex(
+fn box_vertex(
+    @builtin(vertex_index) index: u32,
+    @location(0) low: vec3<f32>,
+    @location(1) high: vec3<f32>,
+    @location(2) color: vec4<f32>,
+) -> LineOut {
+    var corners = BOX_CORNERS;
+    let corner = (vec3<u32>(corners[index]) >> vec3<u32>(0, 1, 2)) & vec3<u32>(1);
+    var out: LineOut;
+    out.clip = camera.view_proj * vec4<f32>(select(low, high, corner == vec3<u32>(1)), 1.0);
+    out.color = color;
+    return out;
+}
+
+@vertex
+fn strip_vertex(
     @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) lift: vec3<f32>,
+    @location(1) lift: vec3<f32>,
+    @location(2) color: vec4<f32>,
 ) -> LineOut {
     var out: LineOut;
     out.clip = camera.view_proj * vec4<f32>(position, 1.0);

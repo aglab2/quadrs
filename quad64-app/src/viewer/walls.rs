@@ -1,24 +1,16 @@
 use crate::service::RomService;
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 use quad64_sm64::{InvisibleWall, WallFinder, WallKind, WallScene};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-const OPACITY: f32 = 0.6;
+const OPACITY: u8 = 0x99;
 const STILL: Duration = Duration::from_millis(400);
 const MAIN_COURSES: std::ops::RangeInclusive<u8> = 1..=15;
-const BOX_FACES: [[usize; 4]; 6] = [
-    [0, 1, 3, 2],
-    [4, 5, 7, 6],
-    [0, 1, 5, 4],
-    [2, 3, 7, 6],
-    [0, 2, 6, 4],
-    [1, 3, 7, 5],
-];
 
 pub const WALL_KINDS: [WallKind; 3] = [
     WallKind::ExposedCeiling,
@@ -44,10 +36,18 @@ pub fn wall_color(kind: WallKind) -> [u8; 3] {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct WallVertex {
+pub struct WallBox {
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub color: [u8; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct StripVertex {
     pub position: [f32; 3],
-    pub color: [f32; 4],
     pub lift: [f32; 3],
+    pub color: [u8; 4],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,7 +55,8 @@ pub struct WallLayer {
     pub kind: WallKind,
     pub mild: bool,
     pub count: usize,
-    pub vertices: Vec<WallVertex>,
+    pub boxes: Vec<WallBox>,
+    pub strips: Vec<StripVertex>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,34 +72,29 @@ pub struct ShownWalls {
     pub layers: Vec<usize>,
 }
 
-fn vertices(wall: &InvisibleWall, scale: f64) -> Vec<WallVertex> {
-    let [r, g, b] = wall_color(wall.kind).map(|c| f32::from(c) / 255.0);
-    let vertex = |position: DVec3, lift: Vec3| WallVertex {
-        position: position.as_vec3().into(),
-        color: [r, g, b, OPACITY],
-        lift: lift.into(),
+fn boxes(wall: &InvisibleWall, scale: f64) -> impl Iterator<Item = WallBox> {
+    let [r, g, b] = wall_color(wall.kind);
+    let boxes = match wall.leak {
+        Some(_) => Vec::new(),
+        None => wall.boxes(scale),
     };
-    if let Some(leak) = &wall.leak {
-        let lift = (DVec3::from(leak.lift) * scale).as_vec3();
-        return leak
-            .triangles
-            .iter()
-            .flatten()
-            .map(|p| vertex(DVec3::from(*p) * scale, lift))
-            .collect();
-    }
-    wall.boxes(scale)
-        .into_iter()
-        .flat_map(|[low, high]| {
-            let corner = move |i: usize| {
-                let pick = |axis: usize| [low, high][i >> axis & 1][axis];
-                DVec3::new(pick(0), pick(1), pick(2))
-            };
-            BOX_FACES.into_iter().flat_map(move |[a, b, c, d]| {
-                [a, b, c, a, c, d].map(|i| vertex(corner(i), Vec3::ZERO))
-            })
+    boxes.into_iter().map(move |[low, high]| WallBox {
+        low: DVec3::from(low).as_vec3().into(),
+        high: DVec3::from(high).as_vec3().into(),
+        color: [r, g, b, OPACITY],
+    })
+}
+
+fn strip(wall: &InvisibleWall, scale: f64) -> impl Iterator<Item = StripVertex> {
+    let [r, g, b] = wall_color(wall.kind);
+    wall.leak.iter().flat_map(move |leak| {
+        let lift = (DVec3::from(leak.lift) * scale).as_vec3().into();
+        leak.triangles.iter().flatten().map(move |p| StripVertex {
+            position: (DVec3::from(*p) * scale).as_vec3().into(),
+            lift,
+            color: [r, g, b, OPACITY],
         })
-        .collect()
+    })
 }
 
 impl WallMesh {
@@ -117,7 +113,8 @@ impl WallMesh {
                     kind,
                     mild,
                     count: walls().count(),
-                    vertices: walls().flat_map(|w| vertices(w, scale)).collect(),
+                    boxes: walls().flat_map(|w| boxes(w, scale)).collect(),
+                    strips: walls().flat_map(|w| strip(w, scale)).collect(),
                 }
             })
             .filter(|layer| layer.count > 0)

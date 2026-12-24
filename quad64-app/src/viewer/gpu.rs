@@ -1,11 +1,11 @@
 use crate::viewer::scene::{Scene, SceneMesh, SceneTexture, Vertex};
-use crate::viewer::walls::{ShownWalls, WallVertex};
+use crate::viewer::walls::{ShownWalls, StripVertex, WallBox};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::util::DeviceExt;
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec3};
-use quad64_sm64::{TextureWrap, WallKind};
+use quad64_sm64::TextureWrap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ pub const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 const LEAK_STENCIL: u32 = 1;
 const WALL_CHUNK: usize = 900_000;
+const BOX_VERTICES: u32 = 36;
 const SAMPLES: u32 = 4;
 
 #[repr(C)]
@@ -73,14 +74,19 @@ struct Target {
     depth: wgpu::TextureView,
 }
 
+struct GpuWalls {
+    boxes: Vec<(wgpu::Buffer, u32)>,
+    strips: Vec<(wgpu::Buffer, u32)>,
+}
+
 struct Pipelines {
     solid: wgpu::RenderPipeline,
     culled: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
-    walls: wgpu::RenderPipeline,
-    leaks: wgpu::RenderPipeline,
+    boxes: wgpu::RenderPipeline,
+    strips: wgpu::RenderPipeline,
 }
 
 pub struct Renderer {
@@ -90,7 +96,7 @@ pub struct Renderer {
     texture_layout: wgpu::BindGroupLayout,
     samplers: HashMap<[TextureWrap; 2], wgpu::Sampler>,
     scene: Option<(u64, Vec<GpuModel>)>,
-    walls: Option<(u64, Vec<Vec<wgpu::Buffer>>)>,
+    walls: Option<(u64, Vec<GpuWalls>)>,
     target: Option<Target>,
 }
 
@@ -100,6 +106,20 @@ fn address_mode(wrap: TextureWrap) -> wgpu::AddressMode {
         TextureWrap::ClampToEdge => wgpu::AddressMode::ClampToEdge,
         TextureWrap::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
     }
+}
+
+fn wall_buffers<T: Pod>(device: &wgpu::Device, items: &[T]) -> Vec<(wgpu::Buffer, u32)> {
+    items
+        .chunks(WALL_CHUNK)
+        .map(|chunk| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("viewer invisible walls"),
+                contents: bytemuck::cast_slice(chunk),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buffer, chunk.len() as u32)
+        })
+        .collect()
 }
 
 fn pipelines(
@@ -139,9 +159,14 @@ fn pipelines(
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &line_attributes,
     })];
-    let wall_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x3];
-    let wall_buffers = [Some(wgpu::VertexBufferLayout {
-        array_stride: size_of::<WallVertex>() as u64,
+    let wall_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4];
+    let box_buffers = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<WallBox>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wall_attributes,
+    })];
+    let strip_buffers = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<StripVertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &wall_attributes,
     })];
@@ -232,12 +257,12 @@ fn pipelines(
             &solid_depth,
         )
     };
-    let wall = |label, depth| {
+    let wall = |label, vertex, buffers, depth| {
         build(
             label,
             &plain,
-            "wall_vertex",
-            &wall_buffers,
+            vertex,
+            buffers,
             "line_fragment",
             TriangleList,
             None,
@@ -271,8 +296,18 @@ fn pipelines(
             None,
             &solid_depth,
         ),
-        walls: wall("viewer invisible walls", &wall_depth),
-        leaks: wall("viewer leaky walls", &leak_depth),
+        boxes: wall(
+            "viewer invisible walls",
+            "box_vertex",
+            &box_buffers,
+            &wall_depth,
+        ),
+        strips: wall(
+            "viewer leaky walls",
+            "strip_vertex",
+            &strip_buffers,
+            &leak_depth,
+        ),
     }
 }
 
@@ -478,16 +513,9 @@ impl Renderer {
         let buffers = mesh
             .layers
             .iter()
-            .map(|layer| {
-                let chunks = layer.vertices.chunks(WALL_CHUNK);
-                let upload = |chunk| {
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("viewer invisible walls"),
-                        contents: bytemuck::cast_slice::<WallVertex, u8>(chunk),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    })
-                };
-                chunks.map(upload).collect()
+            .map(|layer| GpuWalls {
+                boxes: wall_buffers(device, &layer.boxes),
+                strips: wall_buffers(device, &layer.strips),
             })
             .collect();
         self.walls = Some((mesh.id, buffers));
@@ -618,17 +646,16 @@ impl Renderer {
         if let (Some(shown), Some((_, buffers))) = (&frame.walls, &self.walls) {
             pass.set_stencil_reference(LEAK_STENCIL);
             for index in &shown.layers {
-                let layer = &shown.mesh.layers[*index];
-                pass.set_pipeline(match layer.kind {
-                    WallKind::LeakyWall => &self.pipelines.leaks,
-                    _ => &self.pipelines.walls,
-                });
-                for (buffer, chunk) in buffers[*index]
-                    .iter()
-                    .zip(layer.vertices.chunks(WALL_CHUNK))
-                {
+                let GpuWalls { boxes, strips } = &buffers[*index];
+                pass.set_pipeline(&self.pipelines.boxes);
+                for (buffer, count) in boxes {
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..chunk.len() as u32, 0..1);
+                    pass.draw(0..BOX_VERTICES, 0..*count);
+                }
+                pass.set_pipeline(&self.pipelines.strips);
+                for (buffer, count) in strips {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..*count, 0..1);
                 }
             }
         }

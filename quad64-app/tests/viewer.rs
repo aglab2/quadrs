@@ -465,13 +465,19 @@ fn invisible_walls_are_drawn_over_the_level() {
             .position(|l| l.kind == kind && !l.mild)
             .unwrap();
         let scene = Arc::new(Scene::from_level(session.level().unwrap()));
-        let best = mesh.layers[layer]
-            .vertices
-            .chunks(6)
-            .step_by((mesh.layers[layer].vertices.len() / 6 / 24).max(1))
-            .map(|face| {
-                let target = face.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 6.0;
-                let lift = Vec3::from(face[0].lift).normalize_or(Vec3::new(0.7, 0.0, 0.7));
+        let boxes = mesh.layers[layer].boxes.iter().map(|b| {
+            let center = (Vec3::from(b.low) + Vec3::from(b.high)) / 2.0;
+            (center, Vec3::new(0.7, 0.0, 0.7))
+        });
+        let strips = mesh.layers[layer].strips.chunks(6).map(|face| {
+            let center = face.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 6.0;
+            (center, Vec3::from(face[0].lift).normalize())
+        });
+        let targets: Vec<_> = boxes.chain(strips).collect();
+        let best = targets
+            .iter()
+            .step_by((targets.len() / 24).max(1))
+            .map(|&(target, lift)| {
                 let eye = target + lift * 900.0 + Vec3::Y * 300.0;
                 let mut view = projector(&Camera::default(), &settings, size);
                 view.view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
