@@ -1094,8 +1094,8 @@ fn light_color(color: u32) -> [f32; 4] {
     ]
 }
 
-fn key_bits(v: &[f32]) -> impl Iterator<Item = u32> + '_ {
-    v.iter().map(|f| (f + 0.0).to_bits())
+fn vertex_key([x, y, z]: [f32; 3], [u, v]: [f32; 2], [r, g, b, a]: [f32; 4]) -> [u32; 9] {
+    [x, y, z, u, v, r, g, b, a].map(|f| (f + 0.0).to_bits())
 }
 
 impl ModelBuilder {
@@ -1554,7 +1554,7 @@ fn load_vertices(
 fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
     let sx = texture.width as f32 * 32.0;
     let sy = texture.height as f32 * 32.0;
-    let mut seen: HashMap<Vec<u32>, u32> = HashMap::new();
+    let mut seen: HashMap<[u32; 9], u32> = HashMap::new();
     let mut mesh = Mesh {
         texture,
         positions: Vec::new(),
@@ -1564,10 +1564,7 @@ fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
         triangle_layers: temp.layers,
     };
     for ((p, uv), c) in temp.positions.iter().zip(&temp.uvs).zip(&temp.colors) {
-        let key = |uv: &[f32; 2]| -> Vec<u32> {
-            key_bits(p).chain(key_bits(uv)).chain(key_bits(c)).collect()
-        };
-        if let Some(&i) = seen.get(&key(uv)) {
+        if let Some(&i) = seen.get(&vertex_key(*p, *uv, *c)) {
             mesh.indices.push(i);
             continue;
         }
@@ -1577,7 +1574,7 @@ fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
         mesh.tex_coords.push(norm);
         mesh.colors.push(*c);
         mesh.indices.push(i);
-        seen.entry(key(&norm)).or_insert(i);
+        seen.entry(vertex_key(*p, norm, *c)).or_insert(i);
     }
     mesh
 }

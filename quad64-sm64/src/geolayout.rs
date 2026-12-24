@@ -789,15 +789,17 @@ impl LevelContext {
             if let Some(offset) = node.command.render_offset() {
                 context.render_offsets.insert(area, offset);
             }
+            if context.batches.is_some() {
+                continue;
+            }
             let (layout, _) = parse_geo_layout_partial(loaded, geo_layout, Some(area));
-            let start = layout
+            context.batches = layout
                 .flatten()
                 .into_iter()
                 .find_map(|n| match n.command.kind {
                     GeoCommandKind::BatchStart { lists, .. } => Some(lists),
                     _ => None,
                 });
-            context.batches = context.batches.or(start);
         }
         context
     }
