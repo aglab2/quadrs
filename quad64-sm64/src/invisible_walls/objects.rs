@@ -43,11 +43,13 @@ struct Memory<'a> {
 impl<'a> Memory<'a> {
     fn data(&self, address: u32) -> Option<&'a [u8]> {
         let (segment, offset) = split_segmented(address);
+        let bank = self.banks.data(segment, Some(self.area));
+        let loaded = bank.and_then(|b| b.get(offset as usize..));
         if segment == 0 || segment == RAM {
-            return self.code.data(u32::from(RAM) << 24 | offset);
+            let ram = u32::from(RAM) << 24 | offset;
+            return self.code.data(ram).or(loaded);
         }
-        let bank = self.banks.data(segment, Some(self.area))?;
-        bank.get(offset as usize..)
+        loaded
     }
 }
 
