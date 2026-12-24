@@ -123,7 +123,7 @@ impl SkyBackground {
     }
 }
 
-fn unique_textures<'a>(
+pub(super) fn unique_textures<'a>(
     loaded: &LoadedLevel,
     textures: impl Iterator<Item = &'a ModelTexture>,
 ) -> Vec<TextureInfo> {
@@ -134,9 +134,9 @@ fn unique_textures<'a>(
             let format = t.texture_format()?;
             seen.insert(t.address).then(|| TextureInfo {
                 address: t.address,
-                rom_address: match t.image_part {
-                    Some(_) => None,
-                    None => loaded.banks.resolve(t.address, area).ok(),
+                rom_address: match t.is_partial {
+                    true => None,
+                    false => loaded.banks.resolve(t.address, area).ok(),
                 },
                 format,
                 width: t.width,

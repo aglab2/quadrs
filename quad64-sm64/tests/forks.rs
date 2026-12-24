@@ -3,7 +3,7 @@ use quad64_sm64::{
     AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
     LevelObject, LoadedLevel, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession,
-    TextureCategory,
+    TextureCategory, TextureFormat, decode_texture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -702,6 +702,37 @@ fn combiners_that_fade_into_a_color_or_a_second_texture_are_read() {
     assert_eq!(blended[0].texture.address, 0x0701_A1C0);
     let second = blended[0].second_texture.as_ref().unwrap();
     assert_eq!(second.texture.address, 0x0701_99B8);
+}
+
+#[test]
+fn slices_of_large_textures_are_cut_where_the_tile_starts() {
+    let Some(path) = rom_path("PJ74/build/us_n64/sm64.z64") else {
+        return;
+    };
+    const IMAGE: u32 = 0x0706_D8F0;
+    const IMAGE_WIDTH: usize = 496;
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(0x2D).unwrap();
+    let level = session.level().unwrap();
+    let row = |start: usize, width: usize| {
+        let bytes = level.banks.read(IMAGE, IMAGE_WIDTH * 2, Some(1)).unwrap();
+        decode_texture(TextureFormat::Rgba16, &bytes[start * 2..], width, 1, &[]).unwrap()
+    };
+    let meshes = &level.area_model(1).unwrap().model.meshes;
+    for (start, size) in [(246, [34, 33]), (0, [31, 64])] {
+        let address = IMAGE + start as u32 * 2;
+        let slice = meshes
+            .iter()
+            .find(|m| m.texture.address == address)
+            .unwrap();
+        let texture = &slice.texture;
+        assert_eq!([texture.width, texture.height], size);
+        assert!(texture.is_partial);
+        let width = texture.width as usize;
+        assert_eq!(texture.rgba[..width * 4], row(start, width));
+        let is_inside = |uv: &[f32; 2]| uv.iter().all(|v| (-0.05..=1.05).contains(v));
+        assert!(slice.tex_coords.iter().all(is_inside));
+    }
 }
 
 #[test]

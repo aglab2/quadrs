@@ -31,9 +31,10 @@ pub struct SceneMaterial {
     pub cycles: [[u32; 4]; 4],
     pub environment: [f32; 4],
     pub primitive: [f32; 4],
-    pub second_uv_scale: [f32; 2],
+    pub second_uv: [f32; 4],
     pub primitive_lod: f32,
     pub mode: u32,
+    padding: [u32; 2],
 }
 
 impl SceneMaterial {
@@ -41,7 +42,7 @@ impl SceneMaterial {
     const CUTOUT: u32 = 2;
     const TRANSLUCENT: u32 = 3;
 
-    pub fn new(material: &CombinedMaterial, second_uv_scale: [f32; 2]) -> Self {
+    pub fn new(material: &CombinedMaterial, second_uv: [f32; 4]) -> Self {
         let color = |c: [u8; 4]| c.map(|v| f32::from(v) / 255.0);
         let [first, second] = material.combiner.cycles;
         Self {
@@ -49,13 +50,14 @@ impl SceneMaterial {
                 .map(|terms| terms.map(|input| input as u32)),
             environment: color(material.environment),
             primitive: color(material.primitive),
-            second_uv_scale,
+            second_uv,
             primitive_lod: f32::from(material.primitive_lod) / 256.0,
             mode: match material.alpha {
                 AlphaMode::Opaque => Self::OPAQUE,
                 AlphaMode::Cutout => Self::CUTOUT,
                 AlphaMode::Translucent => Self::TRANSLUCENT,
             },
+            padding: [0; 2],
         }
     }
 }
@@ -135,7 +137,18 @@ fn texture(t: &ModelTexture) -> Option<SceneTexture> {
     let rgba = if [width, height] == [t.width, t.height] {
         t.rgba.clone()
     } else {
-        let texel = |x, y| ((y % t.height * t.width + x % t.width) * 4) as usize;
+        let stored = |at: u32, size: u32, is_mirrored: bool| {
+            if is_mirrored && at / size % 2 == 1 {
+                size - 1 - at % size
+            } else {
+                at % size
+            }
+        };
+        let texel = |x, y| {
+            let x = stored(x, t.width, t.is_mirrored[0]);
+            let y = stored(y, t.height, t.is_mirrored[1]);
+            ((y * t.width + x) * 4) as usize
+        };
         (0..height)
             .flat_map(|y| (0..width).map(move |x| texel(x, y)))
             .flat_map(|at| t.rgba[at..at + 4].iter().copied())
@@ -154,13 +167,15 @@ impl SceneMesh {
         let shown = shown_size(&mesh.texture);
         let stored = [mesh.texture.width, mesh.texture.height];
         let uv_scale = [0, 1].map(|i| stored[i] as f32 / shown[i].max(1) as f32);
-        let second_uv_scale = mesh.second_texture.as_ref().map_or([1.0; 2], |second| {
-            let second_shown = shown_size(&second.texture);
-            [0, 1].map(|i| {
-                let shift = 2f32.powi(-i32::from(second.shifts[i]));
-                shown[i] as f32 / second_shown[i].max(1) as f32 * shift
-            })
-        });
+        let second_uv = mesh
+            .second_texture
+            .as_ref()
+            .map_or([1.0, 1.0, 0.0, 0.0], |second| {
+                let second_shown = shown_size(&second.texture).map(|size| size.max(1) as f32);
+                let scale = [0, 1].map(|i| shown[i] as f32 / second_shown[i] * second.scale[i]);
+                let offset = [0, 1].map(|i| second.offset[i] / second_shown[i]);
+                [scale[0], scale[1], offset[0], offset[1]]
+            });
         let vertices = mesh
             .positions
             .iter()
@@ -184,7 +199,7 @@ impl SceneMesh {
             material: mesh
                 .combined
                 .as_ref()
-                .map(|m| SceneMaterial::new(m, second_uv_scale))
+                .map(|m| SceneMaterial::new(m, second_uv))
                 .unwrap_or_default(),
             translucency: mesh.combined.and_then(|m| m.translucency),
         }
@@ -344,14 +359,15 @@ mod tests {
 
     #[test]
     fn clamped_tiles_repeat_the_stored_texture_up_to_the_tile_edge() {
-        let mesh = |wrap| Mesh {
+        let mesh = |wrap, is_mirrored| Mesh {
             texture: ModelTexture {
                 address: 0x0700_0000,
                 format: Some(0x10),
                 width: 2,
                 height: 1,
                 tile: [5, 1],
-                image_part: None,
+                is_partial: false,
+                is_mirrored: [is_mirrored, false],
                 rgba: vec![1, 1, 1, 1, 2, 2, 2, 2],
                 wrap_s: wrap,
                 wrap_t: TextureWrap::Repeat,
@@ -364,12 +380,16 @@ mod tests {
             indices: vec![0; 3],
             triangle_layers: vec![1],
         };
-        let clamped = SceneMesh::from_mesh(&mesh(TextureWrap::ClampToEdge));
+        let clamped = SceneMesh::from_mesh(&mesh(TextureWrap::ClampToEdge, false));
         let texture = clamped.texture.unwrap();
         let columns: Vec<u8> = texture.rgba.iter().step_by(4).copied().collect();
         assert_eq!(columns, [1, 2, 1, 2, 1]);
         assert_eq!(clamped.vertices[0].uv, [1.0, 1.0]);
-        let repeated = SceneMesh::from_mesh(&mesh(TextureWrap::Repeat));
+        let mirrored = SceneMesh::from_mesh(&mesh(TextureWrap::ClampToEdge, true));
+        let texture = mirrored.texture.unwrap();
+        let columns: Vec<u8> = texture.rgba.iter().step_by(4).copied().collect();
+        assert_eq!(columns, [1, 2, 2, 1, 1]);
+        let repeated = SceneMesh::from_mesh(&mesh(TextureWrap::Repeat, false));
         assert_eq!(repeated.texture.unwrap().width, 2);
         assert_eq!(repeated.vertices[0].uv, [2.5, 1.0]);
     }

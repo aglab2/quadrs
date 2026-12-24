@@ -300,7 +300,7 @@ fn translucent_quad(z: f32, color: [f32; 4], translucency: Translucency) -> Scen
         translucency: Some(translucency),
     };
     SceneMesh {
-        material: SceneMaterial::new(&material, [1.0; 2]),
+        material: SceneMaterial::new(&material, [1.0, 1.0, 0.0, 0.0]),
         translucency: material.translucency,
         ..screen_quad(z, color)
     }

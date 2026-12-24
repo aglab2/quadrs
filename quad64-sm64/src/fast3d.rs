@@ -2,7 +2,8 @@ use crate::combiner::{CombinedMaterial, CombinerInput, CombinerState};
 use crate::geolayout::{GeoLayout, LevelContext, parse_geo_layout_partial};
 use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
-use crate::texture::{TextureFormat, decode_texture, format_to_string};
+use crate::texture::{TextureFormat, format_to_string};
+use crate::tmem::{Image, TextureKey, Tile, Tmem};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
@@ -13,9 +14,9 @@ pub const MAX_DISPLAY_LIST_DEPTH: usize = 300;
 pub const MAX_DISPLAY_LIST_COMMANDS: usize = 1 << 20;
 const DEFAULT_LAYER: u8 = 1;
 const PER_AREA_BANK_MAGIC: u32 = 0x4BC9_189A;
-const SOLID_COMBINE: u64 = 0xFCFF_FFFF_FFFE_793C;
 const EMPTY_MATRIX: u64 = 0x0101_0101_0101_0101;
-const UV_UNITS_PER_TILE_UNIT: f32 = 8.0;
+const UV_UNITS_PER_TEXEL: f32 = 32.0;
+const PALETTE_COLORS: u16 = 256;
 const G_FOG: u32 = 0x10000;
 const G_LIGHTING: u32 = 0x20000;
 const G_TEXTURE_GEN: u32 = 0x40000;
@@ -33,7 +34,6 @@ const SNAKE_LEFT: u8 = 1;
 const SNAKE_LAST: u8 = 0x80;
 const FAST3D_LIGHT_1: u8 = 0x86;
 const TILES: usize = 8;
-const TMEM_MASK: u16 = 0x1FF;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Microcode {
@@ -868,14 +868,6 @@ pub enum TextureWrap {
 }
 
 impl TextureWrap {
-    fn from_flag(flag: u8) -> Self {
-        match flag {
-            1 => Self::MirroredRepeat,
-            2 => Self::ClampToEdge,
-            _ => Self::Repeat,
-        }
-    }
-
     pub fn gl_enum(self) -> u32 {
         match self {
             Self::Repeat => 0x2901,
@@ -892,7 +884,8 @@ pub struct ModelTexture {
     pub width: u32,
     pub height: u32,
     pub tile: [u32; 2],
-    pub image_part: Option<[u16; 2]>,
+    pub is_partial: bool,
+    pub is_mirrored: [bool; 2],
     pub rgba: Vec<u8>,
     pub wrap_s: TextureWrap,
     pub wrap_t: TextureWrap,
@@ -903,26 +896,28 @@ impl ModelTexture {
         self.format.map(TextureFormat::from_byte)
     }
 
-    fn solid(color: u32, address: u32, wrap_s: TextureWrap, wrap_t: TextureWrap) -> Self {
-        let [a, r, g, b] = color.to_be_bytes();
+    fn blank() -> Self {
         Self {
-            address,
+            address: 0,
             format: None,
             width: 1,
             height: 1,
             tile: [1, 1],
-            image_part: None,
-            rgba: vec![r, g, b, a],
-            wrap_s,
-            wrap_t,
+            is_partial: false,
+            is_mirrored: [false; 2],
+            rgba: vec![0xFF; 4],
+            wrap_s: TextureWrap::Repeat,
+            wrap_t: TextureWrap::Repeat,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Its coordinates in texels are those of the first texture times `scale` plus `offset`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecondTexture {
     pub texture: ModelTexture,
-    pub shifts: [i8; 2],
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -994,101 +989,38 @@ struct RawVertex {
 
 #[derive(Debug, Clone)]
 struct TempMaterial {
-    w: u16,
-    h: u16,
-    seg_off: u32,
     color: u32,
-    format: u8,
     geometry_mode: u32,
     tex_scale: [f32; 2],
-    wrap_s: TextureWrap,
-    wrap_t: TextureWrap,
-    masks: [u8; 2],
-    image: ImageFormat,
-    image_part: Option<[u16; 2]>,
-    palette: [u16; 256],
     combiner: CombinerState,
+    image: Image,
+    tmem: Tmem,
     tiles: [Tile; TILES],
-    loads: Vec<Load>,
+    first_tile: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Tile {
-    format: u8,
-    tmem: u16,
-    masks: [u8; 2],
-    shifts: [i8; 2],
-    wrap: [TextureWrap; 2],
-    size: [u16; 2],
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SecondKey {
+    texture: TextureKey,
+    scale: [f32; 2],
+    offset: [f32; 2],
 }
 
-impl Default for Tile {
-    fn default() -> Self {
-        Self {
-            format: 0,
-            tmem: 0,
-            masks: [0; 2],
-            shifts: [0; 2],
-            wrap: [TextureWrap::Repeat; 2],
-            size: [0; 2],
-        }
-    }
-}
-
-impl Tile {
-    fn set(&mut self, format: u8, line_tmem: u16, params: u32) {
-        let nibble = |shift: u32| (params >> shift) as u8 & 0xF;
-        let shift = |value: u8| match value {
-            0..=10 => value as i8,
-            _ => value as i8 - 16,
-        };
-        *self = Self {
-            format,
-            tmem: line_tmem & TMEM_MASK,
-            masks: [nibble(4), nibble(14)],
-            shifts: [shift(nibble(0)), shift(nibble(10))],
-            wrap: [nibble(8), nibble(18)].map(|flags| match flags & 3 {
-                3 => TextureWrap::ClampToEdge,
-                flag => TextureWrap::from_flag(flag),
-            }),
-            size: self.size,
-        };
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Load {
-    tmem: u16,
-    address: u32,
-    image: ImageFormat,
-    part: Option<[u16; 2]>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CombinedKey {
-    material: CombinedMaterial,
-    tiles: Option<[(Tile, Load); 2]>,
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct MeshKey {
+    texture: Option<TextureKey>,
+    second: Option<SecondKey>,
+    combined: Option<CombinedMaterial>,
 }
 
 impl TempMaterial {
-    fn record_load(&mut self, tile: u8) {
-        let Some(tile) = self.tiles.get(tile as usize) else {
-            return;
+    fn start_model(&mut self) {
+        *self = Self {
+            color: self.color,
+            geometry_mode: self.geometry_mode,
+            tex_scale: self.tex_scale,
+            ..Self::default()
         };
-        let load = Load {
-            tmem: tile.tmem,
-            address: self.seg_off,
-            image: self.image,
-            part: self.image_part,
-        };
-        self.loads.retain(|l| l.tmem != load.tmem);
-        self.loads.push(load);
-    }
-
-    fn loaded_tile(&self, index: usize) -> Option<(Tile, Load)> {
-        let tile = self.tiles[index];
-        let load = self.loads.iter().find(|l| l.tmem == tile.tmem)?;
-        (tile.size != [0; 2]).then_some((tile, *load))
     }
 
     fn change_geometry_mode(&mut self, microcode: Microcode, keep: u32, set: u32) {
@@ -1097,58 +1029,72 @@ impl TempMaterial {
             .change_culling(microcode.culled_face_bits(), keep, set);
     }
 
-    fn combined(&self) -> Option<CombinedKey> {
-        let material = self.combiner.material()?;
-        let uses_second = material
-            .combiner
-            .uses(&[CombinerInput::Texel1, CombinerInput::Texel1Alpha]);
-        let tiles = uses_second
-            .then(|| Some([self.loaded_tile(0)?, self.loaded_tile(1)?]))
-            .flatten();
-        Some(CombinedKey { material, tiles })
+    fn tile(&self) -> &Tile {
+        &self.tiles[self.first_tile]
     }
 
-    fn with_tile(&self, (tile, load): (Tile, Load)) -> Self {
-        Self {
-            w: tile.size[0],
-            h: tile.size[1],
-            seg_off: load.address,
-            format: tile.format,
-            wrap_s: tile.wrap[0],
-            wrap_t: tile.wrap[1],
-            masks: tile.masks,
-            image: load.image,
-            image_part: load.part,
-            ..self.clone()
+    fn second_tile(&self) -> &Tile {
+        &self.tiles[(self.first_tile + 1) % TILES]
+    }
+
+    fn texture_key(&self, tile: &Tile) -> Option<TextureKey> {
+        self.tmem.key(tile, self.combiner.has_ia_palette())
+    }
+
+    fn second_key(&self) -> Option<SecondKey> {
+        let (first, second) = (self.tile(), self.second_tile());
+        let (from, to) = (first.coordinate_scale(), second.coordinate_scale());
+        let scale = [0, 1].map(|i| to[i] / from[i]);
+        let (start, end) = (first.coordinate_offset(), second.coordinate_offset());
+        Some(SecondKey {
+            texture: self.texture_key(second)?,
+            scale,
+            offset: [0, 1].map(|i| (start[i] * scale[i] - end[i]) / UV_UNITS_PER_TEXEL),
+        })
+    }
+
+    fn key(&self) -> MeshKey {
+        let is_textured = self.image.address != 0;
+        let uses = |inputs: &[CombinerInput]| is_textured && self.combiner.uses(inputs);
+        let uses_second = uses(&[CombinerInput::Texel1, CombinerInput::Texel1Alpha]);
+        let uses_first = uses(&[CombinerInput::Texel0, CombinerInput::Texel0Alpha]);
+        MeshKey {
+            texture: (uses_first || uses_second)
+                .then(|| self.texture_key(self.tile()))
+                .flatten(),
+            second: uses_second.then(|| self.second_key()).flatten(),
+            combined: self.combiner.material(),
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ImageFormat {
-    width: usize,
-    texel_bits: usize,
+    fn texture(&self, tile: &Tile) -> Option<ModelTexture> {
+        let texture = self.tmem.texture(tile, self.combiner.has_ia_palette())?;
+        Some(ModelTexture {
+            address: texture.address,
+            format: Some(texture.format),
+            width: texture.size[0] as u32,
+            height: texture.size[1] as u32,
+            tile: texture.tile_size.map(u32::from),
+            is_partial: texture.is_partial,
+            is_mirrored: texture.is_mirrored,
+            rgba: texture.rgba,
+            wrap_s: texture.wrap[0],
+            wrap_t: texture.wrap[1],
+        })
+    }
 }
 
 impl Default for TempMaterial {
     fn default() -> Self {
         Self {
-            w: 0,
-            h: 0,
-            seg_off: 0,
             color: 0xFFFF_FFFF,
-            format: 0x10,
             geometry_mode: 0x22205,
             tex_scale: [1.0, 1.0],
-            wrap_s: TextureWrap::Repeat,
-            wrap_t: TextureWrap::Repeat,
-            masks: [0; 2],
-            image: ImageFormat::default(),
-            image_part: None,
-            palette: [0; 256],
             combiner: CombinerState::default(),
+            image: Image::default(),
+            tmem: Tmem::default(),
             tiles: [Tile::default(); TILES],
-            loads: Vec::new(),
+            first_tile: 0,
         }
     }
 }
@@ -1178,7 +1124,7 @@ impl Fast3DState {
 
 #[derive(Debug, Clone, Default)]
 struct TempMesh {
-    combined: Option<CombinedKey>,
+    key: MeshKey,
     second_texture: Option<SecondTexture>,
     positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
@@ -1260,7 +1206,7 @@ impl ModelBuilder {
             self.command(banks, state, node, dl.area)?;
         }
         if dl.end == Fast3DEnd::MissingVertexSegment {
-            self.switch_texture_status(banks, state, false, dl.area);
+            self.select_mesh(&state.material);
         }
         Ok(())
     }
@@ -1273,7 +1219,7 @@ impl ModelBuilder {
         dl: &DisplayList,
     ) -> Result<()> {
         let previous = state.material.clone();
-        state.material.seg_off = 0;
+        state.material.image = Image::default();
         self.processing_texture = true;
         let result = self
             .add_display_list(banks, state, material)
@@ -1295,7 +1241,7 @@ impl ModelBuilder {
         let raw = cmd.raw();
         match cmd.kind {
             MoveMem { address, .. } | MoveMemOffset { address, .. } => {
-                self.switch_texture_status(banks, st, true, area);
+                self.processing_texture = true;
                 let is_light_1 = match cmd.kind {
                     MoveMem { index, .. } => index == FAST3D_LIGHT_1,
                     MoveMemOffset { index, offset, .. } => {
@@ -1323,15 +1269,12 @@ impl ModelBuilder {
                 index: F3DEX2_LIGHT_COLOR,
                 data,
             } if banks.microcode() != Microcode::Fast3D => {
-                self.switch_texture_status(banks, st, true, area);
+                self.processing_texture = true;
                 st.material.color = (data >> 8) | 0xFF00_0000;
             }
             Vertex {
                 length, address, ..
             } => {
-                if self.processing_texture {
-                    self.switch_texture_status(banks, st, false, area);
-                }
                 load_vertices(banks, st, 0, length as usize / 0x10, address, area)?;
             }
             IndexedVertex {
@@ -1339,9 +1282,6 @@ impl ModelBuilder {
                 first,
                 address,
             } => {
-                if self.processing_texture {
-                    self.switch_texture_status(banks, st, false, area);
-                }
                 load_vertices(banks, st, first as usize, count as usize, address, area)?;
             }
             GeometryMode { keep, set } => {
@@ -1364,16 +1304,10 @@ impl ModelBuilder {
             Texture {
                 scale_s, scale_t, ..
             } => {
+                self.processing_texture = true;
                 let m = &mut st.material;
-                if m.geometry_mode & G_TEXTURE_GEN == G_TEXTURE_GEN {
-                    let fix = |v: u16| match v {
-                        31 => 32,
-                        62 => 64,
-                        v => v,
-                    };
-                    m.w = fix(scale_s >> 6);
-                    m.h = fix(scale_t >> 6);
-                } else {
+                m.first_tile = usize::from(raw[2]) % TILES;
+                if m.geometry_mode & G_TEXTURE_GEN == 0 {
                     let s = |v: u16| {
                         if v != 0xFFFF { v as f32 / 65536.0 } else { 1.0 }
                     };
@@ -1381,7 +1315,7 @@ impl ModelBuilder {
                 }
             }
             Triangle1 { .. } | IndexedTriangles { .. } => {
-                self.switch_texture_status(banks, st, false, area);
+                self.select_mesh(&st.material);
                 let limit = banks.microcode().vertex_limit();
                 let triangles = [cmd.triangle_indices(), cmd.second_triangle_indices()];
                 for indices in triangles.into_iter().flatten() {
@@ -1389,7 +1323,7 @@ impl ModelBuilder {
                 }
             }
             TriangleSnake { first, turns } => {
-                self.switch_texture_status(banks, st, false, area);
+                self.select_mesh(&st.material);
                 let [i1, i2, i3] = first;
                 st.snake = [i2, i1, 0];
                 self.snake(banks, st, &[i3 | SNAKE_LEFT])?;
@@ -1398,21 +1332,27 @@ impl ModelBuilder {
                 }
             }
             ContinueSnake { turns } => self.snake(banks, st, &turns)?,
-            LoadTlut { colors, .. } => {
-                let (seg, off) = split_segmented(st.material.seg_off);
+            LoadTlut { tile, colors } => {
+                self.processing_texture = true;
+                if colors > PALETTE_COLORS {
+                    return Err(invalid(format!(
+                        "G_LOADTLUT loads {colors} colors (max {PALETTE_COLORS})"
+                    )));
+                }
+                let m = &mut st.material;
+                let (seg, off) = split_segmented(m.image.address);
                 let data = banks
                     .data(seg, area)
                     .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
-                for i in 0..colors as usize {
-                    let o = off as usize + i * 2;
-                    let (Some(hi), Some(lo)) = (data.get(o), data.get(o + 1)) else {
-                        return Err(Quad64CoreError::OutOfBounds { offset: o, len: 2 });
-                    };
-                    let slot = st.material.palette.get_mut(i).ok_or_else(|| {
-                        invalid(format!("G_LOADTLUT loads {colors} colors (max 256)"))
-                    })?;
-                    *slot = u16::from_be_bytes([*hi, *lo]);
-                }
+                let (offset, len) = (off as usize, usize::from(colors) * 2);
+                let colors = data
+                    .get(offset..offset + len)
+                    .ok_or(Quad64CoreError::OutOfBounds { offset, len })?;
+                m.tmem.load_palette(
+                    &m.tiles[usize::from(tile) % TILES],
+                    m.image.address,
+                    colors.as_chunks().0,
+                );
             }
             SetTileSize {
                 uls,
@@ -1421,36 +1361,16 @@ impl ModelBuilder {
                 lrs,
                 lrt,
             } => {
-                self.switch_texture_status(banks, st, true, area);
-                if let Some(tile) = st.material.tiles.get_mut(tile as usize) {
-                    tile.size = [(uls, lrs), (ult, lrt)]
-                        .map(|(start, end)| (end >> 2).saturating_sub(start >> 2) + 1);
-                }
-                if let Some((w, h)) = cmd.tile_size() {
-                    let [x, y] = match st.material.image_part {
-                        Some(_) => [uls, ult].map(|start| start >> 2),
-                        None => [0; 2],
-                    };
-                    st.material.w = w.saturating_sub(x);
-                    st.material.h = h.saturating_sub(y);
-                }
+                self.processing_texture = true;
+                st.material.tiles[usize::from(tile) % TILES].set_size([uls, ult], [lrs, lrt]);
             }
             SetTile {
                 format,
                 line_tmem,
                 params,
             } => {
-                if let Some(tile) = st.material.tiles.get_mut(raw[4] as usize) {
-                    tile.set(format, line_tmem, params);
-                }
-                if params != 0x0700_0000 {
-                    if raw[4] == 0 {
-                        st.material.format = format;
-                        st.material.masks = [(params >> 4) as u8 & 0xF, (params >> 14) as u8 & 0xF];
-                    }
-                    st.material.wrap_t = TextureWrap::from_flag((raw[5] >> 2) & 0x2);
-                    st.material.wrap_s = TextureWrap::from_flag(raw[6] & 0x2);
-                }
+                self.processing_texture = true;
+                st.material.tiles[usize::from(raw[4]) % TILES].set(format, line_tmem, params);
             }
             SetFogColor { rgba } => {
                 let (seg, off) = split_segmented(node.seg_address);
@@ -1479,38 +1399,48 @@ impl ModelBuilder {
                 st.material.combiner.primitive_lod = lod_fraction;
             }
             SetCombine { mux } => {
+                self.processing_texture = true;
                 st.material.combiner.mux = Some(mux);
-                if u64::from_be_bytes(*raw) == SOLID_COMBINE {
-                    st.material.seg_off = 0;
-                    self.switch_texture_status(banks, st, true, area);
-                }
             }
             SetTextureImage {
                 format,
                 width,
                 address,
             } => {
-                self.switch_texture_status(banks, st, true, area);
-                st.material.seg_off = address;
-                st.material.image = ImageFormat {
-                    width: width as usize + 1,
-                    texel_bits: 4 << ((format >> 3) & 3),
+                self.processing_texture = true;
+                st.material.image = Image {
+                    address,
+                    format,
+                    width: usize::from(width) + 1,
                 };
-                st.material.image_part = None;
             }
-            LoadBlock { tile, .. } => st.material.record_load(tile),
+            LoadBlock {
+                uls,
+                ult,
+                tile,
+                texels,
+                dxt,
+            } => {
+                self.processing_texture = true;
+                let m = &mut st.material;
+                let data = image_data(banks, &m.image, area);
+                let tile = &m.tiles[usize::from(tile) % TILES];
+                m.tmem
+                    .load_block(tile, &m.image, data, [uls, ult], texels, dxt);
+            }
             LoadTile {
                 uls,
                 ult,
-                lrs,
                 tile,
-                ..
+                lrs,
+                lrt,
             } => {
-                self.switch_texture_status(banks, st, true, area);
-                let has_whole_rows =
-                    uls == 0 && usize::from(lrs >> 2) + 1 == st.material.image.width;
-                st.material.image_part = (!has_whole_rows || ult != 0).then_some([uls, ult]);
-                st.material.record_load(tile);
+                self.processing_texture = true;
+                let m = &mut st.material;
+                let data = image_data(banks, &m.image, area);
+                let tile = &m.tiles[usize::from(tile) % TILES];
+                m.tmem
+                    .load_tile(tile, &m.image, data, [uls, ult], [lrs, lrt]);
             }
             _ => {}
         }
@@ -1545,17 +1475,12 @@ impl ModelBuilder {
         let m = &st.material;
         let is_combined = self
             .current_material
-            .is_some_and(|i| self.meshes[i].combined.is_some());
+            .is_some_and(|i| self.meshes[i].key.combined.is_some());
         for v in verts {
             let pos = [v.x as f32, v.y as f32, v.z as f32];
-            let [left, top] = m
-                .image_part
-                .unwrap_or_default()
-                .map(|start| start as f32 * UV_UNITS_PER_TILE_UNIT);
-            let uv = [
-                v.u as f32 * m.tex_scale[0] - left,
-                v.v as f32 * m.tex_scale[1] - top,
-            ];
+            let uv = m
+                .tile()
+                .coordinates([v.u as f32 * m.tex_scale[0], v.v as f32 * m.tex_scale[1]]);
             let [r, g, b, _] = if m.geometry_mode & G_LIGHTING != 0 {
                 light_color(m.color)
             } else {
@@ -1594,10 +1519,7 @@ impl ModelBuilder {
         }
         let i = match self.current_material {
             Some(i) => i,
-            None => self.add_mesh(
-                ModelTexture::solid(0xFFFF_FFFF, 0, TextureWrap::Repeat, TextureWrap::Repeat),
-                TempMesh::default(),
-            ),
+            None => self.add_mesh(ModelTexture::blank(), TempMesh::default()),
         };
         let m = &mut self.meshes[i];
         m.positions.push(p);
@@ -1613,60 +1535,31 @@ impl ModelBuilder {
         i
     }
 
-    fn has_mesh(
-        &mut self,
-        address: u32,
-        image_part: Option<[u16; 2]>,
-        combined: Option<CombinedKey>,
-    ) -> bool {
-        let found = self.textures.iter().zip(&self.meshes).position(|(t, m)| {
-            t.address == address && t.image_part == image_part && m.combined == combined
-        });
-        if found.is_some() {
-            self.current_material = found;
-        }
-        found.is_some()
-    }
-
-    fn switch_texture_status(
-        &mut self,
-        banks: &SegmentBanks,
-        st: &Fast3DState,
-        status: bool,
-        area: Option<u8>,
-    ) {
-        if status {
-            self.processing_texture = true;
-            return;
-        }
-        let m = &st.material;
-        let combined = m.combined();
-        let current = self.current_material.and_then(|i| self.meshes[i].combined);
-        if !self.processing_texture && combined == current {
+    fn select_mesh(&mut self, m: &TempMaterial) {
+        let current = self
+            .current_material
+            .and_then(|i| self.meshes[i].key.combined);
+        if !self.processing_texture && m.combiner.material() == current {
             return;
         }
         self.processing_texture = false;
-        let tiles = combined.and_then(|c| c.tiles);
-        let (address, part) = match tiles {
-            Some([(_, load), _]) => (load.address, load.part),
-            None => (m.seg_off, m.image_part),
-        };
-        if self.has_mesh(address, part, combined) {
+        let key = m.key();
+        if let Some(found) = self.meshes.iter().position(|mesh| mesh.key == key) {
+            self.current_material = Some(found);
             return;
         }
-        let texture = match tiles {
-            Some([first, _]) => decode_material(banks, &m.with_tile(first), area),
-            None if m.seg_off != 0 && m.w != 0 && m.h != 0 => decode_material(banks, m, area),
-            None => ModelTexture::solid(m.color, m.seg_off, m.wrap_s, m.wrap_t),
-        };
-        let second_texture = tiles.map(|[_, second]| SecondTexture {
-            texture: decode_material(banks, &m.with_tile(second), area),
-            shifts: second.0.shifts,
+        let texture = key.texture.and_then(|_| m.texture(m.tile()));
+        let second_texture = key.second.and_then(|second| {
+            Some(SecondTexture {
+                texture: m.texture(m.second_tile())?,
+                scale: second.scale,
+                offset: second.offset,
+            })
         });
         self.add_mesh(
-            texture,
+            texture.unwrap_or_else(ModelTexture::blank),
             TempMesh {
-                combined,
+                key,
                 second_texture,
                 ..TempMesh::default()
             },
@@ -1688,56 +1581,12 @@ impl ModelBuilder {
     }
 }
 
-fn stored_size(tile: u16, mask: u8) -> usize {
-    match mask {
-        0 => tile as usize,
-        mask => (tile as usize).min(1 << mask),
-    }
-}
-
-fn image_part(
-    data: &[u8],
-    image: usize,
-    m: &TempMaterial,
-    part: [u16; 2],
-    [width, height]: [usize; 2],
-) -> Vec<u8> {
-    let ImageFormat {
-        width: image_width,
-        texel_bits,
-    } = m.image;
-    let [x, y] = part.map(|start| usize::from(start >> 2));
-    let row_length = (width * (4 << ((m.format >> 3) & 3))).div_ceil(8);
-    (0..height)
-        .flat_map(|row| {
-            let start = image + ((y + row) * image_width + x) * texel_bits / 8;
-            sub_array_safe(data, start, row_length)
-        })
-        .collect()
-}
-
-fn decode_material(banks: &SegmentBanks, m: &TempMaterial, area: Option<u8>) -> ModelTexture {
-    let (w, h) = (stored_size(m.w, m.masks[0]), stored_size(m.h, m.masks[1]));
-    let size = w * h * 4;
-    let (seg, off) = split_segmented(m.seg_off);
-    let data = match (banks.data(seg, area), m.image_part) {
-        (Some(d), Some(part)) => image_part(d, off as usize, m, part, [w, h]),
-        (Some(d), None) => sub_array_safe(d, off as usize, size),
-        (None, _) => vec![0; size],
-    };
-    let rgba = decode_texture(TextureFormat::from_byte(m.format), &data, w, h, &m.palette)
-        .unwrap_or_else(|_| vec![0; size]);
-    ModelTexture {
-        address: m.seg_off,
-        format: Some(m.format),
-        width: w as u32,
-        height: h as u32,
-        tile: [m.w as u32, m.h as u32],
-        image_part: m.image_part,
-        rgba,
-        wrap_s: m.wrap_s,
-        wrap_t: m.wrap_t,
-    }
+fn image_data<'a>(banks: &'a SegmentBanks, image: &Image, area: Option<u8>) -> &'a [u8] {
+    let (segment, offset) = split_segmented(image.address);
+    banks
+        .data(segment, area)
+        .and_then(|data| data.get(offset as usize..))
+        .unwrap_or_default()
 }
 
 fn load_vertices(
@@ -1781,13 +1630,13 @@ fn load_vertices(
 }
 
 fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
-    let sx = texture.width as f32 * 32.0;
-    let sy = texture.height as f32 * 32.0;
+    let sx = texture.width as f32 * UV_UNITS_PER_TEXEL;
+    let sy = texture.height as f32 * UV_UNITS_PER_TEXEL;
     let mut seen: HashMap<[u32; 9], u32> = HashMap::new();
     let mut mesh = Mesh {
         texture,
         second_texture: temp.second_texture,
-        combined: temp.combined.map(|c| c.material),
+        combined: temp.key.combined,
         positions: Vec::new(),
         tex_coords: Vec::new(),
         colors: Vec::new(),
@@ -1853,7 +1702,7 @@ pub fn build_geo_model(
     layout: &GeoLayout,
 ) -> (Fast3DModel, Vec<ModelDisplayList>, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
-    state.material.combiner = CombinerState::default();
+    state.material.start_model();
     let mut lists = Vec::new();
     let mut err = None;
     for d in layout.display_lists.iter().filter(|d| d.first_use) {
@@ -1903,7 +1752,7 @@ pub fn build_display_list_model(
 ) -> (Fast3DModel, ModelDisplayList, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
     builder.layer = layer;
-    state.material.combiner = CombinerState::default();
+    state.material.start_model();
     state
         .material
         .combiner
@@ -2292,21 +2141,6 @@ mod tests {
     }
 
     #[test]
-    fn tiles_larger_than_their_mask_keep_the_stored_size() {
-        let material = TempMaterial {
-            w: 125,
-            h: 32,
-            seg_off: 0x0700_0200,
-            masks: [5, 0],
-            ..TempMaterial::default()
-        };
-        let texture = decode_material(&fixture(), &material, None);
-        assert_eq!((texture.width, texture.height), (32, 32));
-        assert_eq!(texture.tile, [125, 32]);
-        assert_eq!(texture.rgba.len(), 32 * 32 * 4);
-    }
-
-    #[test]
     fn lighting_colors_and_solid_material() {
         let mut data = bytes(
             "03860010 07000040
@@ -2327,7 +2161,7 @@ mod tests {
         let model = builder.build();
         let m = &model.meshes[0];
         assert_eq!(m.texture.address, 0);
-        assert_eq!(m.texture.rgba, vec![0x80, 0x40, 0x20, 0xFF]);
+        assert_eq!(m.texture.rgba, vec![0xFF; 4]);
         assert_eq!(m.colors[0], [0.5, 0.25, 0.125, 1.0]);
         assert_eq!(m.positions, vec![[1.0, 2.0, 3.0]]);
         assert_eq!(m.indices, vec![0, 0, 0]);
@@ -2480,29 +2314,5 @@ mod tests {
         }
         assert_eq!(triangles, [[2, 0, 1], [3, 2, 1], [4, 2, 3], [5, 2, 4]]);
         assert_eq!(builder.triangle_count, 4);
-    }
-
-    #[test]
-    fn partial_textures_are_cut_out_of_the_image() {
-        let mut data = vec![0; 8 * 8 * 2];
-        for (i, texel) in data.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            *texel = (((i as u16) << 1) | 1).to_be_bytes();
-        }
-        let banks = banks_with(0x07, 0, data);
-        let material = TempMaterial {
-            w: 2,
-            h: 2,
-            format: 0x10,
-            seg_off: 0x0700_0000,
-            image: ImageFormat {
-                width: 8,
-                texel_bits: 16,
-            },
-            image_part: Some([3 << 2, 2 << 2]),
-            ..TempMaterial::default()
-        };
-        let texture = decode_material(&banks, &material, None);
-        let blue: Vec<u8> = texture.rgba.chunks(4).map(|p| p[2] >> 3).collect();
-        assert_eq!(blue, [19, 20, 27, 28]);
     }
 }

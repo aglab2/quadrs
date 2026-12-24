@@ -25,6 +25,7 @@ pub mod service;
 pub mod symbols;
 mod text;
 pub mod texture;
+mod tmem;
 pub mod transform;
 pub mod warps;
 

@@ -2,6 +2,8 @@ use crate::render_mode::{AlphaMode, LayerModes, RenderMode};
 use serde::{Deserialize, Serialize};
 
 const CYCLE_TYPE_SHIFT: u32 = 20;
+const PALETTE_TYPE_SHIFT: u32 = 14;
+const IA_PALETTE: u32 = 3;
 const ONE_CYCLE: u32 = 0;
 const TWO_CYCLE: u32 = 1;
 const RENDER_MODE_SHIFT: u8 = 3;
@@ -166,12 +168,14 @@ impl Combiner {
     }
 
     fn is_texture_and_shade(&self) -> bool {
-        self.cycles.iter().flat_map(|c| c.color).all(|input| {
+        let mut colors = self.cycles.iter().flat_map(|c| c.color);
+        let is_plain = colors.clone().all(|input| {
             matches!(
                 input,
                 I::Combined | I::Texel0 | I::Texel0Alpha | I::Shade | I::Zero | I::One
             )
-        })
+        });
+        is_plain && colors.any(|input| matches!(input, I::Texel0 | I::Texel0Alpha | I::Shade))
     }
 
     pub fn uses(&self, inputs: &[CombinerInput]) -> bool {
@@ -268,6 +272,21 @@ impl CombinerState {
         }
     }
 
+    pub fn has_ia_palette(&self) -> bool {
+        (self.other_mode_h >> PALETTE_TYPE_SHIFT) & 3 == IA_PALETTE
+    }
+
+    /// Lists that set no combiner get the texture of the game's default one.
+    pub fn uses(&self, inputs: &[CombinerInput]) -> bool {
+        let Some(mux) = self.mux else {
+            return inputs.contains(&I::Texel0);
+        };
+        match (self.other_mode_h >> CYCLE_TYPE_SHIFT) & 3 {
+            TWO_CYCLE => Combiner::two_cycle(mux).uses(inputs),
+            _ => Combiner::one_cycle(mux).uses(inputs),
+        }
+    }
+
     fn translucency(&self, mode: RenderMode) -> Option<Translucency> {
         (mode.alpha == AlphaMode::Translucent).then_some(Translucency {
             layer: self.layer,
@@ -313,6 +332,14 @@ impl CombinerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surfaces_without_texture_or_shade_need_a_combiner() {
+        let black = Combiner::one_cycle(0xFF_FFFF_FFFF_FDFE);
+        assert_eq!(black.cycles[0].color, [I::Zero; 4]);
+        assert!(!black.is_texture_and_shade());
+        assert!(Combiner::one_cycle(0xFF_FFFF_FFFE_793C).is_texture_and_shade());
+    }
 
     #[test]
     fn second_cycle_reads_the_other_texel() {

@@ -93,6 +93,9 @@ same tables.
 `EFTJDE.z64`, a hack of the retail game, is the ROM for color combiners: its first course fades cliffs into a flat color
 and blends two textures. `mm.z64` has the most combiners, so look at it after changing `combiner.rs` or `shader.wgsl`.
 
+Textures are decoded from an emulated TMEM (`tmem.rs`). Retail textures are all loaded whole; `PJ74` cuts slices out of large images,
+so the test compares two slices with the image.
+
 The render mode of each layer comes from `renderModeTable_1Cycle` in the ROM (`render_mode.rs`). Forks add and reorder layers,
 so layer 5 is transparent in retail but alpha in `LDD`. The test compares the tables with the sources.
 

@@ -13,7 +13,7 @@ struct Material {
     cycles: array<vec4<u32>, 4>,
     environment: vec4<f32>,
     primitive: vec4<f32>,
-    second_uv_scale: vec2<f32>,
+    second_uv: vec4<f32>,
     primitive_lod: f32,
     mode: u32,
 }
@@ -92,7 +92,8 @@ fn mesh_vertex(in: MeshIn) -> MeshOut {
 @fragment
 fn mesh_fragment(in: MeshOut) -> @location(0) vec4<f32> {
     let texel0 = textureSample(surface, surface_sampler, in.uv);
-    let texel1 = textureSample(second_surface, second_sampler, in.uv * material.second_uv_scale);
+    let second_uv = in.uv * material.second_uv.xy + material.second_uv.zw;
+    let texel1 = textureSample(second_surface, second_sampler, second_uv);
     if material.mode == PLAIN {
         let color = texel0 * in.color;
         if color.a < 0.5 {

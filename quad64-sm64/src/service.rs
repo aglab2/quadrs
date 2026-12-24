@@ -987,24 +987,11 @@ impl RomSession {
 
     pub fn level_textures(&self) -> ServiceResult<Vec<TextureInfo>> {
         let loaded = self.level()?;
-        let area = Some(loaded.current_area_id());
-        let mut out: Vec<TextureInfo> = Vec::new();
-        for t in loaded.models.iter().flat_map(|m| m.model.textures()) {
-            let Some(format) = t.texture_format() else {
-                continue;
-            };
-            if out.iter().any(|o| o.address == t.address) {
-                continue;
-            }
-            out.push(TextureInfo {
-                address: t.address,
-                rom_address: loaded.banks.resolve(t.address, area).ok(),
-                format,
-                width: t.width,
-                height: t.height,
-            });
-        }
-        Ok(out)
+        let models = loaded.models.iter();
+        Ok(textures::unique_textures(
+            loaded,
+            models.flat_map(|m| m.model.textures()),
+        ))
     }
 
     fn texture_banks(&self) -> (&SegmentBanks, Option<u8>) {
