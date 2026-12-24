@@ -277,9 +277,18 @@ impl State {
 struct Code<'a> {
     rom: &'a [u8],
     segments: &'a [EngineSegment],
+    skips_unreadable: bool,
 }
 
-impl Code<'_> {
+impl<'a> Code<'a> {
+    fn new(rom: &'a [u8], segments: &'a [EngineSegment]) -> Self {
+        Self {
+            rom,
+            segments,
+            skips_unreadable: false,
+        }
+    }
+
     fn word(&self, address: u32) -> Option<u32> {
         self.segments.iter().find_map(|s| {
             let offset = address.checked_sub(s.ram)?;
@@ -322,7 +331,11 @@ impl Code<'_> {
             if *visits > MAX_VISITS {
                 continue;
             }
-            let w = self.word(pc)?;
+            let w = match self.word(pc) {
+                Some(w) => w,
+                None if self.skips_unreadable => continue,
+                None => return None,
+            };
             let flow = flow(pc, w);
             if matches!(flow, Flow::Next) {
                 state.execute(w, pointer, &mut trace);
@@ -427,7 +440,7 @@ pub(crate) fn fixed_lengths(
     segments: &[EngineSegment],
     handlers: &[u32],
 ) -> Vec<Option<usize>> {
-    let code = Code { rom, segments };
+    let code = Code::new(rom, segments);
     let pointer = code.script_pointer(handlers);
     let length = |handler: &u32| code.length(*handler, pointer?);
     handlers.iter().map(length).collect()
@@ -439,7 +452,7 @@ pub(crate) fn operands(
     segments: &[EngineSegment],
     handlers: &[u32],
 ) -> Vec<BTreeSet<Operand>> {
-    let code = Code { rom, segments };
+    let code = Code::new(rom, segments);
     let pointer = code.script_pointer(handlers);
     let operands = |handler: &u32| {
         let trace = code.trace(State::new(*handler, None), Some(pointer?), 0)?;
@@ -452,12 +465,16 @@ pub(crate) fn operands(
 }
 
 /// The address that a function adds its second argument to, to read a byte. The argument may be kept on the stack.
+/// Hacks hook such functions with jumps to code that is loaded from elsewhere.
 pub(crate) fn table_of_second_argument(
     rom: &[u8],
     segments: &[EngineSegment],
     function: u32,
 ) -> Option<u32> {
-    let code = Code { rom, segments };
+    let code = Code {
+        skips_unreadable: true,
+        ..Code::new(rom, segments)
+    };
     let mut state = State::new(function, None);
     state.registers[SECOND_ARGUMENT] = Value::Script(0);
     state.registers[SP] = Value::Constant(SP_VALUE);
@@ -479,7 +496,7 @@ pub(crate) fn lengths_by_params(
     segments: &[EngineSegment],
     handlers: &[u32],
 ) -> Vec<CommandLengths> {
-    let code = Code { rom, segments };
+    let code = Code::new(rom, segments);
     let Some(pointer) = code.script_pointer(handlers) else {
         return vec![CommandLengths::default(); handlers.len()];
     };
@@ -606,6 +623,17 @@ mod tests {
             JR_RA,
             0x8043_DD97,
         ];
+        let hooked = [
+            0x3C02_8033,
+            0x0045_1021,
+            0x1080_0003,
+            0x8042_DD97,
+            0x0810_0BC0,
+            0,
+            JR_RA,
+            0,
+        ];
+        assert_eq!(table(&hooked), Some(0x8032_DD97));
         assert_eq!(table(&kept_over_a_call), Some(0x8032_DD97));
         assert_eq!(table(&optimized), Some(0x8032_DD97));
         assert_eq!(table(&unoptimized), Some(0x8032_DD97));

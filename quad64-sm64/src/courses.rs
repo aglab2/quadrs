@@ -12,6 +12,60 @@ const TEXT_SEGMENT: u8 = 0x02;
 const TRANSLATION_SEGMENT: u8 = 0x1B;
 const RETAIL_ENGINE: (u32, u32) = (0x1000, 0x10_0000);
 const MIN_COURSE_NAMES: usize = 16;
+const VANILLA_LEVELS: [&[u16]; 26] = [
+    &[0x06, 0x10, 0x1A],
+    &[0x09],
+    &[0x18],
+    &[0x0C],
+    &[0x05],
+    &[0x04],
+    &[0x07],
+    &[0x16],
+    &[0x08],
+    &[0x17],
+    &[0x0A],
+    &[0x0B],
+    &[0x24],
+    &[0x0D],
+    &[0x0E],
+    &[0x0F],
+    &[0x11, 0x1E],
+    &[0x13, 0x21],
+    &[0x15, 0x22],
+    &[0x1B],
+    &[0x1C],
+    &[0x1D],
+    &[0x12],
+    &[0x1F],
+    &[0x14],
+    &[0x19],
+];
+const VANILLA_NAMES: [&str; 24] = [
+    "1 Bob-omb Battlefield",
+    "2 Whomp's Fortress",
+    "3 Jolly Roger Bay",
+    "4 Cool, Cool Mountain",
+    "5 Big Boo's Haunt",
+    "6 Hazy Maze Cave",
+    "7 Lethal Lava Land",
+    "8 Shifting Sand Land",
+    "9 Dire, Dire Docks",
+    "10 Snowman's Land",
+    "11 Wet-Dry World",
+    "12 Tall, Tall Mountain",
+    "13 Tiny-Huge Island",
+    "14 Tick Tock Clock",
+    "15 Rainbow Ride",
+    "Bowser in the Dark World",
+    "Bowser in the Fire Sea",
+    "Bowser in the Sky",
+    "The Princess's Secret Slide",
+    "Cavern of the Metal Cap",
+    "Tower of the Wing Cap",
+    "Vanish Cap Under the Moat",
+    "Wing Mario Over the Rainbow",
+    "The Secret Aquarium",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelInfo {
@@ -99,6 +153,13 @@ fn courses(
     ids.iter().map(course).collect()
 }
 
+fn vanilla_course(level_id: u16) -> Option<u8> {
+    let course = VANILLA_LEVELS
+        .iter()
+        .position(|levels| levels.contains(&level_id))?;
+    Some(course as u8)
+}
+
 fn text_tables(data: &[u8], segment: u8, charset: Charset) -> Vec<Vec<String>> {
     let target = |at: usize| {
         let address = word(data, at)?;
@@ -161,6 +222,10 @@ fn course_names(rom: &[u8], region: RomRegion, banks: &SegmentBanks) -> Vec<Stri
         .data(TEXT_SEGMENT, None)
         .and_then(|data| course_names_in(data, TEXT_SEGMENT, region))
         .or_else(translation)
+        .or_else(|| {
+            let is_binary = banks.decomp().is_none();
+            is_binary.then(|| VANILLA_NAMES.map(Into::into).to_vec())
+        })
         .unwrap_or_default()
 }
 
@@ -177,7 +242,11 @@ pub(crate) fn find_levels(
         .into_iter()
         .enumerate()
         .map(|(i, level_id)| {
-            let course = courses.as_ref().map(|c| c[i]);
+            let course = match &courses {
+                Some(courses) => Some(courses[i]),
+                None if banks.decomp().is_none() => vanilla_course(level_id),
+                None => None,
+            };
             let name = course
                 .and_then(|c| names.get(usize::from(c).checked_sub(1)?))
                 .map(|name| title_case(name.trim()))
@@ -216,6 +285,24 @@ mod tests {
         .map(|l| l.label());
         let want = ["1 Azure Abyss", "Course 26", "No course", "Level"];
         assert_eq!(labels, want.map(|title| format!("{title} (0x27)")));
+    }
+
+    #[test]
+    fn unreadable_binary_hacks_have_vanilla_courses() {
+        let startup = LevelScript {
+            level_id: 0,
+            nodes: Vec::new(),
+        };
+        let banks = SegmentBanks::new();
+        let region = RomRegion::NorthAmerica;
+        assert_eq!(courses(&[], region, &banks, &startup, &[0x09]), None);
+        let names = course_names(&[], region, &banks);
+        let name = |id| names.get(usize::from(vanilla_course(id)?).checked_sub(1)?);
+        assert_eq!(name(0x09).unwrap(), "1 Bob-omb Battlefield");
+        assert_eq!(name(0x22).unwrap(), "Bowser in the Sky");
+        assert_eq!(name(0x14).unwrap(), "The Secret Aquarium");
+        assert_eq!(name(0x06), None);
+        assert_eq!(vanilla_course(0x30), None);
     }
 
     fn table(count: usize, text: &[u8], prefix: usize) -> Vec<u8> {
