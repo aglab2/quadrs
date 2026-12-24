@@ -85,9 +85,24 @@ pub fn run(r: &mut Ctx) {
     r.check(
         "retail texture and name lists are not used",
         decomp.other_textures().is_ok_and(|t| t.is_empty())
-            && decomp.behavior_names().entries().is_empty()
             && decomp.object_combos().entries().is_empty(),
         String::new,
+    );
+    let names = decomp.behavior_names();
+    let linked = want.iter().filter_map(|(id, row)| {
+        let address = u32::from_str_radix(id.strip_prefix("bhv:")?, 16).ok()?;
+        Some((address, row[0].as_str()))
+    });
+    let mut count = 0;
+    let bad: Vec<String> = linked
+        .inspect(|_| count += 1)
+        .filter(|(address, name)| names.name(*address) != Some(name))
+        .map(|(address, name)| format!("{address:08X} {name}: {:?}", names.name(address)))
+        .collect();
+    r.check(
+        &format!("{count} behaviors are named as in the linker symbols"),
+        count > 0 && bad.is_empty(),
+        || bad.join("; "),
     );
     match edited_object(&mut decomp) {
         Ok((want, got)) => r.eq("edited object survives save and reopen", got, want),

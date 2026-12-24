@@ -4,7 +4,9 @@ use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use std::sync::LazyLock;
 
+pub(crate) mod naming;
 mod parsers;
+pub(crate) mod table;
 
 pub use parsers::BehaviorParser;
 use parsers::{VANILLA, find_parser};

@@ -83,6 +83,20 @@ that no script links to. Update `totals` when a fork's levels change.
 
 The app test `decomp` opens every level of every ROM in `_testing/*/build/us_n64` in the UI.
 
+Decomp ROMs do not store names of behaviors, except for forks that link them into the engine (MA2), so
+`behavior/naming.rs` guesses them, in this order:
+
+1. the behavior's own symbol, if the map has it; this is not a guess
+2. a function that only this behavior calls: the name of the HackerSM64 behavior that calls it, else a name made of the
+   function's (`bhv_new_enemy_loop` is `bhvNewEnemy`)
+3. the HackerSM64 behavior with the same commands in the same place of the script order
+4. no name, only what the script calls: `calls bhv_warp_loop`
+
+The editor shows guesses with a `?` and explains them in a tooltip. `behavior_names` in the test holds how many are right,
+wrong, only described and unnamed, compared with the fork's linker map; `cargo test ... -- --nocapture` lists the wrong
+ones. The HackerSM64 behaviors are in `data/DecompBehaviors.json`. After a rebuild of HackerSM64, regenerate it with
+`QUAD64_BLESS=1 cargo test --release -p quad64-sm64 --lib naming`.
+
 ## Decomp ROMs (`cargo run --release -p quad64-sm64 --bin rom_verify`)
 
 The original C# code cannot open HackerSM64 ROMs, so the `decomp` areas use the build that produced the ROM as

@@ -1,9 +1,10 @@
+use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
-    CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LEVEL_IDS,
-    LevelFormat, LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat, RomSession,
-    TextureCategory,
+    BehaviorNames, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
+    GeoSource, LEVEL_IDS, LevelFormat, LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat,
+    RomSession, TextureCategory,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 const ENDING: u16 = 0x19;
@@ -36,6 +37,9 @@ struct Fork {
     has_macro_presets: bool,
     has_special_presets: bool,
     totals: [usize; 3],
+    behavior_names: [usize; 4],
+    behavior_names_without_symbols: [usize; 4],
+    placed_behaviors_without_names: usize,
     levels_with_matching_collision: &'static [u16],
 }
 
@@ -128,6 +132,15 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
                 .eq(&level[..shared])
         );
     }
+}
+
+fn without_symbols(rom: &[u8]) -> Vec<u8> {
+    let mut rom = rom.to_vec();
+    let name = b"load_object_collision_model";
+    let at = rom.windows(name.len()).position(|w| w == name).unwrap();
+    rom[at] = 0;
+    assert_eq!(SymbolMap::find(&rom), None);
+    rom
 }
 
 fn without_static_names(rom: &[u8]) -> Vec<u8> {
@@ -288,6 +301,42 @@ fn check_edits_survive_a_save(session: &mut RomSession, level: u16, rom: &str) {
     assert_eq!(saved, edited, "{rom}");
 }
 
+fn linked_behaviors(rom: &str) -> BTreeMap<u32, String> {
+    let map = rom_path(rom).unwrap().with_file_name("sm64.us.map");
+    let is_behavior = |name: &str| {
+        name.strip_prefix("bhv").is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+        })
+    };
+    std::fs::read_to_string(map)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let (address, name) = line.trim().split_once(char::is_whitespace)?;
+            let address = u64::from_str_radix(address.strip_prefix("0x")?, 16).ok()?;
+            is_behavior(name.trim()).then(|| (address as u32, name.trim().to_string()))
+        })
+        .collect()
+}
+
+fn score_behavior_names(fork: &Fork, names: &BehaviorNames) -> [usize; 4] {
+    let mut score = [0; 4];
+    for (address, linked) in linked_behaviors(fork.rom) {
+        let entry = names.get(address);
+        let outcome = match entry {
+            Some(entry) if entry.name == linked => 0,
+            Some(entry) if entry.is_guess() => 1,
+            Some(_) => 2,
+            None => 3,
+        };
+        if outcome == 1 {
+            println!("{address:08X} {linked}: {}", entry.unwrap().name);
+        }
+        score[outcome] += 1;
+    }
+    score
+}
+
 fn check(fork: &Fork) {
     let Some(path) = rom_path(fork.rom) else {
         return;
@@ -304,6 +353,19 @@ fn check(fork: &Fork) {
     );
 
     let mut session = RomSession::open(&path).unwrap();
+    assert_eq!(
+        score_behavior_names(fork, session.behavior_names()),
+        fork.behavior_names,
+        "{}: right, wrong, described and unnamed behaviors",
+        fork.rom
+    );
+    let nameless = RomSession::from_bytes(without_symbols(session.data())).unwrap();
+    assert_eq!(
+        score_behavior_names(fork, nameless.behavior_names()),
+        fork.behavior_names_without_symbols,
+        "{}: names without symbols",
+        fork.rom
+    );
     let mut totals = [0; 3];
     let mut behaviors = BTreeSet::new();
     let mut matching = Vec::new();
@@ -343,6 +405,14 @@ fn check(fork: &Fork) {
         assert!(!textures.is_empty() || id == ENDING, "{name}");
     }
     assert_eq!(totals, fork.totals, "areas, warps, objects");
+    let names = session.behavior_names();
+    let unnamed = behaviors.iter().filter(|b| names.get(**b).is_none());
+    assert_eq!(
+        unnamed.count(),
+        fork.placed_behaviors_without_names,
+        "{}",
+        fork.rom
+    );
     assert_eq!(matching, fork.levels_with_matching_collision);
     check_edits_survive_a_save(&mut session, LEVEL_IDS[0].1, fork.rom);
 }
@@ -364,6 +434,9 @@ forks! {
         has_macro_presets: true,
         has_special_presets: true,
         totals: [42, 225, 1237],
+        behavior_names: [516, 1, 3, 1],
+        behavior_names_without_symbols: [497, 1, 0, 23],
+        placed_behaviors_without_names: 1,
         levels_with_matching_collision: &[0x09, 0x05, 0x04, 0x07, 0x0B, 0x06, 0x1A, 0x15],
     };
     green_stars_parses: Fork {
@@ -373,6 +446,9 @@ forks! {
         has_macro_presets: true,
         has_special_presets: true,
         totals: [31, 692, 1688],
+        behavior_names: [520, 1, 0, 0],
+        behavior_names_without_symbols: [517, 0, 0, 4],
+        placed_behaviors_without_names: 0,
         levels_with_matching_collision: &[0x09, 0x04, 0x16, 0x08, 0x0A, 0x0D, 0x06, 0x1A, 0x13, 0x15, 0x1C, 0x12],
     };
     pj74_parses: Fork {
@@ -382,6 +458,9 @@ forks! {
         has_macro_presets: true,
         has_special_presets: true,
         totals: [58, 337, 1232],
+        behavior_names: [595, 34, 16, 3],
+        behavior_names_without_symbols: [490, 0, 0, 158],
+        placed_behaviors_without_names: 1,
         levels_with_matching_collision: &[0x04, 0x0B, 0x1B],
     };
     hackersm64_parses: Fork {
@@ -397,6 +476,9 @@ forks! {
         has_macro_presets: true,
         has_special_presets: true,
         totals: [46, 310, 871],
+        behavior_names: [521, 0, 0, 0],
+        behavior_names_without_symbols: [521, 0, 0, 0],
+        placed_behaviors_without_names: 0,
         levels_with_matching_collision: &[0x09, 0x04, 0x0B, 0x12],
     };
     golf_course_parses: Fork {
@@ -409,6 +491,9 @@ forks! {
         has_macro_presets: false,
         has_special_presets: true,
         totals: [46, 304, 875],
+        behavior_names: [523, 2, 0, 0],
+        behavior_names_without_symbols: [520, 0, 0, 5],
+        placed_behaviors_without_names: 0,
         levels_with_matching_collision: &[0x04, 0x0B, 0x12],
     };
     sm74_parses: Fork {
@@ -418,6 +503,9 @@ forks! {
         has_macro_presets: false,
         has_special_presets: false,
         totals: [31, 706, 1665],
+        behavior_names: [265, 5, 1, 0],
+        behavior_names_without_symbols: [261, 8, 0, 2],
+        placed_behaviors_without_names: 0,
         levels_with_matching_collision: &[],
     };
     star_road_parses: Fork {
@@ -427,6 +515,9 @@ forks! {
         has_macro_presets: false,
         has_special_presets: false,
         totals: [31, 499, 2500],
+        behavior_names: [307, 22, 57, 7],
+        behavior_names_without_symbols: [0, 0, 0, 393],
+        placed_behaviors_without_names: 7,
         levels_with_matching_collision: &[0x24, 0x21],
     };
     ma2_parses: Fork {
@@ -439,6 +530,9 @@ forks! {
         has_macro_presets: false,
         has_special_presets: false,
         totals: [98, 363, 5412],
+        behavior_names: [407, 0, 0, 0],
+        behavior_names_without_symbols: [221, 16, 0, 170],
+        placed_behaviors_without_names: 1,
         levels_with_matching_collision: &[0x09],
     };
 }

@@ -1,3 +1,4 @@
+use crate::behavior::naming::name_behaviors;
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
 use crate::descriptions::{
@@ -585,13 +586,15 @@ pub struct RomSession {
     object_combos: ObjectCombos,
 }
 
-fn discover_extra_level_ids(rom: &[u8], base_banks: &SegmentBanks) -> Vec<u16> {
-    let mut banks = base_banks.clone();
+pub(crate) fn load_startup_script(
+    rom: &[u8],
+    banks: &mut SegmentBanks,
+) -> quad64_core::Result<LevelScript> {
     let (segment, offset) = split_segmented(banks.script_entry());
-    let Ok(script) = parse_level_script_with(rom, &mut banks, STARTUP_LEVEL, segment, offset)
-    else {
-        return Vec::new();
-    };
+    parse_level_script_with(rom, banks, STARTUP_LEVEL, segment, offset)
+}
+
+fn extra_level_ids(script: &LevelScript) -> Vec<u16> {
     script
         .flatten()
         .into_iter()
@@ -634,9 +637,15 @@ impl RomSession {
         normalize_to_big_endian(&mut data, format);
         let region = detect_region(&data)?;
         let base_banks = SegmentBanks::for_rom_bytes(&data, region)?;
-        let extra_level_ids = discover_extra_level_ids(&data, &base_banks);
+        let mut startup_banks = base_banks.clone();
+        let extra_level_ids = load_startup_script(&data, &mut startup_banks)
+            .map(|script| extra_level_ids(&script))
+            .unwrap_or_default();
         let (behavior_names, object_combos) = if base_banks.decomp().is_some() {
-            Default::default()
+            (
+                name_behaviors(&data, &startup_banks),
+                ObjectCombos::default(),
+            )
         } else {
             let names = BehaviorNames::bundled();
             let combos = ObjectCombos::bundled(region, &names);

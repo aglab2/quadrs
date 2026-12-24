@@ -18,6 +18,18 @@ const COMBOS_IQ_JSON: &str = include_str!("../data/ObjectCombos_IQ.json");
 pub struct BehaviorNameEntry {
     pub name: String,
     pub behavior: u32,
+    pub evidence: Option<String>,
+}
+
+impl BehaviorNameEntry {
+    pub fn is_guess(&self) -> bool {
+        self.evidence.is_some()
+    }
+
+    pub fn label(&self) -> String {
+        let mark = if self.is_guess() { "?" } else { "" };
+        format!("{}{mark}", self.name)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -124,6 +136,14 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
+impl FromIterator<BehaviorNameEntry> for BehaviorNames {
+    fn from_iter<I: IntoIterator<Item = BehaviorNameEntry>>(entries: I) -> Self {
+        Self {
+            entries: entries.into_iter().collect(),
+        }
+    }
+}
+
 impl BehaviorNames {
     pub fn bundled() -> Self {
         Self::from_json_str(BEHAVIOR_NAMES_JSON).expect("bundled BehaviorNames.json is valid")
@@ -137,6 +157,7 @@ impl BehaviorNames {
                 entries.push(BehaviorNameEntry {
                     name: token_string(name),
                     behavior: parse_u32(&token_string(behavior))?,
+                    evidence: None,
                 });
             }
         }

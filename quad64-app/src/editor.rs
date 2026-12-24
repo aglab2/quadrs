@@ -108,7 +108,7 @@ pub fn behavior_choices(names: &BehaviorNames) -> Vec<(String, u32)> {
     names
         .entries()
         .iter()
-        .map(|e| (format!("({:08X}) {}", e.behavior, e.name), e.behavior))
+        .map(|e| (format!("({:08X}) {}", e.behavior, e.label()), e.behavior))
         .collect()
 }
 

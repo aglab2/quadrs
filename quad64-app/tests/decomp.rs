@@ -89,3 +89,22 @@ fn renamed_objects_of_a_decomp_rom_do_not_change_the_retail_names() {
     let name = rom.file_stem().unwrap().to_str().unwrap();
     assert_eq!(files, [format!("ObjectCombos_decomp_{name}.json")]);
 }
+
+#[test]
+fn guessed_behavior_names_are_marked() {
+    let Some(rom) = decomp_fixture() else { return };
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(&rom));
+    h.state.apply(MenuAction::LoadLevel(0x09));
+    let session = h.state.service.session().unwrap();
+    let entry = session.list_objects(1).unwrap().remove(0);
+    let name = session
+        .behavior_names()
+        .get(entry.object.data().behavior)
+        .unwrap();
+    assert!(name.is_guess());
+    let label = format!("{}?", name.name);
+    h.state
+        .select_item(quad64_app::ItemRef::Object(entry.id), false);
+    assert!(h.shows(&label));
+}

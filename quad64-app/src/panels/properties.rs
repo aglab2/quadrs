@@ -5,7 +5,9 @@ use crate::picker::PickerKind;
 use crate::selection::ItemRef;
 use crate::state::AppState;
 use eframe::egui;
-use quad64_sm64::{LevelObject, LevelWarp, ObjectFlags, ObjectKind, ObjectRef, WarpRef};
+use quad64_sm64::{
+    LevelObject, LevelWarp, ObjectFlags, ObjectKind, ObjectRef, UNDEFINED_BEHAVIOR, WarpRef,
+};
 
 pub fn address_text(address: Option<u32>) -> String {
     address.map_or_else(|| "N/A".into(), |a| format!("0x{a:X}"))
@@ -42,10 +44,18 @@ impl Rows<'_> {
     }
 
     fn text(&mut self, label: &str, value: &str) {
+        self.text_with_hint(label, value, None);
+    }
+
+    fn text_with_hint(&mut self, label: &str, value: &str, hint: Option<&str>) {
         self.ui.label(label);
-        self.ui
+        let text = self
+            .ui
             .add(egui::Label::new(value).truncate())
             .on_hover_text(value);
+        if let Some(hint) = hint {
+            text.on_hover_text(hint);
+        }
         self.ui.end_row();
     }
 
@@ -102,10 +112,10 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
         .find_combo(session.object_combos(), before.model_id, before.behavior)
         .cloned();
     let name = level.object_name(session.object_combos(), &before);
-    let behavior_name = session
-        .behavior_names()
-        .name_or_undefined(before.behavior)
-        .to_string();
+    let (behavior_name, evidence) = match session.behavior_names().get(before.behavior) {
+        Some(entry) => (entry.label(), entry.evidence.clone()),
+        None => (UNDEFINED_BEHAVIOR.into(), None),
+    };
     let hidden = current.hidden_flags();
     let shown = |flag| !hidden.contains(flag);
     let editable = !current.is_read_only();
@@ -179,7 +189,7 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
             false,
             NumberFormat::UnsignedHex,
         );
-        rows.text("Beh. Name", &behavior_name);
+        rows.text_with_hint("Beh. Name", &behavior_name, evidence.as_deref());
         for (i, flag) in PARAM_FLAGS.into_iter().enumerate() {
             if !shown(flag) {
                 continue;

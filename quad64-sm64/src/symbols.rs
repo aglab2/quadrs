@@ -67,6 +67,18 @@ impl<'a> SymbolMap<'a> {
         Some(Self { names })
     }
 
+    pub fn names(&self, address: u32) -> impl Iterator<Item = &'a str> + '_ {
+        self.names
+            .get(&address)
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.split('.').next())
+    }
+
+    pub fn name(&self, address: u32) -> Option<&'a str> {
+        self.names(address).next()
+    }
+
     fn handler(&self, address: u32, prefix: &str) -> Option<&'a str> {
         self.names
             .get(&address)?
