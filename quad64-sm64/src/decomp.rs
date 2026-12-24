@@ -2,8 +2,8 @@ use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat};
 use crate::commands::CommandTable;
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
-use crate::geolayout::{BillboardFormat, GeoCommandSet};
-use crate::handlers::command_lengths;
+use crate::geolayout::{GEO_HANDLER_PREFIX, GeoFormat};
+use crate::handlers::{command_advances, command_lengths};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
 use crate::levelscript::{LEVEL_HANDLER_PREFIX, level_commands, standard_level_commands};
 use crate::materials::{MaterialTables, find_material_tables};
@@ -28,7 +28,6 @@ const MAX_CODE_END: usize = 0x20_0000;
 const MAX_BOOT_END: usize = 0x2_0000;
 const BEHAVIOR_HANDLERS: usize = 0x38;
 const MIN_GEO_HANDLERS: usize = 0x21;
-const BATCH_GEO_HANDLERS: usize = 0x25;
 const LEVEL_BATCH_GEO_HANDLERS: usize = 0x30;
 const MAX_HANDLER_SPREAD: u32 = 0x2000;
 const MAX_HANDLER_GAP: u32 = 0x1000;
@@ -53,8 +52,7 @@ pub struct EngineSegment {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkFormat {
-    pub billboard: BillboardFormat,
-    pub geo: GeoCommandSet,
+    pub geo: GeoFormat,
     pub level: CommandTable,
     pub behavior: BehaviorFormat,
 }
@@ -261,14 +259,6 @@ fn find_geo_handlers(tables: &[Vec<u32>]) -> &[u32] {
         .unwrap_or_default()
 }
 
-fn geo_command_set(handlers: &[u32]) -> GeoCommandSet {
-    match handlers.len() {
-        LEVEL_BATCH_GEO_HANDLERS => GeoCommandSet::LevelBatches,
-        BATCH_GEO_HANDLERS => GeoCommandSet::Batches,
-        _ => GeoCommandSet::Standard,
-    }
-}
-
 fn find_microcode(rom: &[u8]) -> Result<Microcode> {
     let find = |text: &'static [u8]| {
         rom.windows(text.len())
@@ -303,29 +293,6 @@ fn find_microcode(rom: &[u8]) -> Result<Microcode> {
     }
 }
 
-fn find_billboard_format(rom: &[u8]) -> BillboardFormat {
-    const BILLBOARD: [u32; 2] = [0x1400_0000, 0];
-    const OPEN_NODE: u32 = 0x0400_0000;
-    let words = rom.as_chunks::<4>().0;
-    let at = |i: usize| words.get(i).map(|b| u32::from_be_bytes(*b));
-    let (mut short, mut long) = (0, 0);
-    for i in 0..words.len() {
-        if [at(i), at(i + 1)] != BILLBOARD.map(Some) {
-            continue;
-        }
-        if at(i + 2) == Some(OPEN_NODE) {
-            short += 1;
-        } else if [at(i + 2), at(i + 3), at(i + 4)] == [Some(0), Some(0), Some(OPEN_NODE)] {
-            long += 1;
-        }
-    }
-    if short > long {
-        BillboardFormat::Short
-    } else {
-        BillboardFormat::Long
-    }
-}
-
 impl DecompLayout {
     pub fn detect(rom: &[u8]) -> Result<Option<Self>> {
         let Some((scripts, script_entry)) = find_scripts(rom) else {
@@ -338,22 +305,33 @@ impl DecompLayout {
             ))
         })?;
         let tables = handler_tables(rom).collect::<Vec<_>>();
-        let geo_handlers = find_geo_handlers(&tables);
-        let geo = geo_command_set(geo_handlers);
         let symbols = SymbolMap::find(rom);
         let code = &rom[..rom.len().min(MAX_CODE_END)];
         let named = |prefix, first| symbols.as_ref()?.jump_table(code, prefix, first);
         let engine = find_engine_segments(rom);
+        let (geo_handlers, geo) = match named(GEO_HANDLER_PREFIX, "branch_and_link") {
+            Some(handlers) => {
+                let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
+                let advances = command_advances(rom, &engine, &addresses);
+                (addresses, GeoFormat::from_handlers(names, advances))
+            }
+            None => {
+                let addresses = find_geo_handlers(&tables).to_vec();
+                let advances = command_advances(rom, &engine, &addresses);
+                (addresses, GeoFormat::from_advances(advances))
+            }
+        };
         let behavior = match named(BEHAVIOR_HANDLER_PREFIX, "begin") {
             Some(handlers) => {
                 let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
                 BehaviorFormat::from_handlers(names, command_lengths(rom, &engine, &addresses))
             }
             None => {
-                let handlers = find_behavior_handlers(&tables, geo_handlers).unwrap_or_default();
+                let handlers = find_behavior_handlers(&tables, &geo_handlers).unwrap_or_default();
                 BehaviorFormat::from_lengths(command_lengths(rom, &engine, handlers))
             }
         };
+        let materials = find_material_tables(rom, geo.has_command("node_batch_display_list"));
         Ok(Some(Self {
             scripts,
             script_entry,
@@ -361,7 +339,6 @@ impl DecompLayout {
             presets: find_presets(rom),
             microcode: find_microcode(rom)?,
             format: ForkFormat {
-                billboard: find_billboard_format(rom),
                 geo,
                 level: named(LEVEL_HANDLER_PREFIX, "load_and_execute")
                     .map_or_else(standard_level_commands, |handlers| {
@@ -370,7 +347,7 @@ impl DecompLayout {
                 behavior,
             },
             engine,
-            materials: find_material_tables(rom, geo),
+            materials,
         }))
     }
 }
@@ -440,8 +417,7 @@ mod tests {
                 },
                 microcode: Microcode::F3dex2,
                 format: ForkFormat {
-                    billboard: BillboardFormat::Long,
-                    geo: GeoCommandSet::Standard,
+                    geo: GeoFormat::from_advances(Vec::new()),
                     level: standard_level_commands(),
                     behavior: BehaviorFormat::from_lengths(Vec::new()),
                 },
@@ -449,16 +425,6 @@ mod tests {
                 materials: MaterialTables::default(),
             })
         );
-    }
-
-    #[test]
-    fn tells_billboard_formats_apart() {
-        let mut rom = vec![0u8; 0x100];
-        put(&mut rom, 0x40, &[0x1400_0000, 0, 0x0400_0000]);
-        assert_eq!(find_billboard_format(&rom), BillboardFormat::Short);
-        let mut rom = vec![0u8; 0x100];
-        put(&mut rom, 0x40, &[0x1400_0000, 0, 0, 0, 0x0400_0000]);
-        assert_eq!(find_billboard_format(&rom), BillboardFormat::Long);
     }
 
     #[test]

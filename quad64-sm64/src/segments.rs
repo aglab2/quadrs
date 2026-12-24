@@ -5,7 +5,7 @@ use crate::decomp::ForkFormat;
 use crate::decomp::{DecompLayout, EngineSegment};
 use crate::dialect::{Dialect, HackerSm64, Vanilla};
 use crate::fast3d::{DisplayList, Microcode};
-use crate::geolayout::{GeoCommandSet, LevelContext};
+use crate::geolayout::LevelContext;
 use crate::level::PresetTables;
 #[cfg(test)]
 use crate::materials::MaterialTables;
@@ -163,9 +163,9 @@ impl SegmentBanks {
         }
     }
 
-    pub(crate) fn geo_command_set(&self) -> GeoCommandSet {
+    pub(crate) fn has_geo_command(&self, handler: &str) -> bool {
         self.decomp()
-            .map_or(GeoCommandSet::Standard, |d| d.format.geo)
+            .is_some_and(|d| d.format.geo.has_command(handler))
     }
 
     pub(crate) fn set_level_context(&mut self, context: LevelContext) {

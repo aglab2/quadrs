@@ -1,10 +1,11 @@
+use crate::commands::CommandTable;
 use crate::dialect::DisplayListKey;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const MAX_GEO_DEPTH: usize = 256;
@@ -151,8 +152,8 @@ const COMPACT_LAYER_MASK: u8 = 0x0F;
 const LAYER_MASK: u8 = 0x7F;
 const SHORT_BILLBOARD_LENGTH: usize = 0x08;
 const LONG_BILLBOARD_LENGTH: usize = 0x10;
-const COIN_LENGTH: usize = 0x0C;
-const CULLING_BOX_LENGTH: usize = 0x10;
+const UNKNOWN_LENGTH: usize = 4;
+const LONGEST_HEADER: usize = 0x14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BillboardFormat {
@@ -160,15 +161,180 @@ pub enum BillboardFormat {
     Long,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GeoCommandSet {
-    Standard,
-    Batches,
-    LevelBatches,
+pub(crate) const GEO_HANDLER_PREFIX: &str = "geo_layout_cmd_";
+const SHARED_COMMANDS: usize = 0x21;
+const NOP_3: usize = 0x1F;
+const BILLBOARD: u8 = 0x14;
+pub(crate) const COIN: u8 = 0x21;
+const BATCH_COMMANDS: std::ops::Range<usize> = 0x2A..0x2D;
+pub(crate) const NODE_CULL: u8 = 0x30;
+pub(crate) const CULL: u8 = 0x31;
+pub(crate) const GEO_HANDLERS: [&str; 0x32] = [
+    "branch_and_link",
+    "end",
+    "branch",
+    "return",
+    "open_node",
+    "close_node",
+    "assign_as_view",
+    "update_node_flags",
+    "node_root",
+    "node_ortho_projection",
+    "node_perspective",
+    "node_start",
+    "node_master_list",
+    "node_level_of_detail",
+    "node_switch_case",
+    "node_camera",
+    "node_translation_rotation",
+    "node_translation",
+    "node_rotation",
+    "node_animated_part",
+    "node_billboard",
+    "node_display_list",
+    "node_shadow",
+    "node_object_parent",
+    "node_generated",
+    "node_background",
+    "nop",
+    "copy_view",
+    "node_held_obj",
+    "node_scale",
+    "nop2",
+    "nop3",
+    "node_culling_radius",
+    "coin",
+    "lvl_translation_rotation",
+    "lvl_translation",
+    "break_translation",
+    "obj_node_translation_rotation",
+    "obj_rocket_node_translation",
+    "obj_node_translation",
+    "break_translation_rotation",
+    "batchset_node",
+    "node_batch_display_list",
+    "node_batch_generated",
+    "node_batch_display_list_anim",
+    "node_batch_start",
+    "batchset_node_translation",
+    "batchset_node_translation_rotation",
+    "node_cull",
+    "cull",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeoFormat {
+    pub billboard: BillboardFormat,
+    pub commands: CommandTable,
+    pub advances: Vec<BTreeSet<usize>>,
 }
 
-const FIRST_BATCH_COMMAND: u8 = 0x22;
-const BATCH_COMMANDS_IN_LEVEL_SET: u8 = 0x2A;
+fn known_handlers(count: usize) -> Vec<&'static str> {
+    let (shared, added) = GEO_HANDLERS.split_at(SHARED_COMMANDS);
+    let mut handlers = shared.to_vec();
+    match count {
+        0x22 => handlers.push("coin"),
+        0x23 => handlers.extend(["cull", "coin"]),
+        0x25 => {
+            handlers.push("coin");
+            handlers.extend(&GEO_HANDLERS[BATCH_COMMANDS]);
+        }
+        0x30 => handlers.extend(&added[..count - SHARED_COMMANDS]),
+        _ => {}
+    }
+    if matches!(count, 0x22 | 0x25 | 0x30) {
+        handlers[NOP_3] = "node_cull";
+    }
+    handlers.resize(count.max(SHARED_COMMANDS), "");
+    handlers
+}
+
+impl GeoFormat {
+    pub fn from_handlers<'a>(
+        handlers: impl IntoIterator<Item = &'a str>,
+        advances: Vec<BTreeSet<usize>>,
+    ) -> Self {
+        let commands = CommandTable::new(handlers, &GEO_HANDLERS);
+        let billboard = commands
+            .names()
+            .position(|name| name == GEO_HANDLERS[BILLBOARD as usize])
+            .and_then(|opcode| advances.get(opcode)?.first());
+        let mut format = Self {
+            billboard: match billboard {
+                Some(&SHORT_BILLBOARD_LENGTH) => BillboardFormat::Short,
+                _ => BillboardFormat::Long,
+            },
+            commands,
+            advances,
+        };
+        for opcode in 0..format.advances.len() {
+            if format.is_contradicted(opcode) {
+                format.commands.forget(opcode);
+            }
+        }
+        format
+    }
+
+    pub fn from_advances(advances: Vec<BTreeSet<usize>>) -> Self {
+        Self::from_handlers(known_handlers(advances.len()), advances)
+    }
+
+    fn is_contradicted(&self, opcode: usize) -> bool {
+        let advances = &self.advances[opcode];
+        let Some(standard) = self.commands.standard_opcode(opcode as u8) else {
+            return false;
+        };
+        let is_possible = (0..=u8::MAX)
+            .step_by(0x10)
+            .any(|params| advances.contains(&standard_length(&[standard, params], self.billboard)));
+        !advances.is_empty() && !is_possible
+    }
+
+    pub(crate) fn has_command(&self, name: &str) -> bool {
+        self.commands.names().any(|n| n == name)
+    }
+
+    pub(crate) fn to_standard(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut standard = bytes.to_vec();
+        let opcode = standard.first_mut()?;
+        *opcode = self.commands.standard_opcode(*opcode)?;
+        Some(standard)
+    }
+
+    pub fn command_length(&self, bytes: &[u8]) -> usize {
+        let header = &bytes[..bytes.len().min(LONGEST_HEADER)];
+        if let Some(standard) = self.to_standard(header) {
+            return standard_length(&standard, self.billboard);
+        }
+        let advances = self.advances.get(bytes[0] as usize);
+        let has_attachment = bytes.get(1).is_some_and(|p| p & ATTACHED_DISPLAY_LIST != 0);
+        advances
+            .and_then(|a| if has_attachment { a.last() } else { a.first() })
+            .copied()
+            .unwrap_or(UNKNOWN_LENGTH)
+    }
+}
+
+fn fork_command(standard: u8) -> Option<ForkCommand> {
+    use ForkCommand::*;
+    Some(match standard {
+        COIN => Coin,
+        0x22 => LevelTranslateRotate,
+        0x23 => LevelTranslate,
+        0x25 | 0x28 => TranslateRotate,
+        0x24 | 0x26 | 0x27 => Translate,
+        0x29 => BatchSet,
+        0x2A => BatchDisplayList,
+        0x2B => BatchAsmCall,
+        0x2C => BatchAnimation,
+        0x2D => BatchStart,
+        0x2E => BatchTranslate,
+        0x2F => BatchTranslateRotate,
+        NODE_CULL | CULL => Cull,
+        _ => return None,
+    })
+}
+
 const LEVEL_UNITS: f32 = 0.000_124_931_34;
 const RENDER_OFFSET_SCALE: f32 = 10.0;
 const NO_BATCHES: u32 = 0x8000_0000;
@@ -176,37 +342,10 @@ const BATCH_COMMAND_SIZE: u32 = 8;
 const LAYER_BATCHES_SIZE: u32 = 8;
 const BATCH_MATERIAL_SIZE: u32 = 12;
 
-impl GeoCommandSet {
-    fn fork_command(self, opcode: u8) -> Option<ForkCommand> {
-        use ForkCommand::*;
-        let opcode = match self {
-            Self::Standard => return None,
-            Self::Batches if opcode >= FIRST_BATCH_COMMAND => {
-                opcode - FIRST_BATCH_COMMAND + BATCH_COMMANDS_IN_LEVEL_SET
-            }
-            _ => opcode,
-        };
-        Some(match opcode {
-            0x21 => Coin,
-            0x22 => LevelTranslateRotate,
-            0x23 => LevelTranslate,
-            0x25 | 0x28 => TranslateRotate,
-            0x24 | 0x26 | 0x27 => Translate,
-            0x29 => BatchSet,
-            0x2A => BatchDisplayList,
-            0x2B => BatchAsmCall,
-            0x2C => BatchAnimation,
-            0x2D => BatchStart,
-            0x2E => BatchTranslate,
-            0x2F => BatchTranslateRotate,
-            _ => return None,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForkCommand {
     Coin,
+    Cull,
     LevelTranslateRotate,
     LevelTranslate,
     TranslateRotate,
@@ -239,7 +378,7 @@ impl ForkCommand {
             BatchSet => 0x04,
             Translate | BatchTranslate | BatchDisplayList | BatchAsmCall => 0x08,
             Coin | BatchAnimation | BatchStart => 0x0C,
-            TranslateRotate | BatchTranslateRotate | LevelTranslate => 0x10,
+            Cull | TranslateRotate | BatchTranslateRotate | LevelTranslate => 0x10,
             LevelTranslateRotate => 0x14,
         }
     }
@@ -250,7 +389,7 @@ impl ForkCommand {
         match self {
             LevelTranslateRotate => !flag,
             BatchSet => true,
-            Coin | BatchDisplayList | BatchAsmCall | BatchAnimation | BatchStart => false,
+            Coin | Cull | BatchDisplayList | BatchAsmCall | BatchAnimation | BatchStart => false,
             _ => flag,
         }
     }
@@ -259,9 +398,9 @@ impl ForkCommand {
         self.base_length() + 4 * usize::from(self.has_attachment(params))
     }
 
-    fn decode(self, cmd: &[u8]) -> GeoCommandKind {
+    fn decode(self, opcode: u8, cmd: &[u8]) -> GeoCommandKind {
         use GeoCommandKind as K;
-        let (opcode, layer) = (cmd[0], cmd[1] & LAYER_MASK);
+        let layer = cmd[1] & LAYER_MASK;
         let i16_at = |o: usize| i16::from_be_bytes([cmd[o], cmd[o + 1]]);
         let u32_at = |o: usize| u32::from_be_bytes([cmd[o], cmd[o + 1], cmd[o + 2], cmd[o + 3]]);
         let vec3 = |o: usize| [i16_at(o), i16_at(o + 2), i16_at(o + 4)];
@@ -272,6 +411,12 @@ impl ForkCommand {
                 layer,
                 front: u32_at(4),
                 back: u32_at(8),
+            },
+            Self::Cull => K::CullingBox {
+                opcode,
+                x: [i16_at(4), i16_at(6)],
+                y: [i16_at(8), i16_at(10)],
+                z: [i16_at(12), i16_at(14)],
             },
             Self::LevelTranslateRotate => K::LevelTransform {
                 opcode,
@@ -317,10 +462,6 @@ fn is_segmented_at(bytes: &[u8], at: usize) -> bool {
     trailing_address(bytes, at).is_some_and(|a| (0x01..0x20).contains(&(a >> 24)))
 }
 
-fn is_coin(bytes: &[u8]) -> bool {
-    is_segmented_at(bytes, 4) && is_segmented_at(bytes, 8)
-}
-
 pub(crate) fn compact_layout(bytes: &[u8]) -> u8 {
     let params = bytes.get(1).copied().unwrap_or(0);
     let layout = (params & 0x70) >> 4;
@@ -340,13 +481,9 @@ fn decomp_layer(bytes: &[u8]) -> u8 {
     bytes.get(1).copied().unwrap_or(0) & mask
 }
 
-pub fn decomp_geo_command_length(
-    bytes: &[u8],
-    billboard: BillboardFormat,
-    set: GeoCommandSet,
-) -> usize {
+fn standard_length(bytes: &[u8], billboard: BillboardFormat) -> usize {
     let (opcode, params) = (bytes[0], bytes.get(1).copied().unwrap_or(0));
-    if let Some(command) = set.fork_command(opcode) {
+    if let Some(command) = fork_command(opcode) {
         return command.length(params);
     }
     let base = match opcode {
@@ -357,17 +494,10 @@ pub fn decomp_geo_command_length(
             _ => 0x04,
         },
         0x11 | 0x12 | 0x1D => 0x08,
-        0x14 => match billboard {
+        BILLBOARD => match billboard {
             BillboardFormat::Short => SHORT_BILLBOARD_LENGTH,
             BillboardFormat::Long => LONG_BILLBOARD_LENGTH,
         },
-        0x21 | 0x22 => {
-            return if is_coin(bytes) {
-                COIN_LENGTH
-            } else {
-                CULLING_BOX_LENGTH
-            };
-        }
         _ => return geo_command_length(opcode),
     };
     if params & ATTACHED_DISPLAY_LIST != 0 {
@@ -450,22 +580,22 @@ impl GeoCommandKind {
         }
     }
 
-    fn decode_decomp(cmd: &[u8], set: GeoCommandSet) -> Self {
+    fn decode_standard(raw_opcode: u8, cmd: &[u8]) -> Self {
         use GeoCommandKind::*;
-        let (opcode, params) = (cmd[0], cmd.get(1).copied().unwrap_or(0));
+        let opcode = cmd[0];
         let billboard = if cmd.len() < LONG_BILLBOARD_LENGTH {
             BillboardFormat::Short
         } else {
             BillboardFormat::Long
         };
-        if cmd.len() < decomp_geo_command_length(cmd, billboard, set) {
+        if cmd.len() < standard_length(cmd, billboard) {
             return Unknown {
-                opcode,
+                opcode: raw_opcode,
                 data: cmd[1..].to_vec(),
             };
         }
-        if let Some(command) = set.fork_command(opcode) {
-            return command.decode(cmd);
+        if let Some(command) = fork_command(opcode) {
+            return command.decode(raw_opcode, cmd);
         }
         let layer = decomp_layer(cmd);
         let i16_at = |o: usize| i16::from_be_bytes([cmd[o], cmd[o + 1]]);
@@ -511,19 +641,13 @@ impl GeoCommandKind {
                     BillboardFormat::Long => vec3(4),
                 },
             },
-            0x21 | 0x22 if is_coin(cmd) => Coin {
-                opcode,
-                layer: params,
-                front: trailing_address(cmd, 4).unwrap_or(0),
-                back: trailing_address(cmd, 8).unwrap_or(0),
+            _ => match Self::decode(cmd) {
+                Unknown { data, .. } => Unknown {
+                    opcode: raw_opcode,
+                    data,
+                },
+                kind => kind,
             },
-            0x21 | 0x22 => CullingBox {
-                opcode,
-                x: [i16_at(4), i16_at(6)],
-                y: [i16_at(8), i16_at(10)],
-                z: [i16_at(12), i16_at(14)],
-            },
-            _ => Self::decode(cmd),
         }
     }
 
@@ -653,6 +777,8 @@ pub struct GeoCommand {
     pub attached_display_list: Option<u32>,
     #[serde(default)]
     pub attached_batches: Option<u32>,
+    #[serde(default)]
+    attached_layer: u8,
     raw: Vec<u8>,
 }
 
@@ -667,14 +793,24 @@ impl GeoCommand {
             kind: GeoCommandKind::decode(bytes),
             attached_display_list: None,
             attached_batches: None,
+            attached_layer: 0,
             raw: bytes.to_vec(),
         })
     }
 
-    pub fn parse_decomp(bytes: &[u8], set: GeoCommandSet) -> Result<Self> {
-        let mut command = Self::parse(bytes)?;
-        command.kind = GeoCommandKind::decode_decomp(bytes, set);
-        if let Some(fork) = set.fork_command(bytes[0]) {
+    pub fn parse_decomp(raw: &[u8], format: &GeoFormat) -> Result<Self> {
+        let mut command = Self::parse(raw)?;
+        let Some(standard) = format.to_standard(raw) else {
+            command.kind = GeoCommandKind::Unknown {
+                opcode: raw[0],
+                data: raw[1..].to_vec(),
+            };
+            return Ok(command);
+        };
+        let bytes = standard.as_slice();
+        command.kind = GeoCommandKind::decode_standard(raw[0], bytes);
+        command.attached_layer = decomp_layer(bytes);
+        if let Some(fork) = fork_command(bytes[0]) {
             let attached = Some(fork)
                 .filter(|f| bytes.get(1).is_some_and(|p| f.has_attachment(*p)))
                 .and_then(|f| trailing_address(bytes, f.base_length()));
@@ -700,7 +836,7 @@ impl GeoCommand {
 
     pub fn display_list(&self) -> Option<(u8, u32)> {
         self.attached_display_list
-            .map(|address| (decomp_layer(&self.raw), address))
+            .map(|address| (self.attached_layer, address))
             .or_else(|| self.kind.display_list())
     }
 
@@ -1058,11 +1194,11 @@ impl GeoWalker<'_> {
             }
             if let Some(address) = command.attached_display_list {
                 self.builder_offset = self.total_offset();
-                self.record(decomp_layer(bytes), address, seg_address);
+                self.record(command.attached_layer, address, seg_address);
             }
             if let Some(address) = command.attached_batches {
                 self.builder_offset = self.total_offset();
-                self.record_batches(decomp_layer(bytes), address, seg_address)?;
+                self.record_batches(command.attached_layer, address, seg_address)?;
             }
             out.push(GeoLayoutNode {
                 seg_address,
@@ -1087,7 +1223,7 @@ pub struct LevelContext {
 impl LevelContext {
     pub(crate) fn find(loaded: &SegmentBanks, script: &LevelScript) -> Self {
         let mut context = Self::default();
-        if loaded.geo_command_set() != GeoCommandSet::LevelBatches {
+        if !loaded.has_geo_command("node_batch_start") {
             return context;
         }
         for node in script.flatten() {
@@ -1415,10 +1551,19 @@ mod tests {
         assert!(layout.nodes.is_empty());
     }
 
-    fn decomp_banks(geo: GeoCommandSet, script: &str) -> SegmentBanks {
+    fn standard() -> GeoFormat {
+        GeoFormat::from_advances(Vec::new())
+    }
+
+    fn short(count: usize) -> GeoFormat {
+        let mut advances = vec![BTreeSet::new(); count];
+        advances[BILLBOARD as usize] = BTreeSet::from([8, 12]);
+        GeoFormat::from_advances(advances)
+    }
+
+    fn decomp_banks(geo: GeoFormat, script: &str) -> SegmentBanks {
         let mut banks = banks_with(0x0E, 0, bytes(script));
         banks.set_decomp_for_tests(ForkFormat {
-            billboard: BillboardFormat::Short,
             geo,
             level: standard_level_commands(),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
@@ -1429,7 +1574,7 @@ mod tests {
     #[test]
     fn decomp_nodes_transform_their_children() {
         let banks = decomp_banks(
-            GeoCommandSet::Standard,
+            short(0x21),
             "0B000000 04000000
              1281005A 00000000 07000000
              11000064 00000000
@@ -1457,17 +1602,17 @@ mod tests {
     #[test]
     fn decomp_forks_have_short_billboards_large_layers_and_coins() {
         let banks = decomp_banks(
-            GeoCommandSet::Standard,
+            short(0x23),
             "14000000 00000000 04000000
              10910000 00010002 0003005A 00000000 07000000
              05000000
-             210C0000 07000100 07000200
+             220C0000 07000100 07000200
              21000000 FFF60014 FFF60014 FFF60014
              01000000",
         );
         let layout = parse_geo_layout(&banks, 0x0E00_0000, None).unwrap();
         let ops: Vec<u8> = layout.nodes.iter().map(|n| n.command.opcode()).collect();
-        assert_eq!(ops, [0x14, 0x04, 0x10, 0x05, 0x21, 0x21, 0x01]);
+        assert_eq!(ops, [0x14, 0x04, 0x10, 0x05, 0x22, 0x21, 0x01]);
         let lists: Vec<_> = layout
             .display_lists
             .iter()
@@ -1499,12 +1644,9 @@ mod tests {
             (&[0x0A, 0, 0, 45, 0, 1, 0, 2], 8, None),
         ];
         for (raw, len, display_list) in cases {
+            assert_eq!(standard().command_length(raw), len);
             assert_eq!(
-                decomp_geo_command_length(raw, BillboardFormat::Long, GeoCommandSet::Standard),
-                len
-            );
-            assert_eq!(
-                GeoCommand::parse_decomp(raw, GeoCommandSet::Standard)
+                GeoCommand::parse_decomp(raw, &standard())
                     .unwrap()
                     .display_list(),
                 display_list
@@ -1514,18 +1656,66 @@ mod tests {
 
     #[test]
     fn batch_forks_have_their_own_lengths() {
-        for set in [GeoCommandSet::Batches, GeoCommandSet::LevelBatches] {
+        for count in [0x25, 0x30] {
+            let format = short(count);
             for opcode in 0..=0x2F {
                 for params in [0, ATTACHED_DISPLAY_LIST] {
                     let mut raw = vec![opcode, params];
                     raw.resize(0x20, 0);
-                    let length = decomp_geo_command_length(&raw, BillboardFormat::Short, set);
-                    assert!(length.is_multiple_of(4), "{set:?} {opcode:02X}");
-                    if let Ok(command) = GeoCommand::parse_decomp(&raw[..length], set) {
+                    let length = format.command_length(&raw);
+                    assert!(length.is_multiple_of(4), "{count:02X} {opcode:02X}");
+                    if let Ok(command) = GeoCommand::parse_decomp(&raw[..length], &format) {
                         assert_eq!(command.opcode(), opcode);
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn commands_follow_their_handlers() {
+        let format = GeoFormat::from_handlers(
+            [
+                "coin",
+                "cull",
+                "node_translation_rotation",
+                "made_up",
+                "end",
+                "nop",
+            ],
+            vec![
+                BTreeSet::new(),
+                BTreeSet::from([0x10]),
+                BTreeSet::from([4, 8]),
+                BTreeSet::from([0x0C, 0x18]),
+                BTreeSet::new(),
+                BTreeSet::from([0x0C]),
+            ],
+        );
+        for (raw, length) in [
+            ("00050000 07000100 07000200", 0x0C),
+            ("01000000 07000100 07000200 00000000", 0x10),
+            ("02B40000 07000100", 8),
+            ("03000000 00000000 00000000", 0x0C),
+            ("04000000", 4),
+            ("05000000 00000000 00000000", 0x0C),
+            ("06000000", 4),
+        ] {
+            let raw = bytes(raw);
+            assert_eq!(format.command_length(&raw), length);
+            let command = GeoCommand::parse_decomp(&raw, &format).unwrap();
+            assert_eq!(command.opcode(), raw[0]);
+            use GeoCommandKind as K;
+            match raw[0] {
+                0 => assert_eq!(command.display_list(), Some((5, 0x0700_0100))),
+                1 => assert!(matches!(command.kind, K::CullingBox { opcode: 1, .. })),
+                2 => assert_eq!(command.display_list(), Some((4, 0x0700_0100))),
+                4 => assert_eq!(command.kind, K::End),
+                opcode => {
+                    assert!(matches!(command.kind, K::Unknown { opcode: o, .. } if o == opcode))
+                }
+            }
+        }
+        assert_eq!(format.command_length(&[3, 0x80]), 0x18);
     }
 }

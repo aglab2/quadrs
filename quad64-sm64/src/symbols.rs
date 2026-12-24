@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 const ENTRY_SIZE: usize = 0x10;
 const MIN_SYMBOLS: usize = 64;
 const MAX_NAME_LENGTH: u32 = 0x400;
-const MIN_JUMP_TABLE: usize = 0x30;
+const MIN_JUMP_TABLE: usize = 0x20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolMap<'a> {

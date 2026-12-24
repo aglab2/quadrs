@@ -7,7 +7,7 @@ use crate::descriptions::{
     UNKNOWN, decomp_level_text, describe_decomp_geo_command, describe_fork_geo_command,
     group_command_bytes_losslessly,
 };
-use crate::geolayout::{GeoCommand, GeoCommandKind, decomp_geo_command_length};
+use crate::geolayout::{GeoCommand, GeoCommandKind};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
@@ -43,6 +43,7 @@ impl HackerSm64 {
     fn commands(&self, kind: ScriptKind) -> Option<&CommandTable> {
         match kind {
             ScriptKind::LevelScript => Some(&self.format.level),
+            ScriptKind::GeoLayout => Some(&self.format.geo.commands),
             ScriptKind::Behavior => Some(&self.format.behavior.commands),
             _ => None,
         }
@@ -81,16 +82,19 @@ impl Dialect for HackerSm64 {
     }
 
     fn geo_command_length(&self, bytes: &[u8]) -> usize {
-        decomp_geo_command_length(bytes, self.format.billboard, self.format.geo)
+        self.format.geo.command_length(bytes)
     }
 
     fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand> {
-        GeoCommand::parse_decomp(bytes, self.format.geo)
+        GeoCommand::parse_decomp(bytes, &self.format.geo)
     }
 
     fn describe_geo_command(&self, command: &GeoCommand) -> String {
-        describe_fork_geo_command(command, self.format.geo)
-            .unwrap_or_else(|| describe_decomp_geo_command(command.raw()))
+        match self.format.geo.to_standard(command.raw()) {
+            Some(standard) => describe_fork_geo_command(command, standard[0])
+                .unwrap_or_else(|| describe_decomp_geo_command(&standard)),
+            None => self.unknown_command_text(ScriptKind::GeoLayout, command.opcode()),
+        }
     }
 
     fn geo_branch_ends(

@@ -1,6 +1,5 @@
 use crate::decomp::{word, words};
 use crate::fast3d::{DisplayList, Fast3DCommandKind, parse_display_list};
-use crate::geolayout::GeoCommandSet;
 use crate::segments::{SegmentBanks, split_segmented};
 use std::collections::BTreeSet;
 
@@ -103,8 +102,8 @@ fn loaded_addresses(rom: &[u8]) -> BTreeSet<u32> {
     found
 }
 
-pub(crate) fn find_material_tables(rom: &[u8], geo: GeoCommandSet) -> MaterialTables {
-    if geo == GeoCommandSet::Standard {
+pub(crate) fn find_material_tables(rom: &[u8], has_batches: bool) -> MaterialTables {
+    if !has_batches {
         return MaterialTables {
             layered: find_frames(rom).map(|[blue_flame, red_flame, coin]| LayeredMaterials {
                 red_flame,

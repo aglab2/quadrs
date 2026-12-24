@@ -13,4 +13,4 @@
 - [x] ROMs whose map has no static functions use the known tables
 - [x] Real-ROM verification: `cargo test --test forks` compares the tables of all eight forks with their C sources
 
-Note: geo commands are still told apart by the size of their table. Lengths of behavior commands are read from code in ticket 37.
+Note: lengths of behavior commands are read from code in ticket 37, and geo commands follow in ticket 38.

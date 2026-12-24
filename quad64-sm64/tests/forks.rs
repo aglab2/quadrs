@@ -1,7 +1,7 @@
 use quad64_sm64::{
-    BehaviorFormat, BillboardFormat, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat,
-    GeoCommandKind, GeoCommandSet, GeoSource, LEVEL_IDS, LevelObject, LoadedLevel, Microcode,
-    ObjectKind, RomFormat, RomSession, TextureCategory, levelscript::standard_level_commands,
+    BillboardFormat, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
+    GeoSource, LEVEL_IDS, LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat, RomSession,
+    TextureCategory, levelscript::standard_level_commands,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -18,11 +18,11 @@ const COMMANDS_WITHOUT_ADVANCE: [&str; 7] = [
     "break_unused",
     "deactivate",
 ];
+const GEO_COMMANDS_WITHOUT_ADVANCE: [&str; 4] = ["branch_and_link", "end", "branch", "return"];
 const UNNAMED_GEO_COMMANDS: [u8; 3] = [0x09, 0x0F, 0x1C];
 
 struct Format {
     billboard: BillboardFormat,
-    geo: GeoCommandSet,
     has_packed_addresses: bool,
     has_handler_names: bool,
 }
@@ -37,10 +37,9 @@ struct Fork {
     levels_with_matching_collision: &'static [u16],
 }
 
-const fn format(geo: GeoCommandSet, has_packed_addresses: bool) -> Format {
+const fn format(has_packed_addresses: bool) -> Format {
     Format {
         billboard: BillboardFormat::Short,
-        geo,
         has_packed_addresses,
         has_handler_names: true,
     }
@@ -60,15 +59,26 @@ fn source_handlers(rom: &str, file: &str, table: &str, prefix: &str) -> Vec<Stri
     let (_, body) = source.split_once(&format!("{table}[]")).unwrap();
     let (body, _) = body.split_once("};").unwrap();
     body.lines()
-        .filter_map(|line| line.split_once("*/")?.1.trim().strip_prefix(prefix))
+        .filter_map(|line| {
+            line.rsplit_once("*/")
+                .map_or(line, |l| l.1)
+                .trim()
+                .strip_prefix(prefix)
+        })
         .map(|name| name.split(',').next().unwrap().to_string())
         .collect()
 }
 
 fn check_format(fork: &Fork, format: &ForkFormat) {
     let want = &fork.format;
-    assert_eq!(format.billboard, want.billboard);
-    assert_eq!(format.geo, want.geo);
+    assert_eq!(format.geo.billboard, want.billboard);
+    let geo = source_handlers(
+        fork.rom,
+        "geo_layout.c",
+        "GeoLayoutJumpTable",
+        "geo_layout_cmd_",
+    );
+    assert!(format.geo.commands.names().eq(&geo));
     assert_eq!(
         format.behavior.has_packed_addresses,
         want.has_packed_addresses
@@ -97,7 +107,7 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
 
 fn without_static_names(rom: &[u8]) -> Vec<u8> {
     let mut rom = rom.to_vec();
-    for prefix in [&b"bhv_cmd_"[..], b"level_cmd_"] {
+    for prefix in [&b"bhv_cmd_"[..], b"level_cmd_", b"geo_layout_cmd_"] {
         let found: Vec<usize> = rom
             .windows(prefix.len())
             .enumerate()
@@ -110,7 +120,18 @@ fn without_static_names(rom: &[u8]) -> Vec<u8> {
     rom
 }
 
-fn check_behavior_lengths(fork: &Fork, rom: &[u8], behavior: &BehaviorFormat) {
+fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
+    let ForkFormat { geo, behavior, .. } = format;
+    let geo_names: Vec<&str> = geo.commands.names().collect();
+    for (opcode, name) in geo_names.iter().enumerate() {
+        let is_known = geo.commands.standard_opcode(opcode as u8).is_some();
+        assert!(is_known, "{}: {name}", fork.rom);
+    }
+    let unread: Vec<&str> = std::iter::zip(&geo_names, &geo.advances)
+        .filter_map(|(name, advances)| advances.is_empty().then_some(*name))
+        .collect();
+    assert_eq!(unread, GEO_COMMANDS_WITHOUT_ADVANCE, "{}", fork.rom);
+
     let names: Vec<&str> = behavior.commands.names().collect();
     let unread: Vec<&str> = std::iter::zip(&names, &behavior.lengths)
         .filter_map(|(name, length)| length.is_none().then_some(*name))
@@ -130,6 +151,7 @@ fn check_behavior_lengths(fork: &Fork, rom: &[u8], behavior: &BehaviorFormat) {
         .unwrap()
         .format;
     assert_eq!(nameless.level, standard_level_commands());
+    assert_eq!(&nameless.geo, geo);
     let guessed = nameless.behavior;
     assert_eq!(guessed.has_packed_addresses, behavior.has_packed_addresses);
     let mut unnamed = Vec::new();
@@ -243,7 +265,7 @@ fn check(fork: &Fork) {
     let rom = std::fs::read(&path).unwrap();
     let layout = DecompLayout::detect(&rom).unwrap().unwrap();
     check_format(fork, &layout.format);
-    check_behavior_lengths(fork, &rom, &layout.format.behavior);
+    check_lengths(fork, &rom, &layout.format);
     assert_eq!(layout.microcode, fork.microcode);
     assert_eq!(layout.presets.macro_count > 0, fork.has_macro_presets);
     assert_eq!(
@@ -307,7 +329,7 @@ macro_rules! forks {
 forks! {
     ldd_parses: Fork {
         rom: "LDD/build/us_n64/sm64.z64",
-        format: without_handler_names(format(GeoCommandSet::Standard, false)),
+        format: without_handler_names(format(false)),
         microcode: Microcode::F3dex3,
         has_macro_presets: true,
         has_special_presets: true,
@@ -316,7 +338,7 @@ forks! {
     };
     green_stars_parses: Fork {
         rom: "GreenStars/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Standard, false),
+        format: format(false),
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
         has_special_presets: true,
@@ -325,7 +347,7 @@ forks! {
     };
     pj74_parses: Fork {
         rom: "PJ74/build/us_n64/sm64.z64",
-        format: without_handler_names(format(GeoCommandSet::Standard, false)),
+        format: without_handler_names(format(false)),
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
         has_special_presets: true,
@@ -336,7 +358,6 @@ forks! {
         rom: "HackerSM64/build/us_n64/sm64.z64",
         format: Format {
             billboard: BillboardFormat::Long,
-            geo: GeoCommandSet::Standard,
             has_packed_addresses: true,
             has_handler_names: true,
         },
@@ -348,7 +369,7 @@ forks! {
     };
     golf_course_parses: Fork {
         rom: "GolfCourse/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Standard, true),
+        format: format(true),
         microcode: Microcode::F3dex2,
         has_macro_presets: false,
         has_special_presets: true,
@@ -357,7 +378,7 @@ forks! {
     };
     sm74_parses: Fork {
         rom: "SM74/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Batches, true),
+        format: format(true),
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,
@@ -366,7 +387,7 @@ forks! {
     };
     star_road_parses: Fork {
         rom: "StarRoadN64/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Batches, true),
+        format: format(true),
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,
@@ -375,7 +396,7 @@ forks! {
     };
     ma2_parses: Fork {
         rom: "MA2/build/us_n64/ma2.z64",
-        format: format(GeoCommandSet::LevelBatches, true),
+        format: format(true),
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,

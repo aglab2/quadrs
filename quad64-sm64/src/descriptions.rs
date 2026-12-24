@@ -1,6 +1,6 @@
 use crate::dialect::Dialect;
 use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
-use crate::geolayout::{GeoCommand, GeoCommandKind, GeoCommandSet, compact_layout};
+use crate::geolayout::{COIN, CULL, GeoCommand, GeoCommandKind, NODE_CULL, compact_layout};
 use crate::levelscript::{
     LEVEL_CONFIG, OBJECT_IN_NONSTOP_MODE, OBJECT_OUTSIDE_NONSTOP_MODE, PUPPYLIGHT_ENVIRONMENT,
     PUPPYLIGHT_NODE,
@@ -10,7 +10,6 @@ use crate::texture::format_to_string;
 use std::fmt::Write as _;
 
 pub(crate) const UNKNOWN: &str = "Unknown command";
-const LAST_SHARED_GEO_COMMAND: u8 = 0x21;
 const NORMAL_LIGHT: u8 = 0x86;
 const NORMAL_DARK: u8 = 0x88;
 
@@ -376,10 +375,10 @@ pub fn describe_geo_command(command: &[u8]) -> String {
 
 pub(crate) fn describe_fork_geo_command(
     command: &GeoCommand,
-    set: GeoCommandSet,
+    standard_opcode: u8,
 ) -> Option<String> {
     use GeoCommandKind as K;
-    if set == GeoCommandSet::Standard || command.opcode() <= LAST_SHARED_GEO_COMMAND {
+    if standard_opcode <= COIN {
         return None;
     }
     let text = match &command.kind {
@@ -468,13 +467,13 @@ fn decomp_geo_text(c: &[u8]) -> Option<String> {
             "Billboard model offset by {}",
             vec3(if c.len() < 0x10 { 2 } else { 4 })?
         ),
-        0x21 | 0x22 if c.len() == 0x0C => format!(
+        COIN => format!(
             "Draw coin with display lists 0x{:08X} and 0x{:08X} in layer {}",
             word(c, 4)?,
             word(c, 8)?,
             byte(c, 1)?
         ),
-        0x21 | 0x22 => format!(
+        NODE_CULL | CULL => format!(
             "Cull outside the box {} to ({},{},{})",
             format_args!("({},{},{})", short(c, 4)?, short(c, 8)?, short(c, 12)?),
             short(c, 6)?,
@@ -950,7 +949,7 @@ mod tests {
     use crate::behavior::BehaviorFormat;
     use crate::decomp::ForkFormat;
     use crate::dialect::{HackerSm64, Vanilla};
-    use crate::geolayout::BillboardFormat;
+    use crate::geolayout::GeoFormat;
     use crate::levelscript::standard_level_commands;
 
     #[test]
@@ -979,8 +978,7 @@ mod tests {
                 LevelScriptDescriber::new(
                     9,
                     HackerSm64::with_format(&ForkFormat {
-                        billboard: BillboardFormat::Long,
-                        geo: GeoCommandSet::LevelBatches,
+                        geo: GeoFormat::from_advances(vec![Default::default(); 0x30]),
                         level: standard_level_commands(),
                         behavior: BehaviorFormat::from_lengths(Vec::new()),
                     }),

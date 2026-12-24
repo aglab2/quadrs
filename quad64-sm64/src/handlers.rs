@@ -1,9 +1,12 @@
 use crate::decomp::{EngineSegment, word};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-const MAX_STEPS: usize = 20_000;
+const MAX_VISITS: usize = 64;
 const MAX_COMMAND_LENGTH: u32 = 0x40;
 const ZERO: usize = 0;
+const ARGUMENTS: std::ops::Range<usize> = 4..8;
+const JAL: u32 = 0x03;
+const MAX_CALL_DEPTH: usize = 1;
 const RETURN_VALUES: [usize; 2] = [2, 3];
 const GP: usize = 28;
 const RA: usize = 31;
@@ -49,6 +52,7 @@ struct Trace {
     loads: BTreeSet<u32>,
     stores: BTreeSet<u32>,
     ends: BTreeSet<Option<u32>>,
+    returned: HashSet<Value>,
 }
 
 fn fields(w: u32) -> [usize; 3] {
@@ -157,18 +161,39 @@ impl Code<'_> {
         })
     }
 
-    fn trace(&self, start: u32, pointer: Option<u32>) -> Option<Trace> {
+    fn returned_script(&self, call: u32, state: &State, pointer: Option<u32>) -> Option<Value> {
+        let passes_script = state.registers[ARGUMENTS]
+            .iter()
+            .any(|v| matches!(v, Value::Script(_)));
+        if call >> 26 != JAL || !passes_script {
+            return None;
+        }
+        let callee = State {
+            pc: state.pc & 0xF000_0000 | (call & 0x03FF_FFFF) << 2,
+            ..state.clone()
+        };
+        let returned = self.trace(callee, pointer, MAX_CALL_DEPTH)?.returned;
+        match Vec::from_iter(returned)[..] {
+            [value @ Value::Script(_)] => Some(value),
+            _ => None,
+        }
+    }
+
+    fn trace(&self, start: State, pointer: Option<u32>, depth: usize) -> Option<Trace> {
         let mut trace = Trace::default();
         let mut seen = HashSet::new();
-        let mut pending = vec![State::new(start)];
+        let mut visits = HashMap::<u32, usize>::new();
+        let mut pending = vec![start];
         while let Some(mut state) = pending.pop() {
             if !seen.insert(state.clone()) {
                 continue;
             }
-            if seen.len() > MAX_STEPS {
-                return None;
-            }
             let pc = state.pc;
+            let visits = visits.entry(pc).or_default();
+            *visits += 1;
+            if *visits > MAX_VISITS {
+                continue;
+            }
             let w = self.word(pc)?;
             let flow = flow(pc, w);
             if matches!(flow, Flow::Next) {
@@ -186,14 +211,21 @@ impl Code<'_> {
             match flow {
                 Flow::Next => {}
                 Flow::Return => {
+                    trace.returned.insert(state.registers[RETURN_VALUES[0]]);
                     trace.ends.insert(match state.script {
                         Value::Script(advance) => Some(advance),
                         _ => None,
                     });
                 }
                 Flow::Call => {
+                    let returned = (depth < MAX_CALL_DEPTH)
+                        .then(|| self.returned_script(w, &state, pointer))
+                        .flatten();
                     for register in RETURN_VALUES.into_iter().chain([RA]) {
                         state.registers[register] = Value::Unknown;
+                    }
+                    if let Some(value) = returned {
+                        state.registers[RETURN_VALUES[0]] = value;
                     }
                     pending.push(state);
                 }
@@ -216,7 +248,7 @@ impl Code<'_> {
     fn script_pointer(&self, handlers: &[u32]) -> Option<u32> {
         let mut users = BTreeMap::<u32, usize>::new();
         for handler in handlers {
-            if let Some(trace) = self.trace(*handler, None) {
+            if let Some(trace) = self.trace(State::new(*handler), None, 0) {
                 for address in trace.loads.intersection(&trace.stores) {
                     *users.entry(*address).or_default() += 1;
                 }
@@ -227,24 +259,35 @@ impl Code<'_> {
     }
 }
 
-/// The number of bytes by which each handler advances the script, where its code tells.
+/// The numbers of bytes by which each handler can advance the script, where its code tells.
+pub(crate) fn command_advances(
+    rom: &[u8],
+    segments: &[EngineSegment],
+    handlers: &[u32],
+) -> Vec<BTreeSet<usize>> {
+    let code = Code { rom, segments };
+    let Some(pointer) = code.script_pointer(handlers) else {
+        return vec![BTreeSet::new(); handlers.len()];
+    };
+    let advances = |handler: &u32| {
+        let trace = code.trace(State::new(*handler), Some(pointer), 0);
+        let ends = trace.into_iter().flat_map(|t| t.ends).flatten();
+        ends.filter(|a| a % 4 == 0 && (1..=MAX_COMMAND_LENGTH).contains(a))
+            .map(|a| a as usize)
+            .collect()
+    };
+    handlers.iter().map(advances).collect()
+}
+
 pub(crate) fn command_lengths(
     rom: &[u8],
     segments: &[EngineSegment],
     handlers: &[u32],
 ) -> Vec<Option<usize>> {
-    let code = Code { rom, segments };
-    let Some(pointer) = code.script_pointer(handlers) else {
-        return vec![None; handlers.len()];
-    };
-    let length = |handler: &u32| {
-        let trace = code.trace(*handler, Some(pointer))?;
-        let mut advances = trace.ends.into_iter().flatten().filter(|a| *a != 0);
-        let advance = advances.next()?;
-        let is_length = advance % 4 == 0 && advance <= MAX_COMMAND_LENGTH;
-        (is_length && advances.next().is_none()).then_some(advance as usize)
-    };
-    handlers.iter().map(length).collect()
+    command_advances(rom, segments, handlers)
+        .into_iter()
+        .map(|advances| advances.first().copied().filter(|_| advances.len() == 1))
+        .collect()
 }
 
 #[cfg(test)]
@@ -292,9 +335,49 @@ mod tests {
     }
 
     #[test]
+    fn calls_can_return_the_advanced_script() {
+        let callee = [JR_RA, 0x24A2_0006];
+        let caller = [
+            0x8F85_0010,
+            0x0C04_0000,
+            0x24A5_0002,
+            0x5080_0001,
+            advance(4),
+            JR_RA,
+            STORE,
+        ];
+        let mut rom = Vec::new();
+        for w in callee.into_iter().chain(caller) {
+            rom.extend(w.to_be_bytes());
+        }
+        let segments = [EngineSegment {
+            ram: RAM,
+            rom: (0, rom.len() as u32),
+        }];
+        assert_eq!(
+            command_advances(&rom, &segments, &[RAM + 8]),
+            [BTreeSet::from([8, 12])]
+        );
+    }
+
+    #[test]
     fn unreadable_code_has_no_lengths() {
         assert_eq!(lengths(&[&[JR_RA, 0], &[LOAD]]), [None, None]);
         let endless = [0x1000_FFFF, 0];
         assert_eq!(lengths(&[&endless]), [None]);
+    }
+
+    #[test]
+    fn counting_loops_are_left() {
+        let loops = [
+            0x2403_0000,
+            0x1465_FFFF,
+            0x2463_0001,
+            LOAD,
+            advance(8),
+            JR_RA,
+            STORE,
+        ];
+        assert_eq!(lengths(&[&loops]), [Some(8)]);
     }
 }
