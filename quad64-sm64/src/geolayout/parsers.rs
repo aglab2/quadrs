@@ -1,5 +1,6 @@
 use super::{GeoCommand, GeoCommandKind, ma2, trailing_address};
 use crate::descriptions::{byte, custom_geo_text, float_g7, half, short, word};
+use crate::handlers::CommandLengths;
 use crate::listing::Field::{Byte as B, Half as H, Word as W};
 use crate::listing::{HALF, HALF_AND_WORD, Layout, Listing, WORD};
 use GeoCommandKind as K;
@@ -178,11 +179,16 @@ impl GeoParser {
         Some(decode(&Args(bytes)))
     }
 
-    pub(super) fn fits(&self, advances: &std::collections::BTreeSet<usize>) -> bool {
-        advances.is_empty()
-            || (0..=u8::MAX)
-                .step_by(0x10)
-                .any(|params| advances.contains(&self.length(&[0, params])))
+    /// For how many values of the second byte the handler agrees, if it does for plain commands and flagged ones.
+    fn agreement(&self, lengths: &CommandLengths) -> Option<usize> {
+        let agrees = |params: u8| {
+            let length = lengths.get(params)?;
+            Some(length == self.length(&[0, params]))
+        };
+        let is_contradicted = [0, ATTACHMENT_FLAG]
+            .into_iter()
+            .any(|params| agrees(params) == Some(false));
+        (!is_contradicted).then(|| (0..=u8::MAX).filter(|p| agrees(*p) == Some(true)).count())
     }
 }
 
@@ -190,17 +196,8 @@ fn params(bytes: &[u8]) -> u8 {
     bytes.get(1).copied().unwrap_or(0)
 }
 
-fn is_segmented_at(bytes: &[u8], at: usize) -> bool {
-    trailing_address(bytes, at).is_some_and(|a| (0x01..0x20).contains(&(a >> 24)))
-}
-
 fn compact_layout(bytes: &[u8]) -> u8 {
-    let params = params(bytes);
-    let layout = (params & 0x70) >> 4;
-    let compact_end = if layout < 3 { 8 } else { 4 };
-    let is_large_layer =
-        when_flagged(params) && !is_segmented_at(bytes, compact_end) && is_segmented_at(bytes, 16);
-    if is_large_layer { 0 } else { layout }
+    (params(bytes) & 0x70) >> 4
 }
 
 fn compact_length(bytes: &[u8]) -> usize {
@@ -288,6 +285,7 @@ const FLAGGED: Attachment = Attachment::DisplayList(when_flagged);
 const NOTHING: Attachment = Attachment::None;
 const PERSPECTIVE: &[Layout] = &[&[B, B, H, H, H], &[B, B, H, H, H, W]];
 const CAMERA: &[Layout] = &[&[B, B, H, H, H, H, H, H, H, W]];
+const TRANSFORM: &[Layout] = &[&[B, B, H, H, H, H, H, H, H]];
 const ANIMATED_PART: &[Layout] = &[&[B, B, H, H, H, W]];
 
 fn animated_part(a: &Args) -> GeoCommandKind {
@@ -314,13 +312,18 @@ fn with_attachment(c: &[u8], text: String) -> Option<String> {
     ))
 }
 
-fn compact_transform_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+fn transform_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    let text = format!(
+        "Translate by {} and rotate by {}",
+        vector(c, 4)?,
+        vector(c, 10)?
+    );
+    with_attachment(c, text)
+}
+
+fn compact_transform_text(command: &GeoCommand, c: &[u8]) -> Option<String> {
     let text = match compact_layout(c) {
-        0 => format!(
-            "Translate by {} and rotate by {}",
-            vector(c, 4)?,
-            vector(c, 10)?
-        ),
+        0 => return transform_text(command, c),
         1 => format!("Translate by {}", vector(c, 2)?),
         2 => format!("Rotate by {}", vector(c, 2)?),
         _ => format!("Rotate by (0,{},0)", short(c, 2)?),
@@ -496,7 +499,7 @@ pub(super) static VANILLA: [GeoParser; 0x21] = {
             rotation: a.vec3(10),
         })
         .text(|_, _| Some("Translate and rotate".into()))
-        .grouped(&[&[B, B, H, H, H, H, H, H, H]]),
+        .grouped(TRANSFORM),
         P::new("node_translation", 0x08, |a| K::Translate {
             layer: a.u8(1),
             translation: a.vec3(2),
@@ -585,8 +588,8 @@ pub(super) static VANILLA: [GeoParser; 0x21] = {
     ]
 };
 
-/// What HackerSM64 reads or describes differently from the retail game.
-pub(super) static HACKERSM64: [GeoParser; 14] = {
+/// What HackerSM64 reads or describes differently from `VANILLA`, which knows only what the original editor does.
+pub(super) static HACKERSM64: [GeoParser; 15] = {
     use GeoParser as P;
     [
         P::opaque("assign_as_view", 0x04).text(|_, c| Some(format!("Use as view {}", half(c, 2)?))),
@@ -610,7 +613,11 @@ pub(super) static HACKERSM64: [GeoParser; 14] = {
             .measured(compact_length)
             .attaching(FLAGGED)
             .text(compact_transform_text)
-            .grouped(&[&[B, B, H, H, H, H, H, H, H]]),
+            .grouped(TRANSFORM),
+        P::new("node_translation_rotation", 0x10, translate_rotate)
+            .attaching(FLAGGED)
+            .text(transform_text)
+            .grouped(TRANSFORM),
         P::new("node_translation", 0x08, translate)
             .attaching(FLAGGED)
             .text(|_, c| with_attachment(c, format!("Translate by {}", vector(c, 2)?))),
@@ -667,12 +674,15 @@ pub(super) static ADDITIONS: [GeoParser; 6] = {
     ]
 };
 
-/// Every parser for a handler of a fork, the most likely one first.
-pub(super) fn parsers_of<'a>(handler: &'a str) -> impl Iterator<Item = &'static GeoParser> + 'a {
+/// The parser that agrees with the code of a handler for the most commands, the first one if there are several.
+pub(super) fn find_parser(handler: &str, lengths: &CommandLengths) -> Option<&'static GeoParser> {
     HACKERSM64
         .iter()
         .chain(&VANILLA)
         .chain(&ADDITIONS)
         .chain(&ma2::PARSERS)
-        .filter(move |p| p.handler == handler)
+        .filter(|p| p.handler == handler)
+        .filter_map(|p| Some((p.agreement(lengths)?, p)))
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
+        .map(|(_, parser)| parser)
 }

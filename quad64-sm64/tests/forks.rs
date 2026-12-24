@@ -23,6 +23,8 @@ const UNNAMED_GEO_COMMANDS: [u8; 3] = [0x09, 0x0F, 0x1C];
 
 struct Format {
     billboard_length: usize,
+    has_compact_transforms: bool,
+    stateful_geo_commands: &'static [&'static str],
     has_packed_addresses: bool,
     has_handler_names: bool,
 }
@@ -40,6 +42,8 @@ struct Fork {
 const fn format(has_packed_addresses: bool) -> Format {
     Format {
         billboard_length: 0x08,
+        has_compact_transforms: false,
+        stateful_geo_commands: &[],
         has_packed_addresses,
         has_handler_names: true,
     }
@@ -72,6 +76,12 @@ fn source_handlers(rom: &str, file: &str, table: &str, prefix: &str) -> Vec<Stri
 fn check_format(fork: &Fork, format: &ForkFormat) {
     let want = &fork.format;
     assert_eq!(format.geo.command_length(&[0x14, 0]), want.billboard_length);
+    let transform_length = if want.has_compact_transforms {
+        0x0C
+    } else {
+        0x14
+    };
+    assert_eq!(format.geo.command_length(&[0x10, 0x91]), transform_length);
     let geo = source_handlers(
         fork.rom,
         "geo_layout.c",
@@ -143,9 +153,15 @@ fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
     let unread: Vec<&str> = geo
         .commands
         .iter()
-        .filter_map(|c| c.advances.is_empty().then_some(c.name.as_str()))
+        .filter_map(|c| c.lengths.is_empty().then_some(c.name.as_str()))
         .collect();
-    assert_eq!(unread, GEO_COMMANDS_WITHOUT_ADVANCE, "{}", fork.rom);
+    let stateful = fork.format.stateful_geo_commands;
+    assert_eq!(
+        unread,
+        [&GEO_COMMANDS_WITHOUT_ADVANCE, stateful].concat(),
+        "{}",
+        fork.rom
+    );
 
     for command in &behavior.commands {
         assert!(command.parser.is_some(), "{}: {}", fork.rom, command.name);
@@ -372,6 +388,8 @@ forks! {
         rom: "HackerSM64/build/us_n64/sm64.z64",
         format: Format {
             billboard_length: 0x10,
+            has_compact_transforms: true,
+            stateful_geo_commands: &[],
             has_packed_addresses: true,
             has_handler_names: true,
         },
@@ -383,7 +401,10 @@ forks! {
     };
     golf_course_parses: Fork {
         rom: "GolfCourse/build/us_n64/sm64.z64",
-        format: format(true),
+        format: Format {
+            has_compact_transforms: true,
+            ..format(true)
+        },
         microcode: Microcode::F3dex2,
         has_macro_presets: false,
         has_special_presets: true,
@@ -410,7 +431,10 @@ forks! {
     };
     ma2_parses: Fork {
         rom: "MA2/build/us_n64/ma2.z64",
-        format: format(true),
+        format: Format {
+            stateful_geo_commands: &["node_camera"],
+            ..format(true)
+        },
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,

@@ -1,19 +1,20 @@
 use crate::descriptions::{UNKNOWN, unknown_text};
 use crate::dialect::DisplayListKey;
+pub use crate::handlers::CommandLengths;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
 use crate::listing::Listing;
 use crate::segments::{SegmentBanks, split_segmented};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 mod ma2;
 mod parsers;
 
 pub use parsers::GeoParser;
-use parsers::{Attachment, VANILLA, parsers_of, when_flagged};
+use parsers::{Attachment, VANILLA, find_parser};
 
 const MAX_GEO_DEPTH: usize = 256;
 const DEFAULT_SCALE: u32 = 0x10000;
@@ -157,7 +158,7 @@ pub struct GeoFormat {
 pub struct GeoHandler {
     pub name: String,
     pub parser: Option<&'static GeoParser>,
-    pub advances: BTreeSet<usize>,
+    pub lengths: CommandLengths,
 }
 
 static VANILLA_FORMAT: LazyLock<GeoFormat> = LazyLock::new(|| GeoFormat {
@@ -166,7 +167,7 @@ static VANILLA_FORMAT: LazyLock<GeoFormat> = LazyLock::new(|| GeoFormat {
         .map(|parser| GeoHandler {
             name: parser.handler.into(),
             parser: Some(parser),
-            advances: BTreeSet::new(),
+            lengths: CommandLengths::default(),
         })
         .collect(),
 });
@@ -199,23 +200,23 @@ impl GeoFormat {
 
     pub fn from_handlers<'a>(
         handlers: impl IntoIterator<Item = &'a str>,
-        advances: Vec<BTreeSet<usize>>,
+        lengths: Vec<CommandLengths>,
     ) -> Self {
-        let advances = advances
+        let lengths = lengths
             .into_iter()
-            .chain(std::iter::repeat_with(BTreeSet::new));
-        let commands = std::iter::zip(handlers, advances).map(|(name, advances)| GeoHandler {
+            .chain(std::iter::repeat_with(CommandLengths::default));
+        let commands = std::iter::zip(handlers, lengths).map(|(name, lengths)| GeoHandler {
             name: name.into(),
-            parser: parsers_of(name).find(|p| p.fits(&advances)),
-            advances,
+            parser: find_parser(name, &lengths),
+            lengths,
         });
         Self {
             commands: commands.collect(),
         }
     }
 
-    pub fn from_advances(advances: Vec<BTreeSet<usize>>) -> Self {
-        Self::from_handlers(known_handlers(advances.len()), advances)
+    pub fn from_lengths(lengths: Vec<CommandLengths>) -> Self {
+        Self::from_handlers(known_handlers(lengths.len()), lengths)
     }
 
     pub(crate) fn has_command(&self, name: &str) -> bool {
@@ -234,23 +235,26 @@ impl GeoFormat {
         self.parser(bytes[0]).is_some_and(|p| p.is_truncated(bytes))
     }
 
+    fn traced_length(&self, bytes: &[u8]) -> Option<usize> {
+        let command = self.commands.get(bytes[0] as usize)?;
+        command.lengths.get(bytes.get(1).copied().unwrap_or(0))
+    }
+
+    fn agreeing_parser(&self, bytes: &[u8]) -> Option<&'static GeoParser> {
+        let length = self.traced_length(bytes);
+        self.parser(bytes[0])
+            .filter(|p| length.is_none_or(|length| length == p.length(bytes)))
+    }
+
     pub fn command_length(&self, bytes: &[u8]) -> usize {
-        if let Some(parser) = self.parser(bytes[0]) {
-            return parser.length(bytes);
-        }
-        let advances = self.commands.get(bytes[0] as usize).map(|c| &c.advances);
-        advances
-            .and_then(|a| match bytes.get(1) {
-                Some(params) if when_flagged(*params) => a.last(),
-                _ => a.first(),
-            })
-            .copied()
+        self.traced_length(bytes)
+            .or_else(|| Some(self.parser(bytes[0])?.length(bytes)))
             .unwrap_or(UNKNOWN_LENGTH)
     }
 
     pub fn describe(&self, command: &GeoCommand) -> String {
         let opcode = command.opcode();
-        match self.parser(opcode) {
+        match self.agreeing_parser(&command.raw) {
             Some(parser) => parser
                 .text
                 .and_then(|text| text(command, &command.raw))
@@ -360,7 +364,7 @@ impl GeoCommand {
             attached_batches: None,
             raw: bytes.to_vec(),
         };
-        let parser = format.parser(*opcode);
+        let parser = format.agreeing_parser(bytes);
         if let Some((parser, kind)) = parser.and_then(|p| Some((p, p.decode(bytes)?))) {
             command.kind = kind;
             let attached = parser.attached_address(bytes);
@@ -1106,14 +1110,19 @@ mod tests {
         assert!(layout.nodes.is_empty());
     }
 
+    fn flagged(length: usize) -> CommandLengths {
+        CommandLengths::from_fn(|params| Some(length + if params & 0x80 == 0 { 0 } else { 4 }))
+    }
+
     fn standard() -> GeoFormat {
-        GeoFormat::from_advances(Vec::new())
+        GeoFormat::from_lengths(Vec::new())
     }
 
     fn short(count: usize) -> GeoFormat {
-        let mut advances = vec![BTreeSet::new(); count];
-        advances[0x14] = BTreeSet::from([8, 12]);
-        GeoFormat::from_advances(advances)
+        let mut lengths = vec![CommandLengths::default(); count];
+        lengths[0x10] = flagged(0x10);
+        lengths[0x14] = flagged(0x08);
+        GeoFormat::from_lengths(lengths)
     }
 
     fn decomp_banks(geo: GeoFormat, script: &str) -> SegmentBanks {
@@ -1237,12 +1246,16 @@ mod tests {
                 "nop",
             ],
             vec![
-                BTreeSet::new(),
-                BTreeSet::from([0x10]),
-                BTreeSet::from([4, 8]),
-                BTreeSet::from([0x0C, 0x18]),
-                BTreeSet::new(),
-                BTreeSet::from([0x0C]),
+                CommandLengths::default(),
+                CommandLengths::from_fn(|_| Some(0x10)),
+                CommandLengths::from_fn(|params| match params {
+                    0xB4 => Some(8),
+                    0xC0 => Some(4),
+                    _ => None,
+                }),
+                CommandLengths::from_fn(|params| Some(if params == 0x80 { 0x18 } else { 0x0C })),
+                CommandLengths::default(),
+                CommandLengths::from_fn(|_| Some(0x0C)),
             ],
         );
         for (raw, length) in [
@@ -1270,6 +1283,8 @@ mod tests {
             }
         }
         assert_eq!(format.command_length(&[3, 0x80]), 0x18);
+        let contradicted = GeoCommand::parse(&[2, 0xC0, 0, 0], &format).unwrap();
+        assert!(matches!(contradicted.kind, GeoCommandKind::Unknown { .. }));
     }
 
     #[test]
@@ -1283,7 +1298,8 @@ mod tests {
             assert_eq!(VANILLA[opcode].handler, handler);
         }
         for handler in ma2::HANDLERS {
-            assert!(parsers_of(handler).next().is_some(), "{handler}");
+            let parser = find_parser(handler, &CommandLengths::default());
+            assert!(parser.is_some(), "{handler}");
         }
         for (raw, length) in [("10810000", 0x14), ("12810000", 8), ("14810000", 8)] {
             let raw = bytes(raw);

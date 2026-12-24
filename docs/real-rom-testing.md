@@ -67,7 +67,9 @@ its crash screen, and the jump tables are the pointers to functions named `level
 functions, so their level and behavior tables are chosen from the known ones instead.
 
 Lengths of geo and behavior commands come from the code of their handlers: `handlers.rs` follows every path and reads by
-how much the script pointer advances. This tells packed native calls from wide ones and short billboards from long ones,
+how much the script pointer advances. Geo handlers are followed once for every value of the second byte of a command, so
+the exact length is known for each of them. This tells packed native calls from wide ones, short billboards from long
+ones and compact transforms from those that always store a translation and a rotation,
 picks the known behavior table when the names are missing, and leaves a command unknown when its handler contradicts its
 name. The test also removes the names from every ROM and expects the same tables.
 

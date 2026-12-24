@@ -6,11 +6,37 @@ const MAX_COMMAND_LENGTH: u32 = 0x40;
 const ZERO: usize = 0;
 const ARGUMENTS: std::ops::Range<usize> = 4..8;
 const JAL: u32 = 0x03;
+const PARAMS: u32 = 1;
+const PARAMS_VALUES: usize = 0x100;
 const MAX_CALL_DEPTH: usize = 1;
 const RETURN_VALUES: [usize; 2] = [2, 3];
 const GP: usize = 28;
 const RA: usize = 31;
 const GP_VALUE: u32 = 0xC000_0000;
+
+/// The length of a command for every value of its second byte, where the code of its handler tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLengths([Option<usize>; PARAMS_VALUES]);
+
+impl Default for CommandLengths {
+    fn default() -> Self {
+        Self([None; PARAMS_VALUES])
+    }
+}
+
+impl CommandLengths {
+    pub fn from_fn(length: impl Fn(u8) -> Option<usize>) -> Self {
+        Self(std::array::from_fn(|params| length(params as u8)))
+    }
+
+    pub fn get(&self, params: u8) -> Option<usize> {
+        self.0[params as usize]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Value {
@@ -34,6 +60,7 @@ struct State {
     pc: u32,
     registers: [Value; 32],
     script: Value,
+    params: Option<u8>,
 }
 
 enum Flow {
@@ -57,6 +84,39 @@ struct Trace {
 
 fn fields(w: u32) -> [usize; 3] {
     [21, 16, 11].map(|shift| (w >> shift) as usize & 0x1F)
+}
+
+fn arithmetic(w: u32, a: u32, b: u32) -> Option<u32> {
+    let shift = w >> 6 & 0x1F;
+    Some(match w & 0x3F {
+        0x00 => b << shift,
+        0x02 => b >> shift,
+        0x03 => (b as i32 >> shift) as u32,
+        0x04 => b << (a & 0x1F),
+        0x06 => b >> (a & 0x1F),
+        0x07 => (b as i32 >> (a & 0x1F)) as u32,
+        0x20 | 0x21 => a.wrapping_add(b),
+        0x22 | 0x23 => a.wrapping_sub(b),
+        0x24 => a & b,
+        0x25 => a | b,
+        0x26 => a ^ b,
+        0x27 => !(a | b),
+        0x2A => u32::from((a as i32) < b as i32),
+        0x2B => u32::from(a < b),
+        _ => return None,
+    })
+}
+
+fn immediate_arithmetic(w: u32, a: u32) -> Option<u32> {
+    let unsigned = w & 0xFFFF;
+    Some(match w >> 26 {
+        0x0A => u32::from((a as i32) < immediate(w) as i32),
+        0x0B => u32::from(a < immediate(w)),
+        0x0C => a & unsigned,
+        0x0D => a | unsigned,
+        0x0E => a ^ unsigned,
+        _ => return None,
+    })
 }
 
 fn immediate(w: u32) -> u32 {
@@ -89,7 +149,7 @@ fn flow(pc: u32, w: u32) -> Flow {
 }
 
 impl State {
-    fn new(pc: u32) -> Self {
+    fn new(pc: u32, params: Option<u8>) -> Self {
         let mut registers = [Value::Unknown; 32];
         registers[ZERO] = Value::Constant(0);
         registers[GP] = Value::Constant(GP_VALUE);
@@ -97,6 +157,27 @@ impl State {
             pc,
             registers,
             script: Value::Script(0),
+            params,
+        }
+    }
+
+    fn is_taken(&self, w: u32) -> Option<bool> {
+        self.params?;
+        let [rs, rt, _] = fields(w);
+        let Value::Constant(a) = self.registers[rs] else {
+            return None;
+        };
+        let signed = a as i32;
+        match w >> 26 {
+            0x01 if rt & 1 == 0 => Some(signed < 0),
+            0x01 => Some(signed >= 0),
+            0x06 | 0x16 => Some(signed <= 0),
+            0x07 | 0x17 => Some(signed > 0),
+            opcode @ (0x04 | 0x05 | 0x14 | 0x15) => match self.registers[rt] {
+                Value::Constant(b) => Some((a == b) == (opcode & 1 == 0)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -110,12 +191,21 @@ impl State {
         let (register, value) = match (w >> 26, w & 0x3F) {
             (0, 0x21 | 0x25) if r[rt] == Value::Constant(0) => (rd, r[rs]),
             (0, 0x21 | 0x25) if r[rs] == Value::Constant(0) => (rd, r[rt]),
-            (0, _) => (rd, Value::Unknown),
+            (0, _) => {
+                let result = match (r[rs], r[rt]) {
+                    (Value::Constant(a), Value::Constant(b)) => arithmetic(w, a, b),
+                    _ => None,
+                };
+                (rd, result.map_or(Value::Unknown, Value::Constant))
+            }
             (0x08 | 0x09, _) => (rt, r[rs].add(immediate(w))),
-            (0x0D, _) => match r[rs] {
-                Value::Constant(v) => (rt, Value::Constant(v | w & 0xFFFF)),
-                _ => (rt, Value::Unknown),
-            },
+            (0x0A..=0x0E, _) => {
+                let result = match r[rs] {
+                    Value::Constant(a) => immediate_arithmetic(w, a),
+                    _ => None,
+                };
+                (rt, result.map_or(Value::Unknown, Value::Constant))
+            }
             (0x0F, _) => (rt, Value::Constant(w << 16)),
             (0x23, _) => {
                 trace.loads.extend(address);
@@ -136,7 +226,14 @@ impl State {
                 }
                 return;
             }
-            (0x0A..=0x0E | 0x18..=0x1B | 0x20..=0x27 | 0x37, _) => (rt, Value::Unknown),
+            (0x20 | 0x24, _) if r[rs].add(immediate(w)) == Value::Script(PARAMS) => {
+                let params = self.params.map(|params| match w >> 26 {
+                    0x20 => params as i8 as u32,
+                    _ => params as u32,
+                });
+                (rt, params.map_or(Value::Unknown, Value::Constant))
+            }
+            (0x18..=0x1B | 0x20..=0x27 | 0x37, _) => (rt, Value::Unknown),
             (0x11, _) if rs < 3 => (rt, Value::Unknown),
             _ => return,
         };
@@ -206,6 +303,7 @@ impl Code<'_> {
                 pc: pc + 8,
                 ..state.clone()
             };
+            let is_taken = state.is_taken(w);
             state.execute(self.word(pc + 4)?, pointer, &mut trace);
             state.pc = pc + 8;
             match flow {
@@ -234,11 +332,13 @@ impl Code<'_> {
                     falls_through,
                     likely,
                 } => {
-                    if falls_through {
+                    if falls_through && is_taken != Some(true) {
                         pending.push(if likely { skipped } else { state.clone() });
                     }
-                    state.pc = target;
-                    pending.push(state);
+                    if !falls_through || is_taken != Some(false) {
+                        state.pc = target;
+                        pending.push(state);
+                    }
                 }
             }
         }
@@ -248,7 +348,7 @@ impl Code<'_> {
     fn script_pointer(&self, handlers: &[u32]) -> Option<u32> {
         let mut users = BTreeMap::<u32, usize>::new();
         for handler in handlers {
-            if let Some(trace) = self.trace(State::new(*handler), None, 0) {
+            if let Some(trace) = self.trace(State::new(*handler, None), None, 0) {
                 for address in trace.loads.intersection(&trace.stores) {
                     *users.entry(*address).or_default() += 1;
                 }
@@ -259,35 +359,60 @@ impl Code<'_> {
     }
 }
 
-/// The numbers of bytes by which each handler can advance the script, where its code tells.
-pub(crate) fn command_advances(
-    rom: &[u8],
-    segments: &[EngineSegment],
-    handlers: &[u32],
-) -> Vec<BTreeSet<usize>> {
-    let code = Code { rom, segments };
-    let Some(pointer) = code.script_pointer(handlers) else {
-        return vec![BTreeSet::new(); handlers.len()];
-    };
-    let advances = |handler: &u32| {
-        let trace = code.trace(State::new(*handler), Some(pointer), 0);
-        let ends = trace.into_iter().flat_map(|t| t.ends).flatten();
-        ends.filter(|a| a % 4 == 0 && (1..=MAX_COMMAND_LENGTH).contains(a))
-            .map(|a| a as usize)
-            .collect()
-    };
-    handlers.iter().map(advances).collect()
+impl Trace {
+    fn length(&self) -> Option<usize> {
+        let mut lengths = self
+            .ends
+            .iter()
+            .flatten()
+            .filter(|a| *a % 4 == 0 && (1..=MAX_COMMAND_LENGTH).contains(*a));
+        let length = lengths.next()?;
+        lengths.next().is_none().then_some(*length as usize)
+    }
 }
 
-pub(crate) fn command_lengths(
+impl Code<'_> {
+    fn length(&self, handler: u32, pointer: u32) -> Option<usize> {
+        self.trace(State::new(handler, None), Some(pointer), 0)?
+            .length()
+    }
+
+    fn lengths(&self, handler: u32, pointer: u32) -> CommandLengths {
+        let any = self.trace(State::new(handler, None), Some(pointer), 0);
+        if let Some(any) = any.filter(|t| t.ends.len() <= 1) {
+            return CommandLengths::from_fn(|_| any.length());
+        }
+        let length = |params| {
+            self.trace(State::new(handler, Some(params)), Some(pointer), 0)?
+                .length()
+        };
+        CommandLengths::from_fn(length)
+    }
+}
+
+/// The length of the commands of each handler, if it is the same for all of them.
+pub(crate) fn fixed_lengths(
     rom: &[u8],
     segments: &[EngineSegment],
     handlers: &[u32],
 ) -> Vec<Option<usize>> {
-    command_advances(rom, segments, handlers)
-        .into_iter()
-        .map(|advances| advances.first().copied().filter(|_| advances.len() == 1))
-        .collect()
+    let code = Code { rom, segments };
+    let pointer = code.script_pointer(handlers);
+    let length = |handler: &u32| code.length(*handler, pointer?);
+    handlers.iter().map(length).collect()
+}
+
+pub(crate) fn lengths_by_params(
+    rom: &[u8],
+    segments: &[EngineSegment],
+    handlers: &[u32],
+) -> Vec<CommandLengths> {
+    let code = Code { rom, segments };
+    let Some(pointer) = code.script_pointer(handlers) else {
+        return vec![CommandLengths::default(); handlers.len()];
+    };
+    let lengths = |handler: &u32| code.lengths(*handler, pointer);
+    handlers.iter().map(lengths).collect()
 }
 
 #[cfg(test)]
@@ -313,7 +438,7 @@ mod tests {
             ram: RAM,
             rom: (0, rom.len() as u32),
         }];
-        command_lengths(&rom, &segments, &table)
+        fixed_lengths(&rom, &segments, &table)
     }
 
     #[test]
@@ -339,9 +464,11 @@ mod tests {
         let callee = [JR_RA, 0x24A2_0006];
         let caller = [
             0x8F85_0010,
+            0x80B0_0001,
             0x0C04_0000,
             0x24A5_0002,
-            0x5080_0001,
+            0x3210_0080,
+            0x5600_0001,
             advance(4),
             JR_RA,
             STORE,
@@ -355,9 +482,12 @@ mod tests {
             rom: (0, rom.len() as u32),
         }];
         assert_eq!(
-            command_advances(&rom, &segments, &[RAM + 8]),
-            [BTreeSet::from([8, 12])]
+            lengths_by_params(&rom, &segments, &[RAM + 8]),
+            [CommandLengths::from_fn(|params| {
+                Some(if params & 0x80 == 0 { 8 } else { 12 })
+            })]
         );
+        assert_eq!(fixed_lengths(&rom, &segments, &[RAM + 8]), [None]);
     }
 
     #[test]

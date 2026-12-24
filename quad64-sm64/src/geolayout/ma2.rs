@@ -43,7 +43,12 @@ pub(super) static PARSERS: [GeoParser; 11] = {
             translation: a.wide_vec3(4),
             angles: [0; 3],
         }),
-        P::custom("break_translation", 0x08, DISPLAY_LIST, translate),
+        P::custom(
+            "break_translation",
+            0x08,
+            Attachment::DisplayList(|_| true),
+            translate,
+        ),
         P::custom(
             "obj_node_translation_rotation",
             0x10,

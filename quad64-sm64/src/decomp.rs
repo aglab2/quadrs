@@ -2,7 +2,7 @@ use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat};
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{GEO_HANDLER_PREFIX, GeoFormat};
-use crate::handlers::{command_advances, command_lengths};
+use crate::handlers::{fixed_lengths, lengths_by_params};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
 use crate::levelscript::{LEVEL_HANDLER_PREFIX, LevelFormat};
 use crate::materials::{MaterialTables, find_material_tables};
@@ -311,23 +311,23 @@ impl DecompLayout {
         let (geo_handlers, geo) = match named(GEO_HANDLER_PREFIX, "branch_and_link") {
             Some(handlers) => {
                 let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
-                let advances = command_advances(rom, &engine, &addresses);
-                (addresses, GeoFormat::from_handlers(names, advances))
+                let lengths = lengths_by_params(rom, &engine, &addresses);
+                (addresses, GeoFormat::from_handlers(names, lengths))
             }
             None => {
                 let addresses = find_geo_handlers(&tables).to_vec();
-                let advances = command_advances(rom, &engine, &addresses);
-                (addresses, GeoFormat::from_advances(advances))
+                let lengths = lengths_by_params(rom, &engine, &addresses);
+                (addresses, GeoFormat::from_lengths(lengths))
             }
         };
         let behavior = match named(BEHAVIOR_HANDLER_PREFIX, "begin") {
             Some(handlers) => {
                 let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
-                BehaviorFormat::from_handlers(names, command_lengths(rom, &engine, &addresses))
+                BehaviorFormat::from_handlers(names, fixed_lengths(rom, &engine, &addresses))
             }
             None => {
                 let handlers = find_behavior_handlers(&tables, &geo_handlers).unwrap_or_default();
-                BehaviorFormat::from_lengths(command_lengths(rom, &engine, handlers))
+                BehaviorFormat::from_lengths(fixed_lengths(rom, &engine, handlers))
             }
         };
         let materials = find_material_tables(rom, geo.has_command("node_batch_display_list"));
@@ -418,7 +418,7 @@ mod tests {
                 },
                 microcode: Microcode::F3dex2,
                 format: ForkFormat {
-                    geo: GeoFormat::from_advances(Vec::new()),
+                    geo: GeoFormat::from_lengths(Vec::new()),
                     level: LevelFormat::hackersm64(),
                     behavior: BehaviorFormat::from_lengths(Vec::new()),
                 },
