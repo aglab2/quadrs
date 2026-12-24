@@ -61,7 +61,7 @@ See `docs/real-rom-testing.md` for how those checks work.
 
 ## Release
 
-The `Release` workflow tests, builds and zips the editor and the CLI for Linux and Windows. Every push to the main
+The `Release` workflow tests, builds and zips the editor for Linux and Windows. Every push to the main
 branch leaves the zips as workflow artifacts. Pushing a version tag also creates a GitHub release with them:
 
 ```bash
@@ -72,7 +72,7 @@ git push origin v0.1.0
 To build the same binaries locally:
 
 ```bash
-cargo build --locked --release -p quad64-app -p quad64-cli
+cargo build --locked --release -p quad64-app
 ```
 
 They are written to `target/release`.
