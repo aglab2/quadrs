@@ -11,6 +11,7 @@ pub mod dump_objects;
 pub mod editing;
 pub mod fast3d;
 pub mod geolayout;
+mod handlers;
 pub mod level;
 pub mod levelscript;
 pub mod materials;

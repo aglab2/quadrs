@@ -13,4 +13,4 @@
 - [x] ROMs whose map has no static functions use the known tables
 - [x] Real-ROM verification: `cargo test --test forks` compares the tables of all eight forks with their C sources
 
-Note: names do not tell whether native calls are packed into one word, so that is still counted from the scripts. Commands with an unknown behavior handler are assumed to be 4 bytes long. Geo commands are still told apart by the size of their table.
+Note: geo commands are still told apart by the size of their table. Lengths of behavior commands are read from code in ticket 37.

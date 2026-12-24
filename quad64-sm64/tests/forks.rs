@@ -1,7 +1,7 @@
 use quad64_sm64::{
-    BillboardFormat, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
-    GeoCommandSet, GeoSource, LEVEL_IDS, LevelObject, LoadedLevel, Microcode, ObjectKind,
-    RomFormat, RomSession, TextureCategory, levelscript::standard_level_commands,
+    BehaviorFormat, BillboardFormat, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat,
+    GeoCommandKind, GeoCommandSet, GeoSource, LEVEL_IDS, LevelObject, LoadedLevel, Microcode,
+    ObjectKind, RomFormat, RomSession, TextureCategory, levelscript::standard_level_commands,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -9,6 +9,15 @@ use std::path::PathBuf;
 const ENDING: u16 = 0x19;
 const UNNAMED_LEVEL_COMMANDS: [u8; 3] = [0x23, 0x29, 0x3C];
 const SHARED_LEVEL_COMMANDS: usize = 0x3F;
+const COMMANDS_WITHOUT_ADVANCE: [&str; 7] = [
+    "call",
+    "return",
+    "goto",
+    "end_loop",
+    "break",
+    "break_unused",
+    "deactivate",
+];
 const UNNAMED_GEO_COMMANDS: [u8; 3] = [0x09, 0x0F, 0x1C];
 
 struct Format {
@@ -84,6 +93,61 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
         let shared = SHARED_LEVEL_COMMANDS;
         assert!(format.level.names().take(shared).eq(&level[..shared]));
     }
+}
+
+fn without_static_names(rom: &[u8]) -> Vec<u8> {
+    let mut rom = rom.to_vec();
+    for prefix in [&b"bhv_cmd_"[..], b"level_cmd_"] {
+        let found: Vec<usize> = rom
+            .windows(prefix.len())
+            .enumerate()
+            .filter_map(|(at, w)| (w == prefix).then_some(at))
+            .collect();
+        for at in found {
+            rom[at] = b'_';
+        }
+    }
+    rom
+}
+
+fn check_behavior_lengths(fork: &Fork, rom: &[u8], behavior: &BehaviorFormat) {
+    let names: Vec<&str> = behavior.commands.names().collect();
+    let unread: Vec<&str> = std::iter::zip(&names, &behavior.lengths)
+        .filter_map(|(name, length)| length.is_none().then_some(*name))
+        .collect();
+    assert_eq!(unread, COMMANDS_WITHOUT_ADVANCE, "{}", fork.rom);
+    for opcode in 0..names.len() as u8 {
+        assert!(
+            behavior.commands.standard_opcode(opcode).is_some(),
+            "{}: {}",
+            fork.rom,
+            names[opcode as usize]
+        );
+    }
+
+    let nameless = DecompLayout::detect(&without_static_names(rom))
+        .unwrap()
+        .unwrap()
+        .format;
+    assert_eq!(nameless.level, standard_level_commands());
+    let guessed = nameless.behavior;
+    assert_eq!(guessed.has_packed_addresses, behavior.has_packed_addresses);
+    let mut unnamed = Vec::new();
+    for opcode in 0..guessed.commands.names().count() as u8 {
+        let name = names[opcode as usize];
+        assert_eq!(
+            guessed.command_length(opcode),
+            behavior.command_length(opcode),
+            "{}: {name}",
+            fork.rom
+        );
+        match guessed.commands.name(opcode) {
+            Some(guess) if name.starts_with("nop_") => assert!(guess.starts_with("nop_")),
+            Some(guess) => assert_eq!(guess, name, "{}: {opcode:02X}", fork.rom),
+            None => unnamed.push(name),
+        }
+    }
+    assert!(unnamed.iter().all(|name| *name == "randomize_object"));
 }
 
 fn rom_path(rom: &str) -> Option<PathBuf> {
@@ -176,10 +240,10 @@ fn check(fork: &Fork) {
     let Some(path) = rom_path(fork.rom) else {
         return;
     };
-    let layout = DecompLayout::detect(&std::fs::read(&path).unwrap())
-        .unwrap()
-        .unwrap();
+    let rom = std::fs::read(&path).unwrap();
+    let layout = DecompLayout::detect(&rom).unwrap().unwrap();
     check_format(fork, &layout.format);
+    check_behavior_lengths(fork, &rom, &layout.format.behavior);
     assert_eq!(layout.microcode, fork.microcode);
     assert_eq!(layout.presets.macro_count > 0, fork.has_macro_presets);
     assert_eq!(

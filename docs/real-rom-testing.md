@@ -66,6 +66,11 @@ crash screen, and the jump tables are the pointers to functions named `level_cmd
 them with `LevelScriptJumpTable` and `BehaviorCmdTable` in the fork's sources. The maps of `LDD` and `PJ74` have no
 static functions, so their tables are chosen from the known ones instead.
 
+Lengths of behavior commands come from the code of their handlers: `handlers.rs` follows every path and reads by how
+much `gCurBhvCommand` advances. This tells packed native calls from wide ones, picks the known table when the names are
+missing, and leaves a command unknown when its handler contradicts its name. The test also removes the names from every
+ROM and expects the same table.
+
 `DecompLayout::detect` finds these formats in the ROM itself. For every fork the test checks that all levels load
 without unknown display list commands or model errors, that all behaviors of placed objects parse, that the levels
 listed for the fork have a model as large as their collision, and that an edited object survives a save.

@@ -25,7 +25,17 @@ impl CommandTable {
     }
 
     pub fn name(&self, opcode: u8) -> Option<&str> {
-        Some(&self.commands.get(opcode as usize)?.name)
+        let command = self.commands.get(opcode as usize)?;
+        (!command.name.is_empty()).then_some(&command.name)
+    }
+
+    pub(crate) fn forget(&mut self, opcode: usize) {
+        self.commands[opcode].standard = None;
+    }
+
+    pub(crate) fn forget_name(&mut self, opcode: usize) {
+        self.forget(opcode);
+        self.commands[opcode].name.clear();
     }
 
     pub fn standard_opcode(&self, opcode: u8) -> Option<u8> {

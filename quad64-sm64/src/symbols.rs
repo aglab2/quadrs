@@ -74,12 +74,17 @@ impl<'a> SymbolMap<'a> {
             .find_map(|name| name.strip_prefix(prefix)?.split('.').next())
     }
 
-    pub fn jump_table(&self, code: &[u8], prefix: &str, first: &str) -> Option<Vec<&'a str>> {
+    pub fn jump_table(
+        &self,
+        code: &[u8],
+        prefix: &str,
+        first: &str,
+    ) -> Option<Vec<(u32, &'a str)>> {
         words(code, 0)
             .filter(|(_, w)| is_code_address(*w) && self.handler(*w, prefix) == Some(first))
             .map(|(at, _)| {
                 words(code, at)
-                    .map_while(|(_, w)| self.handler(w, prefix))
+                    .map_while(|(_, w)| Some((w, self.handler(w, prefix)?)))
                     .collect::<Vec<_>>()
             })
             .find(|table| table.len() >= MIN_JUMP_TABLE)
@@ -126,14 +131,11 @@ pub(crate) mod tests {
         rom.extend(encode(&symbols));
         let map = SymbolMap::find(&rom).unwrap();
         let want: Vec<String> = (0..0x38).map(|i| i.to_string()).collect();
-        assert_eq!(
-            map.jump_table(&rom[..code], "cmd_", "0").unwrap(),
-            want.iter().map(String::as_str).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            map.jump_table(&rom[..code], "cmd_", "1"),
-            Some(want[1..].iter().map(String::as_str).collect())
-        );
+        for first in 0..2 {
+            let table = map.jump_table(&rom[..code], "cmd_", &want[first]).unwrap();
+            assert_eq!(table[0].0, 0x8030_0000 + first as u32 * 8);
+            assert!(table.iter().map(|(_, name)| *name).eq(&want[first..]));
+        }
         assert_eq!(map.jump_table(&rom[..code], "bhv_", "0"), None);
     }
 

@@ -1421,7 +1421,7 @@ mod tests {
             billboard: BillboardFormat::Short,
             geo,
             level: standard_level_commands(),
-            behavior: BehaviorFormat::standard(false),
+            behavior: BehaviorFormat::from_lengths(Vec::new()),
         });
         banks
     }

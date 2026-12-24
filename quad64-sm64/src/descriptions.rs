@@ -982,7 +982,7 @@ mod tests {
                         billboard: BillboardFormat::Long,
                         geo: GeoCommandSet::LevelBatches,
                         level: standard_level_commands(),
-                        behavior: BehaviorFormat::standard(true),
+                        behavior: BehaviorFormat::from_lengths(Vec::new()),
                     }),
                 )
                 .describe(&bytes);

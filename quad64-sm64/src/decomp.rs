@@ -3,6 +3,7 @@ use crate::commands::CommandTable;
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{BillboardFormat, GeoCommandSet};
+use crate::handlers::command_lengths;
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
 use crate::levelscript::{LEVEL_HANDLER_PREFIX, level_commands, standard_level_commands};
 use crate::materials::{MaterialTables, find_material_tables};
@@ -30,9 +31,7 @@ const MIN_GEO_HANDLERS: usize = 0x21;
 const BATCH_GEO_HANDLERS: usize = 0x25;
 const LEVEL_BATCH_GEO_HANDLERS: usize = 0x30;
 const MAX_HANDLER_SPREAD: u32 = 0x2000;
-const FIRST_ORIGINAL_NOP: usize = 0x18;
 const MAX_HANDLER_GAP: u32 = 0x1000;
-const MAX_NOP_SIZE: u32 = 0x20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecompLayout {
@@ -241,15 +240,6 @@ fn is_one_file(handlers: &[u32]) -> bool {
     unique.len() + 1 >= handlers.len() && *last - *first < MAX_HANDLER_SPREAD
 }
 
-fn does_nothing(handlers: &[u32], opcode: usize) -> bool {
-    let start = handlers[opcode];
-    handlers
-        .iter()
-        .filter(|h| **h > start)
-        .min()
-        .is_some_and(|end| end - start <= MAX_NOP_SIZE)
-}
-
 fn find_behavior_handlers<'a>(tables: &'a [Vec<u32>], geo: &[u32]) -> Option<&'a [u32]> {
     let geo_start = *geo.iter().min()?;
     tables
@@ -276,31 +266,6 @@ fn geo_command_set(handlers: &[u32]) -> GeoCommandSet {
         LEVEL_BATCH_GEO_HANDLERS => GeoCommandSet::LevelBatches,
         BATCH_GEO_HANDLERS => GeoCommandSet::Batches,
         _ => GeoCommandSet::Standard,
-    }
-}
-
-fn has_packed_addresses(rom: &[u8]) -> bool {
-    const CALL_NATIVE: u32 = 0x0C00_0000;
-    const END_LOOP: u32 = 0x0900_0000;
-    let pairs = || words(rom, CODE_START).zip(words(rom, CODE_START + 4));
-    let wide = pairs()
-        .filter(|((_, a), (_, b))| *a == CALL_NATIVE && is_code_address(*b))
-        .count();
-    let packed = pairs()
-        .filter(|((_, a), (_, b))| {
-            a & 0xFF00_0000 == CALL_NATIVE
-                && is_code_address(0x8000_0000 | (a & 0x00FF_FFFF))
-                && *b == END_LOOP
-        })
-        .count();
-    wide <= packed
-}
-
-fn guess_behavior_format(is_packed: bool, handlers: Option<&[u32]>) -> BehaviorFormat {
-    if !is_packed && handlers.is_some_and(|t| does_nothing(t, FIRST_ORIGINAL_NOP)) {
-        BehaviorFormat::without_or_long(is_packed)
-    } else {
-        BehaviorFormat::standard(is_packed)
     }
 }
 
@@ -378,7 +343,17 @@ impl DecompLayout {
         let symbols = SymbolMap::find(rom);
         let code = &rom[..rom.len().min(MAX_CODE_END)];
         let named = |prefix, first| symbols.as_ref()?.jump_table(code, prefix, first);
-        let is_packed = has_packed_addresses(rom);
+        let engine = find_engine_segments(rom);
+        let behavior = match named(BEHAVIOR_HANDLER_PREFIX, "begin") {
+            Some(handlers) => {
+                let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
+                BehaviorFormat::from_handlers(names, command_lengths(rom, &engine, &addresses))
+            }
+            None => {
+                let handlers = find_behavior_handlers(&tables, geo_handlers).unwrap_or_default();
+                BehaviorFormat::from_lengths(command_lengths(rom, &engine, handlers))
+            }
+        };
         Ok(Some(Self {
             scripts,
             script_entry,
@@ -389,16 +364,12 @@ impl DecompLayout {
                 billboard: find_billboard_format(rom),
                 geo,
                 level: named(LEVEL_HANDLER_PREFIX, "load_and_execute")
-                    .map_or_else(standard_level_commands, level_commands),
-                behavior: match named(BEHAVIOR_HANDLER_PREFIX, "begin") {
-                    Some(handlers) => BehaviorFormat::from_handlers(is_packed, handlers),
-                    None => guess_behavior_format(
-                        is_packed,
-                        find_behavior_handlers(&tables, geo_handlers),
-                    ),
-                },
+                    .map_or_else(standard_level_commands, |handlers| {
+                        level_commands(handlers.into_iter().map(|(_, name)| name))
+                    }),
+                behavior,
             },
-            engine: find_engine_segments(rom),
+            engine,
             materials: find_material_tables(rom, geo),
         }))
     }
@@ -472,7 +443,7 @@ mod tests {
                     billboard: BillboardFormat::Long,
                     geo: GeoCommandSet::Standard,
                     level: standard_level_commands(),
-                    behavior: BehaviorFormat::standard(true),
+                    behavior: BehaviorFormat::from_lengths(Vec::new()),
                 },
                 engine: Vec::new(),
                 materials: MaterialTables::default(),

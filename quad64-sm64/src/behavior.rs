@@ -395,6 +395,7 @@ pub fn decode_behavior_command(bytes: &[u8]) -> Result<BehaviorCommandKind> {
 }
 
 pub(crate) const BEHAVIOR_HANDLER_PREFIX: &str = "bhv_cmd_";
+const UNKNOWN_LENGTH: usize = 4;
 const OR_LONG: u8 = 0x12;
 const BIT_CLEAR: u8 = 0x13;
 const ADD_INT_RAND_RSHIFT: u8 = 0x18;
@@ -464,42 +465,90 @@ pub(crate) const BEHAVIOR_HANDLERS: [&str; 0x3B] = [
     "nop_3",
 ];
 
+fn known_tables() -> [Vec<&'static str>; 3] {
+    let (before, after) = BEHAVIOR_HANDLERS[..CALL_INDEXED as usize].split_at(OR_LONG as usize);
+    let (random_and_nops, last) = after[2..].split_at(0x1B - BIT_CLEAR as usize - 1);
+    [
+        [before, after].concat(),
+        [before, &["bit_clear"], random_and_nops, &["nop_3"], last].concat(),
+        [before, &["or_long"], random_and_nops, &["nop_3"], last].concat(),
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BehaviorFormat {
     pub has_packed_addresses: bool,
     pub commands: CommandTable,
+    pub lengths: Vec<Option<usize>>,
 }
 
 impl BehaviorFormat {
     pub fn from_handlers<'a>(
-        has_packed_addresses: bool,
         handlers: impl IntoIterator<Item = &'a str>,
+        lengths: Vec<Option<usize>>,
     ) -> Self {
+        let mut format = Self::unchecked(handlers, lengths);
+        for opcode in format.contradictions() {
+            format.commands.forget(opcode);
+        }
+        format
+    }
+
+    pub fn from_lengths(lengths: Vec<Option<usize>>) -> Self {
+        let mut format = known_tables()
+            .into_iter()
+            .map(|handlers| Self::unchecked(handlers, lengths.clone()))
+            .min_by_key(|format| format.contradictions().len())
+            .expect("there are known tables");
+        for opcode in format.contradictions() {
+            format.commands.forget_name(opcode);
+        }
+        format
+    }
+
+    fn unchecked<'a>(
+        handlers: impl IntoIterator<Item = &'a str>,
+        lengths: Vec<Option<usize>>,
+    ) -> Self {
+        let commands = CommandTable::new(handlers, &BEHAVIOR_HANDLERS);
+        let call_native = commands.names().position(|name| name == "call_native");
+        let native_length = call_native.and_then(|opcode| *lengths.get(opcode)?);
         Self {
-            has_packed_addresses,
-            commands: CommandTable::new(handlers, &BEHAVIOR_HANDLERS),
+            has_packed_addresses: native_length != Some(8),
+            commands,
+            lengths,
         }
     }
 
-    pub fn standard(has_packed_addresses: bool) -> Self {
-        let handlers = &BEHAVIOR_HANDLERS[..CALL_INDEXED as usize];
-        Self::from_handlers(has_packed_addresses, handlers.iter().copied())
+    fn contradictions(&self) -> Vec<usize> {
+        let is_wrong = |opcode: usize, length: usize| {
+            let standard = self.commands.standard_opcode(opcode as u8);
+            standard.is_some_and(|s| self.standard_length(s) != length)
+        };
+        self.lengths
+            .iter()
+            .enumerate()
+            .filter_map(|(opcode, length)| is_wrong(opcode, (*length)?).then_some(opcode))
+            .collect()
     }
 
-    pub fn without_or_long(has_packed_addresses: bool) -> Self {
-        let (before, after) = BEHAVIOR_HANDLERS[..CALL_INDEXED as usize].split_at(OR_LONG as usize);
-        let (shifted, after) = after[1..].split_at(0x1A - OR_LONG as usize);
-        let handlers = [before, shifted, &["nop_3"], after].concat();
-        Self::from_handlers(has_packed_addresses, handlers)
+    fn standard_length(&self, standard: u8) -> usize {
+        match standard {
+            0x0C | 0x37 if self.has_packed_addresses => 0x04,
+            OR_LONG | 0x31 | 0x33 | 0x37 => 0x08,
+            BIT_CLEAR | CALL_INDEXED | RANDOMIZE_OBJECT | NOP_3 => 0x04,
+            0x14..=ADD_INT_RAND_RSHIFT => 0x08,
+            original => behavior_command_length(original),
+        }
     }
 
     pub fn command_length(&self, opcode: u8) -> usize {
         match self.commands.standard_opcode(opcode) {
-            Some(0x0C | 0x37) if self.has_packed_addresses => 0x04,
-            Some(OR_LONG | 0x31 | 0x33 | 0x37) => 0x08,
-            Some(BIT_CLEAR | CALL_INDEXED | RANDOMIZE_OBJECT | NOP_3) | None => 0x04,
-            Some(0x14..=ADD_INT_RAND_RSHIFT) => 0x08,
-            Some(original) => behavior_command_length(original),
+            Some(standard) => self.standard_length(standard),
+            None => {
+                let length = self.lengths.get(opcode as usize).copied().flatten();
+                length.unwrap_or(UNKNOWN_LENGTH)
+            }
         }
     }
 
@@ -843,7 +892,7 @@ mod tests {
     fn decomp_opcodes_are_shifted() {
         use BehaviorCommandKind as K;
         let decode = |raw: &[u8]| {
-            let format = BehaviorFormat::standard(true);
+            let format = BehaviorFormat::from_lengths(Vec::new());
             assert_eq!(format.command_length(raw[0]), raw.len());
             format.decode(raw).unwrap()
         };
@@ -875,38 +924,33 @@ mod tests {
         );
     }
 
+    fn known_lengths(table: usize, native: usize) -> Vec<Option<usize>> {
+        let mut lengths = vec![None; 0x38];
+        lengths[0x0C] = Some(native);
+        let format = BehaviorFormat::unchecked(known_tables()[table].iter().copied(), lengths);
+        (0..0x38)
+            .map(|op| Some(format.command_length(op)))
+            .collect()
+    }
+
     #[test]
-    fn forks_disagree_about_opcodes() {
+    fn handler_lengths_tell_forks_apart() {
         use BehaviorCommandKind as K;
         let native = K::CallNative {
             function: 0x8030_0102,
         };
-        for (packed, raw) in [
-            (false, &[0x0C, 0, 0, 0, 0x80, 0x30, 1, 2][..]),
-            (true, &[0x0C, 0x30, 1, 2]),
+        for (length, raw) in [
+            (8, &[0x0C, 0, 0, 0, 0x80, 0x30, 1, 2][..]),
+            (4, &[0x0C, 0x30, 1, 2]),
         ] {
-            for format in [
-                BehaviorFormat::standard(packed),
-                BehaviorFormat::without_or_long(packed),
-            ] {
-                assert_eq!(format.command_length(raw[0]), raw.len());
+            for (table, names) in known_tables().iter().enumerate() {
+                let format = BehaviorFormat::from_lengths(known_lengths(table, length));
+                assert!(format.commands.names().eq(names.iter().copied()));
+                assert_eq!(names.len(), 0x38);
+                assert_eq!(format.commands.name(0x1B), Some("set_model"));
+                assert_eq!(format.command_length(0x0C), raw.len());
                 assert_eq!(format.decode(raw).unwrap(), native);
             }
-        }
-        for (format, bit_clear) in [
-            (BehaviorFormat::without_or_long(false), 0x12),
-            (BehaviorFormat::standard(false), 0x13),
-        ] {
-            assert_eq!(format.command_length(bit_clear), 4);
-            assert_eq!(
-                format.decode(&[bit_clear, 1, 0, 2]).unwrap(),
-                K::BitClear { field: 1, value: 2 }
-            );
-            for opcode in bit_clear + 1..=bit_clear + 5 {
-                assert_eq!(format.command_length(opcode), 8, "{opcode:02X}");
-            }
-            assert_eq!(format.commands.name(0x1B), Some("set_model"));
-            assert_eq!(format.commands.names().count(), 0x38);
         }
     }
 
@@ -914,18 +958,36 @@ mod tests {
     fn commands_follow_their_handlers() {
         use BehaviorCommandKind as K;
         let format = BehaviorFormat::from_handlers(
-            true,
-            ["randomize_object", "made_up", "call_indexed", "begin"],
+            [
+                "randomize_object",
+                "made_up",
+                "call_indexed",
+                "begin",
+                "hide",
+            ],
+            vec![None, Some(12), None, Some(4), Some(8)],
         );
-        for (raw, want) in [
-            ([0, 0, 0, 0], K::RandomizeObject),
-            ([1, 0, 0, 0], K::Unknown { opcode: 1 }),
-            ([2, 0, 0, 7], K::CallIndexed { index: 7 }),
-            ([3, 4, 0, 0], K::Begin { obj_type: 4 }),
-            ([4, 0, 0, 0], K::Unknown { opcode: 4 }),
+        for (raw, length, want) in [
+            ([0, 0, 0, 0], 4, K::RandomizeObject),
+            ([1, 0, 0, 0], 12, K::Unknown { opcode: 1 }),
+            ([2, 0, 0, 7], 4, K::CallIndexed { index: 7 }),
+            ([3, 4, 0, 0], 4, K::Begin { obj_type: 4 }),
+            ([4, 0, 0, 0], 8, K::Unknown { opcode: 4 }),
+            ([5, 0, 0, 0], 4, K::Unknown { opcode: 5 }),
         ] {
-            assert_eq!(format.command_length(raw[0]), 4);
+            assert_eq!(format.command_length(raw[0]), length);
             assert_eq!(format.decode(&raw).unwrap(), want);
         }
+        assert_eq!(format.commands.name(4), Some("hide"));
+    }
+
+    #[test]
+    fn contradicted_guesses_are_dropped() {
+        let mut lengths = known_lengths(2, 4);
+        lengths[0x36] = Some(4);
+        let format = BehaviorFormat::from_lengths(lengths);
+        assert_eq!(format.commands.name(0x12), Some("or_long"));
+        assert_eq!(format.commands.name(0x36), None);
+        assert_eq!(format.command_length(0x36), 4);
     }
 }
