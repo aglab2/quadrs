@@ -1,5 +1,7 @@
+use crate::dialect::DisplayListKey;
 use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
+use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -94,6 +96,18 @@ pub enum GeoCommandKind {
     CullingRadius {
         radius: i16,
     },
+    CullingBox {
+        opcode: u8,
+        x: [i16; 2],
+        y: [i16; 2],
+        z: [i16; 2],
+    },
+    Coin {
+        opcode: u8,
+        layer: u8,
+        front: u32,
+        back: u32,
+    },
     Unknown {
         opcode: u8,
         data: Vec<u8>,
@@ -112,18 +126,67 @@ pub fn geo_command_length(opcode: u8) -> usize {
 }
 
 const ATTACHED_DISPLAY_LIST: u8 = 0x80;
-const LAYER_MASK: u8 = 0x0F;
+const COMPACT_LAYER_MASK: u8 = 0x0F;
+const LAYER_MASK: u8 = 0x7F;
+const SHORT_BILLBOARD_LENGTH: usize = 0x08;
+const LONG_BILLBOARD_LENGTH: usize = 0x10;
+const COIN_LENGTH: usize = 0x0C;
+const CULLING_BOX_LENGTH: usize = 0x10;
 
-pub fn decomp_geo_command_length(opcode: u8, params: u8) -> usize {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BillboardFormat {
+    Short,
+    Long,
+}
+
+fn is_segmented_at(bytes: &[u8], at: usize) -> bool {
+    trailing_address(bytes, at).is_some_and(|a| (0x01..0x20).contains(&(a >> 24)))
+}
+
+fn is_coin(bytes: &[u8]) -> bool {
+    is_segmented_at(bytes, 4) && is_segmented_at(bytes, 8)
+}
+
+pub(crate) fn compact_layout(bytes: &[u8]) -> u8 {
+    let params = bytes.get(1).copied().unwrap_or(0);
+    let layout = (params & 0x70) >> 4;
+    let compact_end = if layout < 3 { 8 } else { 4 };
+    let is_large_layer = params & ATTACHED_DISPLAY_LIST != 0
+        && !is_segmented_at(bytes, compact_end)
+        && is_segmented_at(bytes, 16);
+    if is_large_layer { 0 } else { layout }
+}
+
+fn decomp_layer(bytes: &[u8]) -> u8 {
+    let mask = if bytes[0] == 0x10 && compact_layout(bytes) != 0 {
+        COMPACT_LAYER_MASK
+    } else {
+        LAYER_MASK
+    };
+    bytes.get(1).copied().unwrap_or(0) & mask
+}
+
+pub fn decomp_geo_command_length(bytes: &[u8], billboard: BillboardFormat) -> usize {
+    let (opcode, params) = (bytes[0], bytes.get(1).copied().unwrap_or(0));
     let base = match opcode {
         0x0A => return if params == 0 { 0x08 } else { 0x0C },
-        0x10 => match (params & 0x70) >> 4 {
+        0x10 => match compact_layout(bytes) {
             0 => 0x10,
             1 | 2 => 0x08,
             _ => 0x04,
         },
         0x11 | 0x12 | 0x1D => 0x08,
-        0x14 => 0x10,
+        0x14 => match billboard {
+            BillboardFormat::Short => SHORT_BILLBOARD_LENGTH,
+            BillboardFormat::Long => LONG_BILLBOARD_LENGTH,
+        },
+        0x21 | 0x22 => {
+            return if is_coin(bytes) {
+                COIN_LENGTH
+            } else {
+                CULLING_BOX_LENGTH
+            };
+        }
         _ => return geo_command_length(opcode),
     };
     if params & ATTACHED_DISPLAY_LIST != 0 {
@@ -171,6 +234,7 @@ impl GeoCommandKind {
             Nop1E => 0x1E,
             Nop1F => 0x1F,
             CullingRadius { .. } => 0x20,
+            CullingBox { opcode, .. } | Coin { opcode, .. } => *opcode,
             Unknown { opcode, .. } => *opcode,
         }
     }
@@ -185,6 +249,11 @@ impl GeoCommandKind {
             | GeoCommandKind::DisplayList {
                 layer,
                 display_list,
+            }
+            | GeoCommandKind::Coin {
+                layer,
+                front: display_list,
+                ..
             } => Some((*layer, *display_list)),
             _ => None,
         }
@@ -193,13 +262,18 @@ impl GeoCommandKind {
     fn decode_decomp(cmd: &[u8]) -> Self {
         use GeoCommandKind::*;
         let (opcode, params) = (cmd[0], cmd.get(1).copied().unwrap_or(0));
-        if cmd.len() < decomp_geo_command_length(opcode, params) {
+        let billboard = if cmd.len() < LONG_BILLBOARD_LENGTH {
+            BillboardFormat::Short
+        } else {
+            BillboardFormat::Long
+        };
+        if cmd.len() < decomp_geo_command_length(cmd, billboard) {
             return Unknown {
                 opcode,
                 data: cmd[1..].to_vec(),
             };
         }
-        let layer = params & LAYER_MASK;
+        let layer = decomp_layer(cmd);
         let i16_at = |o: usize| i16::from_be_bytes([cmd[o], cmd[o + 1]]);
         let vec3 = |o: usize| [i16_at(o), i16_at(o + 2), i16_at(o + 4)];
         match opcode {
@@ -209,7 +283,7 @@ impl GeoCommandKind {
                 far: i16_at(6),
                 function: trailing_address(cmd, 8).unwrap_or(0),
             },
-            0x10 => match (params & 0x70) >> 4 {
+            0x10 => match compact_layout(cmd) {
                 0 => TranslateRotate {
                     layer,
                     translation: vec3(4),
@@ -238,18 +312,40 @@ impl GeoCommandKind {
             },
             0x14 => Billboard {
                 layer,
-                translation: vec3(4),
+                translation: match billboard {
+                    BillboardFormat::Short => vec3(2),
+                    BillboardFormat::Long => vec3(4),
+                },
+            },
+            0x21 | 0x22 if is_coin(cmd) => Coin {
+                opcode,
+                layer: params,
+                front: trailing_address(cmd, 4).unwrap_or(0),
+                back: trailing_address(cmd, 8).unwrap_or(0),
+            },
+            0x21 | 0x22 => CullingBox {
+                opcode,
+                x: [i16_at(4), i16_at(6)],
+                y: [i16_at(8), i16_at(10)],
+                z: [i16_at(12), i16_at(14)],
             },
             _ => Self::decode(cmd),
         }
     }
 
-    pub(crate) fn translation(&self) -> Option<[i16; 3]> {
+    pub(crate) fn transform(&self) -> Transform {
         match self {
-            Self::TranslateRotate { translation, .. }
-            | Self::Translate { translation, .. }
-            | Self::Billboard { translation, .. } => Some(*translation),
-            _ => None,
+            Self::TranslateRotate {
+                translation,
+                rotation,
+                ..
+            } => Transform::rotate_translate(*rotation, *translation),
+            Self::Rotate { rotation, .. } => Transform::rotate_translate(*rotation, [0; 3]),
+            Self::Translate { translation, .. }
+            | Self::Billboard { translation, .. }
+            | Self::DisplayListWithOffset { translation, .. } => Transform::translate(*translation),
+            Self::Scale { scale, .. } => Transform::scale(*scale as f32 / DEFAULT_SCALE as f32),
+            _ => Transform::default(),
         }
     }
 
@@ -391,7 +487,7 @@ impl GeoCommand {
 
     pub fn display_list(&self) -> Option<(u8, u32)> {
         self.attached_display_list
-            .map(|address| (self.raw[1] & LAYER_MASK, address))
+            .map(|address| (decomp_layer(&self.raw), address))
             .or_else(|| self.kind.display_list())
     }
 
@@ -408,12 +504,14 @@ pub struct GeoLayoutNode {
     pub children: Vec<GeoLayoutNode>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GeoDisplayList {
     pub address: u32,
     pub layer: u8,
     pub offset: [i32; 3],
     pub scale: u32,
+    #[serde(default)]
+    pub transform: Option<Transform>,
     pub first_use: bool,
     pub command_address: u32,
 }
@@ -424,7 +522,7 @@ impl GeoDisplayList {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GeoLayout {
     pub entry: u32,
     pub area: Option<u8>,
@@ -471,9 +569,9 @@ pub fn parse_geo_layout_partial(
         area,
         stack: vec![NodeState::default()],
         builder_offset: [0; 3],
-        child_offset: [0; 3],
+        node_transform: None,
         scale: DEFAULT_SCALE,
-        seen_offsets: Vec::new(),
+        seen: Vec::new(),
         display_lists: Vec::new(),
         depth: 0,
     };
@@ -494,6 +592,7 @@ pub fn parse_geo_layout_partial(
 #[derive(Default)]
 struct NodeState {
     offset: [i32; 3],
+    transform: Transform,
     call_switch: bool,
 }
 
@@ -502,9 +601,9 @@ struct GeoWalker<'a> {
     area: Option<u8>,
     stack: Vec<NodeState>,
     builder_offset: [i32; 3],
-    child_offset: [i32; 3],
+    node_transform: Option<Transform>,
     scale: u32,
-    seen_offsets: Vec<(u32, [i32; 3])>,
+    seen: Vec<DisplayListKey>,
     display_lists: Vec<GeoDisplayList>,
     depth: usize,
 }
@@ -528,11 +627,11 @@ impl GeoWalker<'_> {
         let key = self
             .banks
             .dialect()
-            .display_list_key(address, self.builder_offset);
-        if self.seen_offsets.contains(&key) {
+            .display_list_key(address, self.node_transform);
+        if self.seen.contains(&key) {
             false
         } else {
-            self.seen_offsets.push(key);
+            self.seen.push(key);
             true
         }
     }
@@ -544,6 +643,7 @@ impl GeoWalker<'_> {
             layer,
             offset: self.builder_offset,
             scale: self.scale,
+            transform: self.node_transform,
             first_use,
             command_address,
         });
@@ -579,15 +679,18 @@ impl GeoWalker<'_> {
         let dialect = self.banks.dialect();
         loop {
             let o = *off as usize;
-            let opcode = *data.get(o).ok_or(Quad64CoreError::OutOfBounds {
+            data.get(o).ok_or(Quad64CoreError::OutOfBounds {
                 offset: o,
                 len: data.len(),
             })?;
-            let params = data.get(o + 1).copied().unwrap_or(0);
-            let len = dialect.geo_command_length(opcode, params);
+            let len = dialect.geo_command_length(&data[o..]);
             let bytes = &data[o..(o + len).min(data.len())];
             let command = dialect.parse_geo_command(bytes)?;
-            let node_offset = std::mem::take(&mut self.child_offset);
+            let parent = self.stack.last().unwrap().transform;
+            let previous = self.node_transform.unwrap_or(parent);
+            self.node_transform = dialect
+                .geo_transform(&command.kind)
+                .map(|local| parent.then_local(&local));
             let seg_address = (seg as u32) << 24 | *off;
             let rom_address = self.banks.resolve_parts(seg, *off, self.area).ok();
             let mut children = Vec::new();
@@ -616,7 +719,7 @@ impl GeoWalker<'_> {
                 }
                 GeoCommandKind::End | GeoCommandKind::Return => end = true,
                 GeoCommandKind::OpenNode => self.stack.push(NodeState {
-                    offset: node_offset,
+                    transform: previous,
                     ..NodeState::default()
                 }),
                 GeoCommandKind::CloseNode => {
@@ -646,6 +749,11 @@ impl GeoWalker<'_> {
                 GeoCommandKind::DisplayList {
                     layer,
                     display_list,
+                }
+                | GeoCommandKind::Coin {
+                    layer,
+                    front: display_list,
+                    ..
                 } => {
                     if display_list >> 24 <= 0x20 {
                         self.builder_offset = self.total_offset();
@@ -674,10 +782,9 @@ impl GeoWalker<'_> {
                 },
                 _ => {}
             }
-            self.child_offset = widen(dialect.geo_child_offset(&command.kind));
             if let Some(address) = command.attached_display_list {
-                self.builder_offset = add3(self.child_offset, self.total_offset());
-                self.record(bytes[1] & LAYER_MASK, address, seg_address);
+                self.builder_offset = self.total_offset();
+                self.record(decomp_layer(bytes), address, seg_address);
             }
             out.push(GeoLayoutNode {
                 seg_address,
@@ -699,7 +806,7 @@ pub enum GeoSource {
     Model(u16),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LevelGeoLayout {
     pub source: GeoSource,
     pub layout: GeoLayout,
@@ -993,6 +1100,62 @@ mod tests {
         assert!(layout.nodes.is_empty());
     }
 
+    fn decomp_banks(billboard: BillboardFormat, script: &str) -> SegmentBanks {
+        let mut banks = banks_with(0x0E, 0, bytes(script));
+        banks.set_decomp_for_tests(billboard);
+        banks
+    }
+
+    #[test]
+    fn decomp_nodes_transform_their_children() {
+        let banks = decomp_banks(
+            BillboardFormat::Short,
+            "0B000000 04000000
+             1281005A 00000000 07000000
+             11000064 00000000
+             04000000
+             1200005A 00000000
+             04000000
+             15010000 07000100
+             05000000
+             05000000
+             15010000 07000200
+             05000000 01000000",
+        );
+        let layout = parse_geo_layout(&banks, 0x0E00_0000, None).unwrap();
+        let points: Vec<[f32; 3]> = layout
+            .display_lists
+            .iter()
+            .map(|d| d.transform.unwrap().apply([0.0, 0.0, 1.0]).map(f32::round))
+            .collect();
+        assert_eq!(
+            points,
+            [[0.0, -1.0, 0.0], [100.0, -1.0, 0.0], [0.0, 0.0, 1.0]]
+        );
+    }
+
+    #[test]
+    fn decomp_forks_have_short_billboards_large_layers_and_coins() {
+        let banks = decomp_banks(
+            BillboardFormat::Short,
+            "14000000 00000000 04000000
+             10910000 00010002 0003005A 00000000 07000000
+             05000000
+             210C0000 07000100 07000200
+             21000000 FFF60014 FFF60014 FFF60014
+             01000000",
+        );
+        let layout = parse_geo_layout(&banks, 0x0E00_0000, None).unwrap();
+        let ops: Vec<u8> = layout.nodes.iter().map(|n| n.command.opcode()).collect();
+        assert_eq!(ops, [0x14, 0x04, 0x10, 0x05, 0x21, 0x21, 0x01]);
+        let lists: Vec<_> = layout
+            .display_lists
+            .iter()
+            .map(|d| (d.layer, d.address))
+            .collect();
+        assert_eq!(lists, [(0x11, 0x0700_0000), (0x0C, 0x0700_0100)]);
+    }
+
     #[test]
     fn decomp_commands_carry_display_lists() {
         type Case<'a> = (&'a [u8], usize, Option<(u8, u32)>);
@@ -1016,7 +1179,7 @@ mod tests {
             (&[0x0A, 0, 0, 45, 0, 1, 0, 2], 8, None),
         ];
         for (raw, len, display_list) in cases {
-            assert_eq!(decomp_geo_command_length(raw[0], raw[1]), len);
+            assert_eq!(decomp_geo_command_length(raw, BillboardFormat::Long), len);
             assert_eq!(
                 GeoCommand::parse_decomp(raw).unwrap().display_list(),
                 display_list

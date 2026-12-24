@@ -6,19 +6,22 @@ use crate::collision::CollisionTriangles;
 use crate::descriptions::{
     decomp_level_text, describe_decomp_geo_command, group_command_bytes_losslessly,
 };
-use crate::geolayout::{GeoCommand, GeoCommandKind, decomp_geo_command_length};
+use crate::geolayout::{BillboardFormat, GeoCommand, GeoCommandKind, decomp_geo_command_length};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
 use crate::service::ScriptKind;
+use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 
 const END_CAKE_LEVEL: u16 = 0x19;
 const SKYBOX_TABLE_COLUMNS: usize = 10;
 
 #[derive(Debug, Clone, Copy)]
-pub struct HackerSm64;
+pub struct HackerSm64 {
+    pub billboard: BillboardFormat,
+}
 
 impl Dialect for HackerSm64 {
     fn model_id(&self, model: u16) -> u16 {
@@ -39,8 +42,8 @@ impl Dialect for HackerSm64 {
         decomp_level_text(bytes)
     }
 
-    fn geo_command_length(&self, opcode: u8, params: u8) -> usize {
-        decomp_geo_command_length(opcode, params)
+    fn geo_command_length(&self, bytes: &[u8]) -> usize {
+        decomp_geo_command_length(bytes, self.billboard)
     }
 
     fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand> {
@@ -60,12 +63,12 @@ impl Dialect for HackerSm64 {
         Ok(store_return == 0)
     }
 
-    fn geo_child_offset(&self, kind: &GeoCommandKind) -> [i16; 3] {
-        kind.translation().unwrap_or_default()
+    fn geo_transform(&self, kind: &GeoCommandKind) -> Option<Transform> {
+        Some(kind.transform())
     }
 
-    fn display_list_key(&self, address: u32, offset: [i32; 3]) -> DisplayListKey {
-        (address, offset)
+    fn display_list_key(&self, address: u32, transform: Option<Transform>) -> DisplayListKey {
+        (address, transform)
     }
 
     fn behavior_command_length(&self, opcode: u8) -> usize {

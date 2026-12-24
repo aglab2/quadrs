@@ -2,6 +2,7 @@ use crate::geolayout::{GeoLayout, parse_geo_layout_partial};
 use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
 use crate::texture::{TextureFormat, decode_texture, format_to_string};
+use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -799,6 +800,7 @@ pub struct ModelTexture {
     pub format: Option<u8>,
     pub width: u32,
     pub height: u32,
+    pub tile: [u32; 2],
     pub rgba: Vec<u8>,
     pub wrap_s: TextureWrap,
     pub wrap_t: TextureWrap,
@@ -816,6 +818,7 @@ impl ModelTexture {
             format: None,
             width: 1,
             height: 1,
+            tile: [1, 1],
             rgba: vec![r, g, b, a],
             wrap_s,
             wrap_t,
@@ -895,6 +898,7 @@ struct TempMaterial {
     tex_scale: [f32; 2],
     wrap_s: TextureWrap,
     wrap_t: TextureWrap,
+    masks: [u8; 2],
     palette: [u16; 256],
 }
 
@@ -910,6 +914,7 @@ impl Default for TempMaterial {
             tex_scale: [1.0, 1.0],
             wrap_s: TextureWrap::Repeat,
             wrap_t: TextureWrap::Repeat,
+            masks: [0; 2],
             palette: [0; 256],
         }
     }
@@ -939,6 +944,7 @@ struct TempMesh {
 pub struct ModelBuilder {
     pub offset: [f32; 3],
     pub scale: f32,
+    pub transform: Option<Transform>,
     pub layer: u8,
     processing_texture: bool,
     current_material: Option<usize>,
@@ -953,6 +959,7 @@ impl Default for ModelBuilder {
         Self {
             offset: [0.0; 3],
             scale: 1.0,
+            transform: None,
             layer: DISPLAY_LIST_MODEL_LAYER,
             processing_texture: false,
             current_material: None,
@@ -1133,6 +1140,7 @@ impl ModelBuilder {
                 if params != 0x0700_0000 {
                     if raw[4] == 0 {
                         st.material.format = format;
+                        st.material.masks = [(params >> 4) as u8 & 0xF, (params >> 14) as u8 & 0xF];
                     }
                     st.material.wrap_t = TextureWrap::from_flag((raw[5] >> 2) & 0x2);
                     st.material.wrap_s = TextureWrap::from_flag(raw[6] & 0x2);
@@ -1202,6 +1210,9 @@ impl ModelBuilder {
         ];
         if self.scale != 1.0 {
             p = p.map(|c| c * self.scale);
+        }
+        if let Some(transform) = &self.transform {
+            p = transform.apply(pos);
         }
         let i = match self.current_material {
             Some(i) => i,
@@ -1273,8 +1284,15 @@ impl ModelBuilder {
     }
 }
 
+fn stored_size(tile: u16, mask: u8) -> usize {
+    match mask {
+        0 => tile as usize,
+        mask => (tile as usize).min(1 << mask),
+    }
+}
+
 fn decode_material(banks: &SegmentBanks, m: &TempMaterial, area: Option<u8>) -> ModelTexture {
-    let (w, h) = (m.w as usize, m.h as usize);
+    let (w, h) = (stored_size(m.w, m.masks[0]), stored_size(m.h, m.masks[1]));
     let size = w * h * 4;
     let (seg, off) = split_segmented(m.seg_off);
     let data = match banks.data(seg, area) {
@@ -1288,6 +1306,7 @@ fn decode_material(banks: &SegmentBanks, m: &TempMaterial, area: Option<u8>) -> 
         format: Some(m.format),
         width: w as u32,
         height: h as u32,
+        tile: [m.w as u32, m.h as u32],
         rgba,
         wrap_s: m.wrap_s,
         wrap_t: m.wrap_t,
@@ -1370,6 +1389,8 @@ pub struct ModelDisplayList {
     pub layer: u8,
     pub offset: [i32; 3],
     pub scale: u32,
+    #[serde(default)]
+    pub transform: Option<Transform>,
     pub display_list: DisplayList,
 }
 
@@ -1411,6 +1432,7 @@ pub fn build_geo_model(
     for d in layout.display_lists.iter().filter(|d| d.first_use) {
         builder.offset = d.offset.map(|c| c as f32);
         builder.scale = d.scale_factor();
+        builder.transform = d.transform;
         builder.layer = d.layer;
         let dl = parse_display_list(banks, d.address, layout.area);
         let res = builder.add_display_list(banks, state, &dl);
@@ -1418,6 +1440,7 @@ pub fn build_geo_model(
             layer: d.layer,
             offset: d.offset,
             scale: d.scale,
+            transform: d.transform,
             display_list: dl,
         });
         if let Err(e) = res {
@@ -1443,6 +1466,7 @@ pub fn build_display_list_model(
             layer: DISPLAY_LIST_MODEL_LAYER,
             offset: [0; 3],
             scale: 0x10000,
+            transform: None,
             display_list: dl,
         },
         err,
@@ -1697,7 +1721,7 @@ mod tests {
              B6000000 00020000
              F3000000 073FF100
              E7000000 00000000
-             F5101000 00090200
+             F5101000 00094250
              F2000000 0007C07C
              04300040 07000100
              BF000000 00000A14
@@ -1814,6 +1838,21 @@ mod tests {
         assert_eq!(model.meshes_for_layer(4).count(), 1);
         assert_eq!(model.meshes_for_layer(1).count(), 0);
         assert_eq!(model.textures().count(), 1);
+    }
+
+    #[test]
+    fn tiles_larger_than_their_mask_keep_the_stored_size() {
+        let material = TempMaterial {
+            w: 125,
+            h: 32,
+            seg_off: 0x0700_0200,
+            masks: [5, 0],
+            ..TempMaterial::default()
+        };
+        let texture = decode_material(&fixture(), &material, None);
+        assert_eq!((texture.width, texture.height), (32, 32));
+        assert_eq!(texture.tile, [125, 32]);
+        assert_eq!(texture.rgba.len(), 32 * 32 * 4);
     }
 
     #[test]

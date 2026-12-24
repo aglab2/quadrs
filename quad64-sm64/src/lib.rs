@@ -17,6 +17,7 @@ pub mod rom;
 pub mod segments;
 pub mod service;
 pub mod texture;
+pub mod transform;
 pub mod warps;
 
 pub use assembly::{JalCall, find_jals_in_function};
@@ -52,8 +53,8 @@ pub use fast3d::{
     parse_display_list, parse_level_models,
 };
 pub use geolayout::{
-    GeoCommand, GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode, GeoSource,
-    LevelGeoLayout, decomp_geo_command_length, geo_command_length, parse_geo_layout,
+    BillboardFormat, GeoCommand, GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode,
+    GeoSource, LevelGeoLayout, decomp_geo_command_length, geo_command_length, parse_geo_layout,
     parse_geo_layout_partial, parse_level_geo_layouts,
 };
 pub use level::{
@@ -87,6 +88,7 @@ pub use texture::{
     TextureFormat, bits_for_format_byte, decode_texture, encode_ci, encode_texture,
     format_to_string,
 };
+pub use transform::Transform;
 pub use warps::{
     AreaWarps, InstantWarp, PaintingWarp, Warp, parse_level_warps, parse_level_warps_with,
     warps_from_script,

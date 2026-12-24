@@ -73,18 +73,48 @@ fn edges(triangles: &[u32]) -> Vec<u32> {
         .collect()
 }
 
+fn shown_size(t: &ModelTexture) -> [u32; 2] {
+    let axis = |stored: u32, tile: u32, wrap| {
+        if wrap == TextureWrap::ClampToEdge {
+            stored.max(tile)
+        } else {
+            stored
+        }
+    };
+    [
+        axis(t.width, t.tile[0], t.wrap_s),
+        axis(t.height, t.tile[1], t.wrap_t),
+    ]
+}
+
 fn texture(t: &ModelTexture) -> Option<SceneTexture> {
     let expected = t.width as usize * t.height as usize * 4;
-    (expected > 0 && t.rgba.len() == expected).then(|| SceneTexture {
-        width: t.width,
-        height: t.height,
-        rgba: t.rgba.clone(),
+    if expected == 0 || t.rgba.len() != expected {
+        return None;
+    }
+    let [width, height] = shown_size(t);
+    let rgba = if [width, height] == [t.width, t.height] {
+        t.rgba.clone()
+    } else {
+        let texel = |x, y| ((y % t.height * t.width + x % t.width) * 4) as usize;
+        (0..height)
+            .flat_map(|y| (0..width).map(move |x| texel(x, y)))
+            .flat_map(|at| t.rgba[at..at + 4].iter().copied())
+            .collect()
+    };
+    Some(SceneTexture {
+        width,
+        height,
+        rgba,
         wrap: [t.wrap_s, t.wrap_t],
     })
 }
 
 impl SceneMesh {
     fn from_mesh(mesh: &Mesh) -> Self {
+        let shown = shown_size(&mesh.texture);
+        let stored = [mesh.texture.width, mesh.texture.height];
+        let uv_scale = [0, 1].map(|i| stored[i] as f32 / shown[i].max(1) as f32);
         let vertices = mesh
             .positions
             .iter()
@@ -92,7 +122,7 @@ impl SceneMesh {
             .zip(&mesh.colors)
             .map(|((position, uv), color)| Vertex {
                 position: *position,
-                uv: *uv,
+                uv: [uv[0] * uv_scale[0], uv[1] * uv_scale[1]],
                 color: *color,
             })
             .collect();
@@ -249,5 +279,39 @@ impl Scene {
         }
         let index = *self.objects.get(&model_id)?;
         Some((index, self.models.get(index)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamped_tiles_repeat_the_stored_texture_up_to_the_tile_edge() {
+        let mesh = |wrap| Mesh {
+            texture: ModelTexture {
+                address: 0x0700_0000,
+                format: Some(0x10),
+                width: 2,
+                height: 1,
+                tile: [5, 1],
+                rgba: vec![1, 1, 1, 1, 2, 2, 2, 2],
+                wrap_s: wrap,
+                wrap_t: TextureWrap::Repeat,
+            },
+            positions: vec![[0.0; 3]],
+            tex_coords: vec![[2.5, 1.0]],
+            colors: vec![[1.0; 4]],
+            indices: vec![0; 3],
+            triangle_layers: vec![1],
+        };
+        let clamped = SceneMesh::from_mesh(&mesh(TextureWrap::ClampToEdge));
+        let texture = clamped.texture.unwrap();
+        let columns: Vec<u8> = texture.rgba.iter().step_by(4).copied().collect();
+        assert_eq!(columns, [1, 2, 1, 2, 1]);
+        assert_eq!(clamped.vertices[0].uv, [1.0, 1.0]);
+        let repeated = SceneMesh::from_mesh(&mesh(TextureWrap::Repeat));
+        assert_eq!(repeated.texture.unwrap().width, 2);
+        assert_eq!(repeated.vertices[0].uv, [2.5, 1.0]);
     }
 }

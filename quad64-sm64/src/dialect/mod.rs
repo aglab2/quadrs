@@ -12,10 +12,11 @@ use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
 use crate::service::ScriptKind;
+use crate::transform::Transform;
 use quad64_core::Result;
 use std::fmt::Debug;
 
-pub type DisplayListKey = (u32, [i32; 3]);
+pub type DisplayListKey = (u32, Option<Transform>);
 
 #[derive(Debug, Clone, Copy)]
 pub struct SkyTilePosition {
@@ -31,7 +32,7 @@ pub trait Dialect: Debug + Sync {
     fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand>;
     fn level_command_text(&self, bytes: &[u8]) -> Option<String>;
 
-    fn geo_command_length(&self, opcode: u8, params: u8) -> usize;
+    fn geo_command_length(&self, bytes: &[u8]) -> usize;
     fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand>;
     fn describe_geo_command(&self, command: &GeoCommand) -> String;
     fn geo_branch_ends(
@@ -40,8 +41,8 @@ pub trait Dialect: Debug + Sync {
         in_switch: bool,
         next_opcode: &dyn Fn() -> Result<u8>,
     ) -> Result<bool>;
-    fn geo_child_offset(&self, kind: &GeoCommandKind) -> [i16; 3];
-    fn display_list_key(&self, address: u32, offset: [i32; 3]) -> DisplayListKey;
+    fn geo_transform(&self, kind: &GeoCommandKind) -> Option<Transform>;
+    fn display_list_key(&self, address: u32, transform: Option<Transform>) -> DisplayListKey;
 
     fn behavior_command_length(&self, opcode: u8) -> usize;
     fn parse_behavior_command(&self, bytes: &[u8]) -> Result<BehaviorCommandKind>;

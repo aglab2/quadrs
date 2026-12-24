@@ -8,6 +8,7 @@ use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
 use crate::service::{SKYBOX_TILE_BYTES, ScriptKind};
+use crate::transform::Transform;
 use quad64_core::Result;
 
 const SPECIAL_PRESET_SIZE: usize = 8;
@@ -33,8 +34,8 @@ impl Dialect for Vanilla {
         None
     }
 
-    fn geo_command_length(&self, opcode: u8, _params: u8) -> usize {
-        geo_command_length(opcode)
+    fn geo_command_length(&self, bytes: &[u8]) -> usize {
+        geo_command_length(bytes[0])
     }
 
     fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand> {
@@ -54,12 +55,12 @@ impl Dialect for Vanilla {
         Ok(store_return == 0x01 && !in_switch && !matches!(next_opcode()?, 0x02 | 0x05))
     }
 
-    fn geo_child_offset(&self, _kind: &GeoCommandKind) -> [i16; 3] {
-        [0; 3]
+    fn geo_transform(&self, _kind: &GeoCommandKind) -> Option<Transform> {
+        None
     }
 
-    fn display_list_key(&self, address: u32, _offset: [i32; 3]) -> DisplayListKey {
-        (address & 0x00FF_FFFF, [0; 3])
+    fn display_list_key(&self, address: u32, _transform: Option<Transform>) -> DisplayListKey {
+        (address & 0x00FF_FFFF, None)
     }
 
     fn behavior_command_length(&self, opcode: u8) -> usize {

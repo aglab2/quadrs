@@ -1,5 +1,6 @@
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
+use crate::geolayout::BillboardFormat;
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeSet;
@@ -23,6 +24,7 @@ pub struct DecompLayout {
     pub segment_02: (u32, u32),
     pub presets: PresetTables,
     pub microcode: Microcode,
+    pub billboard: BillboardFormat,
 }
 
 fn words(rom: &[u8], start: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
@@ -175,6 +177,29 @@ fn find_microcode(rom: &[u8]) -> Result<Microcode> {
     }
 }
 
+fn find_billboard_format(rom: &[u8]) -> BillboardFormat {
+    const BILLBOARD: [u32; 2] = [0x1400_0000, 0];
+    const OPEN_NODE: u32 = 0x0400_0000;
+    let words = rom.as_chunks::<4>().0;
+    let at = |i: usize| words.get(i).map(|b| u32::from_be_bytes(*b));
+    let (mut short, mut long) = (0, 0);
+    for i in 0..words.len() {
+        if [at(i), at(i + 1)] != BILLBOARD.map(Some) {
+            continue;
+        }
+        if at(i + 2) == Some(OPEN_NODE) {
+            short += 1;
+        } else if [at(i + 2), at(i + 3), at(i + 4)] == [Some(0), Some(0), Some(OPEN_NODE)] {
+            long += 1;
+        }
+    }
+    if short > long {
+        BillboardFormat::Short
+    } else {
+        BillboardFormat::Long
+    }
+}
+
 impl DecompLayout {
     pub fn detect(rom: &[u8]) -> Result<Option<Self>> {
         let Some((scripts, script_entry)) = find_scripts(rom) else {
@@ -197,6 +222,7 @@ impl DecompLayout {
             segment_02,
             presets,
             microcode: find_microcode(rom)?,
+            billboard: find_billboard_format(rom),
         }))
     }
 }
@@ -265,8 +291,19 @@ mod tests {
                     special_table: 0x6000,
                 },
                 microcode: Microcode::F3dex2,
+                billboard: BillboardFormat::Long,
             })
         );
+    }
+
+    #[test]
+    fn tells_billboard_formats_apart() {
+        let mut rom = vec![0u8; 0x100];
+        put(&mut rom, 0x40, &[0x1400_0000, 0, 0x0400_0000]);
+        assert_eq!(find_billboard_format(&rom), BillboardFormat::Short);
+        let mut rom = vec![0u8; 0x100];
+        put(&mut rom, 0x40, &[0x1400_0000, 0, 0, 0, 0x0400_0000]);
+        assert_eq!(find_billboard_format(&rom), BillboardFormat::Long);
     }
 
     #[test]

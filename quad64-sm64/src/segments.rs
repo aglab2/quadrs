@@ -3,6 +3,7 @@ use crate::compression::find_compressor;
 use crate::decomp::DecompLayout;
 use crate::dialect::{Dialect, HackerSm64, Vanilla};
 use crate::fast3d::Microcode;
+use crate::geolayout::BillboardFormat;
 use crate::level::PresetTables;
 use crate::rom::{RomDescriptor, RomRegion};
 use quad64_core::{Quad64CoreError, Result};
@@ -124,13 +125,33 @@ impl SegmentBanks {
         Ok(banks)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_decomp_for_tests(&mut self, billboard: BillboardFormat) {
+        self.decomp = Some(DecompLayout {
+            scripts: (0, 0),
+            script_entry: 0,
+            segment_02: (0, 0),
+            presets: PresetTables::for_region(RomRegion::NorthAmerica),
+            microcode: Microcode::F3dex2,
+            billboard,
+        });
+    }
+
     pub fn decomp(&self) -> Option<&DecompLayout> {
         self.decomp.as_ref()
     }
 
     pub fn dialect(&self) -> &'static dyn Dialect {
         match self.decomp {
-            Some(_) => &HackerSm64,
+            Some(DecompLayout {
+                billboard: BillboardFormat::Short,
+                ..
+            }) => &HackerSm64 {
+                billboard: BillboardFormat::Short,
+            },
+            Some(_) => &HackerSm64 {
+                billboard: BillboardFormat::Long,
+            },
             None => &Vanilla,
         }
     }

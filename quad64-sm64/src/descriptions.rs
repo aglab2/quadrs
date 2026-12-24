@@ -1,5 +1,6 @@
 use crate::dialect::Dialect;
 use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
+use crate::geolayout::compact_layout;
 use crate::service::ScriptKind;
 use crate::texture::format_to_string;
 use std::fmt::Write as _;
@@ -377,7 +378,7 @@ fn decomp_geo_text(c: &[u8]) -> Option<String> {
             vec3(10)?,
             word(c, 16)?
         ),
-        0x10 => match (byte(c, 1)? & 0x70) >> 4 {
+        0x10 => match compact_layout(c) {
             0 => format!("Translate by {} and rotate by {}", vec3(4)?, vec3(10)?),
             1 => format!("Translate by {}", vec3(2)?),
             2 => format!("Rotate by {}", vec3(2)?),
@@ -391,7 +392,23 @@ fn decomp_geo_text(c: &[u8]) -> Option<String> {
             byte(c, 1)?,
             vec3(2)?
         ),
-        0x14 => format!("Billboard model offset by {}", vec3(4)?),
+        0x14 => format!(
+            "Billboard model offset by {}",
+            vec3(if c.len() < 0x10 { 2 } else { 4 })?
+        ),
+        0x21 | 0x22 if c.len() == 0x0C => format!(
+            "Draw coin with display lists 0x{:08X} and 0x{:08X} in layer {}",
+            word(c, 4)?,
+            word(c, 8)?,
+            byte(c, 1)?
+        ),
+        0x21 | 0x22 => format!(
+            "Cull outside the box {} to ({},{},{})",
+            format_args!("({},{},{})", short(c, 4)?, short(c, 8)?, short(c, 12)?),
+            short(c, 6)?,
+            short(c, 10)?,
+            short(c, 14)?
+        ),
         0x1B => format!("Copy view {}", half(c, 2)?),
         0x1C => format!(
             "Draw held object offset by {}, calls ASM function 0x{:08X}",
@@ -803,6 +820,7 @@ pub(crate) fn group_command_bytes_losslessly(kind: ScriptKind, command: &[u8]) -
 mod tests {
     use super::*;
     use crate::dialect::{HackerSm64, Vanilla};
+    use crate::geolayout::BillboardFormat;
 
     #[test]
     fn floats_print_like_csharp_single() {
@@ -827,7 +845,13 @@ mod tests {
                     *b = opcode;
                 }
                 LevelScriptDescriber::new(9, &Vanilla).describe(&bytes);
-                LevelScriptDescriber::new(9, &HackerSm64).describe(&bytes);
+                LevelScriptDescriber::new(
+                    9,
+                    &HackerSm64 {
+                        billboard: BillboardFormat::Long,
+                    },
+                )
+                .describe(&bytes);
                 describe_decomp_geo_command(&bytes);
                 describe_geo_command(&bytes);
                 describe_fast3d_command(&bytes);

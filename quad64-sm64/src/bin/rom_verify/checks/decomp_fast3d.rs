@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 const LIGHT_COLOR: u8 = 0x0A;
 const LIGHT: u8 = 0x0A;
 /// HackerSM64 moved a wall of the igloo from x = -1975 to x = -1945.
-const REDESIGNED_AREAS: [(u16, u8); 1] = [(0x0A, 2)];
+/// In Tiny-Huge Island area 2 a decal follows the closed scale node. The engine draws it unscaled, the original
+/// Quad64, which our retail path follows, keeps the scale.
+const DIFFERENT_AREAS: [(u16, u8); 2] = [(0x0A, 2), (0x0D, 2)];
 
 fn triangle_line(t: [usize; 3]) -> String {
     format!("T {} {} {}\n", t[0], t[1], t[2])
@@ -146,7 +148,7 @@ pub fn run(r: &mut Ctx) {
             };
             let (a, b) = (geometry(a), geometry(b));
             triangles += a.0;
-            let same = if REDESIGNED_AREAS.contains(&(id, area)) {
+            let same = if DIFFERENT_AREAS.contains(&(id, area)) {
                 a.0 == b.0 && a.1 != b.1
             } else {
                 a == b

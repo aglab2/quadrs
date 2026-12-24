@@ -47,6 +47,9 @@ git diff ROMs/golden/us.json
 
 `QUAD64_FIXTURES=<dir>` makes the regression suite edit, save and reopen every ROM in a directory, whatever its region.
 
+`cargo test --release -p quad64-sm64 --test forks` opens `_testing/GreenStars/build/us_n64/sm64.z64`, a HackerSM64 2.0.9
+fork with rotated areas, oversized tiles and short billboards. It is skipped without the ROM.
+
 ## Decomp ROMs (`cargo run --release -p quad64-sm64 --bin rom_verify`)
 
 The original C# code cannot open HackerSM64 ROMs, so the `decomp` areas use the build that produced the ROM as
