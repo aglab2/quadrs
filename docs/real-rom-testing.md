@@ -93,6 +93,9 @@ same tables.
 `EFTJDE.z64`, a hack of the retail game, is the ROM for color combiners: its first course fades cliffs into a flat color
 and blends two textures. `mm.z64` has the most combiners, so look at it after changing `combiner.rs` or `shader.wgsl`.
 
+The render mode of each layer comes from `renderModeTable_1Cycle` in the ROM (`render_mode.rs`). Forks add and reorder layers,
+so layer 5 is transparent in retail but alpha in `LDD`. The test compares the tables with the sources.
+
 `DecompLayout::detect` finds these formats in the ROM itself. For every fork the test checks that all levels load
 without unknown display list commands or model errors, that all behaviors of placed objects parse, that the levels
 listed for the fork have a model as large as their collision, and that an edited object survives a save.
@@ -154,6 +157,8 @@ and the object under each cell according to the original's color picking. It nee
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s "-screen 0 1280x800x24" \
     tools/oracle/gen_golden.sh render ROMs/baserom.us.z64
 ```
+
+The original ignores combiners and translucency, so the test removes the materials before it compares pictures.
 
 Set `ORACLE_PNG=<dir>` to also save the original's full-size pictures. The viewer tests render offscreen and are
 skipped without a GPU adapter or ROM. `WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1` runs them on the CPU renderer.

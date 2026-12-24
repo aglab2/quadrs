@@ -15,4 +15,4 @@
 
 Note: the original Quad64 ignores combiners except for one that means "no texture", so this goes beyond it on purpose. In `us.json` the meshes of models with combined surfaces changed: their colors have the alpha of the vertices, and surfaces that share a texture but not a material are separate meshes. The number of indices of every model is the same. The four surfaces of the castle (level 06) that blend two textures now start with the texture of tile 0 instead of the last one loaded, which changes the order in `texture_lists`.
 
-Not emulated: fog, noise, level of detail (always the nearest) and the alpha of 1-cycle surfaces whose color is only texture and shade.
+Not emulated: fog, noise, level of detail (always the nearest). Translucent 1-cycle surfaces followed in ticket 47.

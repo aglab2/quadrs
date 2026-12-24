@@ -18,6 +18,7 @@ pub mod levelscript;
 mod listing;
 pub mod materials;
 pub mod mutation;
+pub mod render_mode;
 pub mod rom;
 pub mod segments;
 pub mod service;
@@ -34,7 +35,8 @@ pub use behavior::{
 };
 pub use collision::{CollisionMap, CollisionTriangles};
 pub use combiner::{
-    AlphaMode, CombinedMaterial, Combiner, CombinerCycle, CombinerInput, CombinerTerms,
+    CombinedMaterial, Combiner, CombinerCycle, CombinerInput, CombinerTerms, CulledFace,
+    Translucency,
 };
 pub use combos::{
     BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
@@ -55,11 +57,10 @@ pub use dialect::{Dialect, HackerSm64, Vanilla};
 pub use dump_objects::{DumpObject, DumpObjectSort, compare_names};
 pub use editing::PresetChoice;
 pub use fast3d::{
-    DISPLAY_LIST_MODEL_LAYER, DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd,
-    Fast3DModel, Fast3DNode, Fast3DState, Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS,
-    MAX_DISPLAY_LIST_DEPTH, Mesh, Microcode, ModelBuilder, ModelDisplayList, ModelSource,
-    ModelTexture, SecondTexture, TextureReference, TextureWrap, build_display_list_model,
-    build_geo_model, parse_display_list, parse_level_models,
+    DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd, Fast3DModel, Fast3DNode, Fast3DState,
+    Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS, MAX_DISPLAY_LIST_DEPTH, Mesh, Microcode,
+    ModelBuilder, ModelDisplayList, ModelSource, ModelTexture, SecondTexture, TextureReference,
+    TextureWrap, build_display_list_model, build_geo_model, parse_display_list, parse_level_models,
 };
 pub use geolayout::{
     GeoCommand, GeoCommandKind, GeoDisplayList, GeoFormat, GeoHandler, GeoLayout, GeoLayoutNode,
@@ -82,6 +83,7 @@ pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
     encode_macro_rotation, encode_special_rotation,
 };
+pub use render_mode::{AlphaMode, LayerModes, RenderMode};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
 pub use segments::{
     SEG02_DEFAULT_LOCATION, Segment02Info, SegmentBank, SegmentBanks, find_segment_02,

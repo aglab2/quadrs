@@ -1,8 +1,9 @@
 use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
     AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
-    Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LevelFormat, LevelInfo, LevelObject,
-    LoadedLevel, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession, TextureCategory,
+    Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
+    LevelObject, LoadedLevel, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession,
+    TextureCategory,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -701,4 +702,32 @@ fn combiners_that_fade_into_a_color_or_a_second_texture_are_read() {
     assert_eq!(blended[0].texture.address, 0x0701_A1C0);
     let second = blended[0].second_texture.as_ref().unwrap();
     assert_eq!(second.texture.address, 0x0701_99B8);
+}
+
+#[test]
+fn layer_tables_match_the_render_mode_tables_of_the_sources() {
+    let layers = [
+        ("EFTJDE.z64", "OOCOCTTT"),
+        ("mm.z64", "OOOOCTTT"),
+        ("HackerSM64/build/us_n64/sm64.z64", "OOOOCTTT"),
+        ("GolfCourse/build/us_n64/sm64.z64", "OOOOCTTT"),
+        ("LDD/build/us_n64/sm64.z64", "TOOOOCCCTTTTTTTTT"),
+        ("GreenStars/build/us_n64/sm64.z64", "TOOOOCCCTTTTTTTTT"),
+        ("PJ74/build/us_n64/sm64.z64", "OOOOCCCTTTTTTTT"),
+        ("SM74/build/us_n64/sm64.z64", "OOTOOCTTTT"),
+        ("StarRoadN64/build/us_n64/sm64.z64", "OOTOOCTTTT"),
+        ("MA2/build/us_n64/ma2.z64", "OOTOCTTTT"),
+    ];
+    for (rom, expected) in layers {
+        let Some(path) = rom_path(rom) else { continue };
+        let modes = LayerModes::find(&std::fs::read(path).unwrap()).unwrap();
+        let found: String = (0..modes.len() as u8)
+            .map(|layer| match modes.mode(layer).alpha {
+                AlphaMode::Opaque => 'O',
+                AlphaMode::Cutout => 'C',
+                AlphaMode::Translucent => 'T',
+            })
+            .collect();
+        assert_eq!(found, expected, "{rom}");
+    }
 }

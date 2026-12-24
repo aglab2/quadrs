@@ -2,7 +2,7 @@ use crate::format::{Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
 use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{
     CombinerTerms, GeoLayoutNode, GeoSource, LevelModel, Mesh, ModelSource, RomDescriptor,
-    SegmentBanks, parse_level_geo_layouts, parse_level_models,
+    SegmentBanks, Translucency, parse_level_geo_layouts, parse_level_models,
 };
 
 const DETAILED_LEVEL: u16 = 0x09;
@@ -98,6 +98,13 @@ fn terms([a, b, c, d]: CombinerTerms) -> String {
     format!("({a:?} - {b:?}) * {c:?} + {d:?}")
 }
 
+fn translucency(t: Translucency) -> String {
+    let culled = t.culled.map_or("None".into(), |face| format!("{face:?}"));
+    let depth = if t.writes_depth { ", writes depth" } else { "" };
+    let decal = if t.is_decal { ", decal" } else { "" };
+    format!("layer {}, culled {culled}{depth}{decal}", t.layer)
+}
+
 fn combined_row(id: String, mesh: &Mesh) -> Option<String> {
     let material = mesh.combined.as_ref()?;
     let second = mesh.second_texture.as_ref();
@@ -110,6 +117,7 @@ fn combined_row(id: String, mesh: &Mesh) -> Option<String> {
         "primitive": hex(&material.primitive),
         "primitive_lod": material.primitive_lod,
         "alpha_mode": format!("{:?}", material.alpha),
+        "translucency": material.translucency.map(translucency),
         "second_texture": second.map(|s| hex8(s.texture.address)),
         "second_texture_sha1": second.map(|s| sha1_hex(&s.texture.rgba)),
     })

@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use quad64_sm64::{
     AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, LoadedLevel, Mesh, ModelSource,
-    ModelTexture, TextureWrap,
+    ModelTexture, TextureWrap, Translucency,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,7 +41,7 @@ impl SceneMaterial {
     const CUTOUT: u32 = 2;
     const TRANSLUCENT: u32 = 3;
 
-    fn new(material: &CombinedMaterial, second_uv_scale: [f32; 2]) -> Self {
+    pub fn new(material: &CombinedMaterial, second_uv_scale: [f32; 2]) -> Self {
         let color = |c: [u8; 4]| c.map(|v| f32::from(v) / 255.0);
         let [first, second] = material.combiner.cycles;
         Self {
@@ -58,10 +58,6 @@ impl SceneMaterial {
             },
         }
     }
-
-    pub fn is_translucent(&self) -> bool {
-        self.mode == Self::TRANSLUCENT
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -72,6 +68,7 @@ pub struct SceneMesh {
     pub texture: Option<SceneTexture>,
     pub second_texture: Option<SceneTexture>,
     pub material: SceneMaterial,
+    pub translucency: Option<Translucency>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -189,6 +186,7 @@ impl SceneMesh {
                 .as_ref()
                 .map(|m| SceneMaterial::new(m, second_uv_scale))
                 .unwrap_or_default(),
+            translucency: mesh.combined.and_then(|m| m.translucency),
         }
     }
 }

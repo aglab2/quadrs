@@ -1,12 +1,10 @@
+use crate::render_mode::{AlphaMode, LayerModes, RenderMode};
 use serde::{Deserialize, Serialize};
 
 const CYCLE_TYPE_SHIFT: u32 = 20;
 const ONE_CYCLE: u32 = 0;
 const TWO_CYCLE: u32 = 1;
-const CVG_X_ALPHA: u32 = 0x1000;
-const FORCE_BLEND: u32 = 0x4000;
 const RENDER_MODE_SHIFT: u8 = 3;
-const ALPHA_LAYER: u8 = 4;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -185,30 +183,18 @@ impl Combiner {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum AlphaMode {
-    Opaque,
-    Cutout,
-    Translucent,
+pub enum CulledFace {
+    Back,
+    Front,
 }
 
-impl AlphaMode {
-    fn from_render_mode(mode: u32) -> Self {
-        if mode & FORCE_BLEND != 0 {
-            Self::Translucent
-        } else if mode & CVG_X_ALPHA != 0 {
-            Self::Cutout
-        } else {
-            Self::Opaque
-        }
-    }
-
-    fn from_layer(layer: u8) -> Self {
-        match layer {
-            0..ALPHA_LAYER => Self::Opaque,
-            ALPHA_LAYER => Self::Cutout,
-            _ => Self::Translucent,
-        }
-    }
+/// Translucent surfaces show what is behind them, so the way they are drawn matters more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Translucency {
+    pub layer: u8,
+    pub culled: Option<CulledFace>,
+    pub writes_depth: bool,
+    pub is_decal: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -218,6 +204,7 @@ pub struct CombinedMaterial {
     pub primitive: [u8; 4],
     pub primitive_lod: u8,
     pub alpha: AlphaMode,
+    pub translucency: Option<Translucency>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -226,8 +213,11 @@ pub(crate) struct CombinerState {
     pub environment: [u8; 4],
     pub primitive: [u8; 4],
     pub primitive_lod: u8,
+    pub culled: [bool; 2],
     other_mode_h: u32,
     render_mode: Option<u32>,
+    layer: u8,
+    layer_mode: RenderMode,
 }
 
 impl Default for CombinerState {
@@ -237,8 +227,11 @@ impl Default for CombinerState {
             environment: [0xFF; 4],
             primitive: [0xFF; 4],
             primitive_lod: 0,
+            culled: [true, false],
             other_mode_h: 0,
             render_mode: None,
+            layer: 1,
+            layer_mode: LayerModes::default().mode(1),
         }
     }
 }
@@ -263,13 +256,39 @@ impl CombinerState {
         self.render_mode = Some(low);
     }
 
-    pub fn start_layer_list(&mut self) {
+    pub fn start_layer(&mut self, layer: u8, modes: &LayerModes) {
         self.render_mode = None;
+        self.layer = layer;
+        self.layer_mode = modes.mode(layer);
     }
 
-    pub fn material(&self, layer: u8) -> Option<CombinedMaterial> {
-        let combiner = match (self.other_mode_h >> CYCLE_TYPE_SHIFT) & 3 {
-            ONE_CYCLE => Some(Combiner::one_cycle(self.mux?)).filter(|c| !c.is_texture_and_shade()),
+    pub fn change_culling(&mut self, face_bits: [u32; 2], keep: u32, set: u32) {
+        for (is_culled, bit) in self.culled.iter_mut().zip(face_bits) {
+            *is_culled = (*is_culled && keep & bit != 0) || set & bit != 0;
+        }
+    }
+
+    fn translucency(&self, mode: RenderMode) -> Option<Translucency> {
+        (mode.alpha == AlphaMode::Translucent).then_some(Translucency {
+            layer: self.layer,
+            culled: match self.culled {
+                [true, _] => Some(CulledFace::Back),
+                [false, true] => Some(CulledFace::Front),
+                [false, false] => None,
+            },
+            writes_depth: mode.writes_depth,
+            is_decal: mode.is_decal,
+        })
+    }
+
+    pub fn material(&self) -> Option<CombinedMaterial> {
+        let cycle_type = (self.other_mode_h >> CYCLE_TYPE_SHIFT) & 3;
+        let mode = self.render_mode.map_or(self.layer_mode, |mode| {
+            RenderMode::decode(mode, cycle_type == TWO_CYCLE)
+        });
+        let combiner = match cycle_type {
+            ONE_CYCLE => Some(Combiner::one_cycle(self.mux?))
+                .filter(|c| mode.alpha == AlphaMode::Translucent || !c.is_texture_and_shade()),
             TWO_CYCLE => Some(Combiner::two_cycle(self.mux?)),
             _ => None,
         }?;
@@ -285,9 +304,8 @@ impl CombinerState {
             } else {
                 0
             },
-            alpha: self
-                .render_mode
-                .map_or(AlphaMode::from_layer(layer), AlphaMode::from_render_mode),
+            alpha: mode.alpha,
+            translucency: self.translucency(mode),
         })
     }
 }
@@ -324,25 +342,48 @@ mod tests {
             environment: [0x86, 0xC1, 0xCB, 0xFF],
             ..CombinerState::default()
         };
-        assert_eq!(state.material(1), None);
+        assert_eq!(state.material(), None);
         state.set_other_mode_h(20, 2, 0x10_0000);
         state.mux = Some(0x15_FE04_5FFE_FFFE);
-        let material = state.material(4).unwrap();
+        state.start_layer(4, &LayerModes::default());
+        let material = state.material().unwrap();
         assert_eq!(material.environment, [0x86, 0xC1, 0xCB, 0xFF]);
         assert_eq!(material.primitive, [0; 4]);
         assert_eq!(material.alpha, AlphaMode::Cutout);
         state.set_other_mode_l(3, 0x0C19_2230);
-        assert_eq!(state.material(4).unwrap().alpha, AlphaMode::Opaque);
+        assert_eq!(state.material().unwrap().alpha, AlphaMode::Opaque);
         state.set_other_mode_l(3, 0x0050_4A50);
-        assert_eq!(state.material(4).unwrap().alpha, AlphaMode::Translucent);
+        assert_eq!(state.material().unwrap().alpha, AlphaMode::Translucent);
         state.set_other_mode_h(20, 2, 0);
         state.mux = Some(0xFF_FFFF_FFFE_FB7D);
-        let flat = state.material(4).unwrap();
+        let flat = state.material().unwrap();
         assert_eq!(
             flat.combiner.cycles[0].color,
             [I::Zero, I::Zero, I::Zero, I::Environment]
         );
         assert_eq!(flat.combiner.cycles[1], CombinerCycle::PASS);
         assert_eq!(flat.environment, [0x86, 0xC1, 0xCB, 0xFF]);
+    }
+
+    #[test]
+    fn translucent_texture_times_shade_keeps_its_alpha_and_culling() {
+        let mut state = CombinerState {
+            mux: Some(0x12_7E24_FFFF_FBFD),
+            environment: [0xFE, 0xFE, 0xFE, 0x6F],
+            ..CombinerState::default()
+        };
+        assert_eq!(state.material(), None);
+        state.start_layer(5, &LayerModes::default());
+        let water = state.material().unwrap();
+        assert_eq!(water.environment[3], 0x6F);
+        let translucency = water.translucency.unwrap();
+        assert_eq!(translucency.layer, 5);
+        assert_eq!(translucency.culled, Some(CulledFace::Back));
+        assert!(!translucency.writes_depth);
+        state.change_culling([0x400, 0x200], !0x400, 0);
+        let culled = |state: &CombinerState| state.material().unwrap().translucency.unwrap().culled;
+        assert_eq!(culled(&state), None);
+        state.change_culling([0x400, 0x200], !0, 0x200);
+        assert_eq!(culled(&state), Some(CulledFace::Front));
     }
 }

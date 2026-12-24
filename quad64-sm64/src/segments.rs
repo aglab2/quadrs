@@ -9,6 +9,7 @@ use crate::geolayout::LevelContext;
 use crate::level::PresetTables;
 #[cfg(test)]
 use crate::materials::MaterialTables;
+use crate::render_mode::LayerModes;
 use crate::rom::{RomDescriptor, RomRegion};
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeMap;
@@ -41,6 +42,7 @@ pub struct SegmentBanks {
     decomp: Option<Arc<DecompLayout>>,
     fork: Option<&'static HackerSm64>,
     level_context: LevelContext,
+    layer_modes: Arc<LayerModes>,
     global: BTreeMap<u8, SegmentBank>,
     per_area: BTreeMap<u8, BTreeMap<u8, SegmentBank>>,
 }
@@ -117,6 +119,7 @@ impl SegmentBanks {
 
     pub fn for_rom_bytes(rom: &[u8], region: RomRegion) -> Result<Self> {
         let mut banks = Self::new();
+        banks.layer_modes = Arc::new(LayerModes::find(rom).unwrap_or_default());
         if let Some(layout) = DecompLayout::detect(rom)?.map(Arc::new) {
             banks.set_layout(layout.clone());
             banks.load_raw(rom, 0x15, layout.scripts.0, layout.scripts.1, None)?;
@@ -196,6 +199,10 @@ impl SegmentBanks {
 
     pub(crate) fn layer_material(&self, layer: u8, list: &DisplayList) -> Option<u32> {
         self.decomp()?.materials.for_layer(self, layer, list)
+    }
+
+    pub fn layer_modes(&self) -> &LayerModes {
+        &self.layer_modes
     }
 
     pub fn microcode(&self) -> Microcode {

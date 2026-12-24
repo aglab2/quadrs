@@ -80,7 +80,8 @@ const KNOWN_HANDLERS: [&str; 0x42] = [
     "puppylight_node",
 ];
 const SET_MUSIC: &str = "set_music";
-const MODEL_ID_MASK: u16 = 0x0FFF;
+const MODEL_ID_BITS: u32 = 12;
+const MODEL_ID_MASK: u16 = (1 << MODEL_ID_BITS) - 1;
 const AREA_WITH_RENDER_OFFSET: usize = 0x14;
 pub(crate) const WIDE_OBJECT: usize = 0x1C;
 pub(crate) const WIDE_INSTANT_WARP: usize = 0x10;
@@ -578,6 +579,18 @@ impl LevelScriptCommand {
 
     pub fn opcode(&self) -> u8 {
         self.raw[0]
+    }
+
+    pub fn model_layer(&self) -> Option<u8> {
+        let CommandKind::LoadModelFromDl { .. } = self.kind else {
+            return None;
+        };
+        let r = Reader(&self.raw);
+        Some(if self.raw.len() >= WIDE_MODEL_FROM_DL {
+            r.u16(8) as u8
+        } else {
+            (r.u16(2) >> MODEL_ID_BITS) as u8
+        })
     }
 
     pub(crate) fn render_offset(&self) -> Option<[i32; 3]> {

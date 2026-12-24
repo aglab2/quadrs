@@ -4,7 +4,7 @@ use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::util::DeviceExt;
 use eframe::{egui, wgpu};
 use glam::Mat4;
-use quad64_sm64::TextureWrap;
+use quad64_sm64::{CulledFace, TextureWrap, Translucency};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -12,6 +12,11 @@ pub const CORNFLOWER_BLUE: [f64; 3] = [100.0 / 255.0, 149.0 / 255.0, 237.0 / 255
 pub const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
+const DECAL_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: -64,
+    slope_scale: -1.0,
+    clamp: 0.0,
+};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -44,7 +49,7 @@ struct GpuMesh {
     edges: wgpu::Buffer,
     edge_indices: u32,
     material: wgpu::BindGroup,
-    is_translucent: bool,
+    translucency: Option<Translucency>,
 }
 
 struct GpuModel {
@@ -60,12 +65,38 @@ struct Target {
     depth: wgpu::TextureView,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TranslucentStyle {
+    culled: Option<CulledFace>,
+    writes_depth: bool,
+    is_decal: bool,
+}
+
 struct Pipelines {
     solid: wgpu::RenderPipeline,
     culled: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
+    translucent: HashMap<TranslucentStyle, wgpu::RenderPipeline>,
     outline: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+}
+
+impl Pipelines {
+    fn for_mesh(&self, mesh: &GpuMesh, frame: &Frame) -> &wgpu::RenderPipeline {
+        match mesh.translucency {
+            _ if frame.wireframe => &self.wire,
+            Some(t) => {
+                let forced = frame.cull_back_faces.then_some(CulledFace::Back);
+                &self.translucent[&TranslucentStyle {
+                    culled: t.culled.or(forced),
+                    writes_depth: t.writes_depth,
+                    is_decal: t.is_decal,
+                }]
+            }
+            None if frame.cull_back_faces => &self.culled,
+            None => &self.solid,
+        }
+    }
 }
 
 pub struct Renderer {
@@ -123,49 +154,52 @@ fn pipelines(
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &line_attributes,
     })];
-    let build = |label, layout, vertex, buffers: &[_], fragment, topology, cull_mode, blend| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some(vertex),
-                compilation_options: Default::default(),
-                buffers,
-            },
-            primitive: wgpu::PrimitiveState {
-                topology,
-                cull_mode,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(fragment),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: FRAME_FORMAT,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
+    let build =
+        |label, layout, vertex, buffers: &[_], fragment, topology, cull_mode, blend, depth| {
+            let (writes_depth, bias) = depth;
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(writes_depth),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: FRAME_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
     use wgpu::PrimitiveTopology::{LineList, TriangleList};
     let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
-    let mesh = |label, topology, cull| {
+    let solid_depth = (true, wgpu::DepthBiasState::default());
+    let mesh = |label, topology, cull, depth| {
         build(
             label,
             &textured,
@@ -175,12 +209,43 @@ fn pipelines(
             topology,
             cull,
             alpha,
+            depth,
         )
     };
+    let translucent = |style: TranslucentStyle| {
+        let face = style.culled.map(|face| match face {
+            CulledFace::Back => wgpu::Face::Back,
+            CulledFace::Front => wgpu::Face::Front,
+        });
+        let bias = if style.is_decal {
+            DECAL_BIAS
+        } else {
+            Default::default()
+        };
+        let depth = (style.writes_depth, bias);
+        (style, mesh("viewer translucent", TriangleList, face, depth))
+    };
+    let styles = [None, Some(CulledFace::Back), Some(CulledFace::Front)]
+        .into_iter()
+        .flat_map(|culled| {
+            [(false, false), (false, true), (true, false), (true, true)].map(
+                |(writes_depth, is_decal)| TranslucentStyle {
+                    culled,
+                    writes_depth,
+                    is_decal,
+                },
+            )
+        });
     Pipelines {
-        solid: mesh("viewer solid", TriangleList, None),
-        culled: mesh("viewer culled", TriangleList, Some(wgpu::Face::Back)),
-        wire: mesh("viewer wireframe", LineList, None),
+        solid: mesh("viewer solid", TriangleList, None, solid_depth),
+        culled: mesh(
+            "viewer culled",
+            TriangleList,
+            Some(wgpu::Face::Back),
+            solid_depth,
+        ),
+        wire: mesh("viewer wireframe", LineList, None, solid_depth),
+        translucent: styles.map(translucent).collect(),
         outline: build(
             "viewer outline",
             &plain,
@@ -190,6 +255,7 @@ fn pipelines(
             LineList,
             None,
             None,
+            solid_depth,
         ),
         lines: build(
             "viewer lines",
@@ -200,6 +266,7 @@ fn pipelines(
             LineList,
             None,
             None,
+            solid_depth,
         ),
     }
 }
@@ -411,7 +478,7 @@ impl Renderer {
             edges: indices(&mesh.edges),
             edge_indices: mesh.edges.len() as u32,
             material: self.material(device, queue, mesh),
-            is_translucent: mesh.material.is_translucent(),
+            translucency: mesh.translucency,
         }
     }
 
@@ -517,28 +584,23 @@ impl Renderer {
         pass.set_bind_group(0, &self.camera_group, &[]);
         if let Some(instances) = &instances {
             pass.set_vertex_buffer(1, instances.slice(..));
-            pass.set_pipeline(match (frame.wireframe, frame.cull_back_faces) {
-                (true, _) => &self.pipelines.wire,
-                (false, true) => &self.pipelines.culled,
-                (false, false) => &self.pipelines.solid,
-            });
-            let passes = [false, true].into_iter().flat_map(|translucent| {
-                let draws = (0..).zip(&frame.draws);
-                draws.map(move |(i, draw)| (translucent, i, draw))
-            });
-            for (translucent, i, draw) in passes {
-                let meshes = models.get(draw.model).map_or(&[][..], |m| &m.meshes);
-                for mesh in meshes.iter().filter(|m| m.is_translucent == translucent) {
-                    let (indices, count) = if frame.wireframe {
-                        (&mesh.edges, mesh.edge_indices)
-                    } else {
-                        (&mesh.triangles, mesh.triangle_indices)
-                    };
-                    pass.set_bind_group(1, &mesh.material, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..count, 0, i..i + 1);
-                }
+            let mut visible: Vec<(u32, &GpuMesh)> = (0..)
+                .zip(&frame.draws)
+                .filter_map(|(i, draw)| Some((i, models.get(draw.model)?)))
+                .flat_map(|(i, model)| model.meshes.iter().map(move |mesh| (i, mesh)))
+                .collect();
+            visible.sort_by_key(|(_, mesh)| mesh.translucency.map(|t| t.layer));
+            for (i, mesh) in visible {
+                pass.set_pipeline(self.pipelines.for_mesh(mesh, frame));
+                let (indices, count) = if frame.wireframe {
+                    (&mesh.edges, mesh.edge_indices)
+                } else {
+                    (&mesh.triangles, mesh.triangle_indices)
+                };
+                pass.set_bind_group(1, &mesh.material, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..count, 0, i..i + 1);
             }
             if !frame.wireframe {
                 pass.set_pipeline(&self.pipelines.outline);

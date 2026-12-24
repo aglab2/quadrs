@@ -4,12 +4,17 @@ use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
 use quad64_app::viewer::gizmo::Projector;
+use quad64_app::viewer::gpu::Draw;
+use quad64_app::viewer::scene::{Bounds, SceneMaterial, SceneMesh, SceneModel, Vertex};
 use quad64_app::viewer::view::{Drag, pick, projector};
 use quad64_app::viewer::{
     Camera, CameraMode, Frame, LookDirection, OrbitTarget, Renderer, Scene, frame_for,
 };
 use quad64_app::{ItemRef, MenuAction, Selection, Settings};
-use quad64_sm64::{ObjectKind, ObjectRef, RomSession};
+use quad64_sm64::{
+    AlphaMode, CombinedMaterial, Combiner, CulledFace, ObjectKind, ObjectRef, RomSession,
+    Translucency,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -254,6 +259,131 @@ fn decomp_levels_render_like_the_retail_rom_in_the_original_viewer() {
     }
 }
 
+// The original draws every surface as an opaque texture multiplied by its shade.
+fn without_materials(mut scene: Scene) -> Scene {
+    for mesh in scene.models.iter_mut().flat_map(|m| &mut m.meshes) {
+        mesh.material = SceneMaterial::default();
+        mesh.translucency = None;
+        for vertex in &mut mesh.vertices {
+            vertex.color[3] = 1.0;
+        }
+    }
+    scene
+}
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const HALF_GREEN: [f32; 4] = [0.0, 1.0, 0.0, 0.5];
+const HALF_BLUE: [f32; 4] = [0.0, 0.0, 1.0, 0.5];
+
+fn screen_quad(z: f32, color: [f32; 4]) -> SceneMesh {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    SceneMesh {
+        vertices: corners
+            .map(|[x, y]| Vertex {
+                position: [x, y, z],
+                uv: [0.0; 2],
+                color,
+            })
+            .to_vec(),
+        triangles: vec![0, 1, 2, 0, 2, 3],
+        ..SceneMesh::default()
+    }
+}
+
+fn translucent_quad(z: f32, color: [f32; 4], translucency: Translucency) -> SceneMesh {
+    let material = CombinedMaterial {
+        combiner: Combiner::one_cycle(0xFF_FFFF_FFFE_793C),
+        environment: [0; 4],
+        primitive: [0; 4],
+        primitive_lod: 0,
+        alpha: AlphaMode::Translucent,
+        translucency: Some(translucency),
+    };
+    SceneMesh {
+        material: SceneMaterial::new(&material, [1.0; 2]),
+        translucency: material.translucency,
+        ..screen_quad(z, color)
+    }
+}
+
+#[test]
+fn translucent_surfaces_blend_with_what_is_behind_them() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let mut center = |meshes: Vec<SceneMesh>| {
+        let mut scene = Scene::empty();
+        scene.models.push(SceneModel {
+            meshes,
+            outline: None,
+            bounds: Bounds {
+                lower: Vec3::ZERO,
+                upper: Vec3::ZERO,
+            },
+        });
+        let image = gpu.image(&Frame {
+            scene: Arc::new(scene),
+            view_proj: Mat4::IDENTITY,
+            draws: vec![Draw {
+                model: 0,
+                transform: Mat4::IDENTITY,
+            }],
+            lines: Vec::new(),
+            clear: [0.0; 3],
+            wireframe: false,
+            cull_back_faces: false,
+        });
+        let at = ((SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) * 4) as usize;
+        [image[at], image[at + 1], image[at + 2]].map(|c| (f32::from(c) / 255.0 * 4.0).round())
+    };
+    let surface = Translucency {
+        layer: 5,
+        culled: None,
+        writes_depth: false,
+        is_decal: false,
+    };
+    let green = |z| translucent_quad(z, HALF_GREEN, surface);
+    let wall = || screen_quad(0.5, RED);
+
+    assert_eq!(center(vec![green(0.2), wall()]), [2.0, 2.0, 0.0]);
+    assert_eq!(center(vec![green(0.8), wall()]), [4.0, 0.0, 0.0]);
+
+    let blue = |layer, writes_depth| {
+        let style = Translucency {
+            layer,
+            writes_depth,
+            ..surface
+        };
+        translucent_quad(0.1, HALF_BLUE, style)
+    };
+    assert_eq!(
+        center(vec![blue(6, false), green(0.2), wall()]),
+        [1.0, 1.0, 2.0]
+    );
+    assert_eq!(
+        center(vec![blue(4, false), green(0.2), wall()]),
+        [1.0, 2.0, 1.0]
+    );
+    assert_eq!(
+        center(vec![blue(4, true), green(0.2), wall()]),
+        [2.0, 0.0, 2.0]
+    );
+
+    let culled = |face| {
+        let style = Translucency {
+            culled: Some(face),
+            ..surface
+        };
+        translucent_quad(0.2, HALF_GREEN, style)
+    };
+    assert_eq!(
+        center(vec![culled(CulledFace::Back), wall()]),
+        [2.0, 2.0, 0.0]
+    );
+    assert_eq!(
+        center(vec![culled(CulledFace::Front), wall()]),
+        [4.0, 0.0, 0.0]
+    );
+}
+
 fn compare_renders(rom: PathBuf) {
     let Some(mut gpu) = Gpu::new() else { return };
     let golden = golden();
@@ -272,7 +402,7 @@ fn compare_renders(rom: PathBuf) {
             scene.models[visual].triangle_count().to_string(),
             golden[&format!("tri:{key}")][0]
         );
-        let scene = Arc::new(scene);
+        let scene = Arc::new(without_materials(scene));
         for shot in shots(&session, level, area) {
             let view = projector(
                 &shot.camera,

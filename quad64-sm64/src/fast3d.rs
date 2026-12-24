@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub const MAX_DISPLAY_LIST_DEPTH: usize = 300;
 pub const MAX_DISPLAY_LIST_COMMANDS: usize = 1 << 20;
-pub const DISPLAY_LIST_MODEL_LAYER: u8 = 1;
+const DEFAULT_LAYER: u8 = 1;
 const PER_AREA_BANK_MAGIC: u32 = 0x4BC9_189A;
 const SOLID_COMBINE: u64 = 0xFCFF_FFFF_FFFE_793C;
 const EMPTY_MATRIX: u64 = 0x0101_0101_0101_0101;
@@ -49,6 +49,13 @@ impl Microcode {
             Self::Fast3D => FAST3D_VERTEX_LIMIT,
             Self::F3dex2 => F3DEX2_VERTEX_LIMIT,
             Self::F3dex3 => F3DEX3_VERTEX_LIMIT,
+        }
+    }
+
+    fn culled_face_bits(self) -> [u32; 2] {
+        match self {
+            Self::Fast3D => [0x2000, 0x1000],
+            Self::F3dex2 | Self::F3dex3 => [0x400, 0x200],
         }
     }
 
@@ -1084,8 +1091,14 @@ impl TempMaterial {
         (tile.size != [0; 2]).then_some((tile, *load))
     }
 
-    fn combined(&self, layer: u8) -> Option<CombinedKey> {
-        let material = self.combiner.material(layer)?;
+    fn change_geometry_mode(&mut self, microcode: Microcode, keep: u32, set: u32) {
+        self.geometry_mode = (self.geometry_mode & keep) | set;
+        self.combiner
+            .change_culling(microcode.culled_face_bits(), keep, set);
+    }
+
+    fn combined(&self) -> Option<CombinedKey> {
+        let material = self.combiner.material()?;
         let uses_second = material
             .combiner
             .uses(&[CombinerInput::Texel1, CombinerInput::Texel1Alpha]);
@@ -1193,7 +1206,7 @@ impl Default for ModelBuilder {
             offset: [0.0; 3],
             scale: 1.0,
             transform: None,
-            layer: DISPLAY_LIST_MODEL_LAYER,
+            layer: DEFAULT_LAYER,
             processing_texture: false,
             current_material: None,
             triangle_count: 0,
@@ -1332,15 +1345,22 @@ impl ModelBuilder {
                 load_vertices(banks, st, first as usize, count as usize, address, area)?;
             }
             GeometryMode { keep, set } => {
-                st.material.geometry_mode = (st.material.geometry_mode & keep) | set;
+                st.material
+                    .change_geometry_mode(banks.microcode(), keep, set);
             }
             DisplayList { .. } => {
                 if let Some(child) = &node.call {
                     self.add_display_list(banks, st, child)?;
                 }
             }
-            ClearGeometryMode { mode } => st.material.geometry_mode &= !mode,
-            SetGeometryMode { mode } => st.material.geometry_mode |= mode,
+            ClearGeometryMode { mode } => {
+                st.material
+                    .change_geometry_mode(banks.microcode(), !mode, 0);
+            }
+            SetGeometryMode { mode } => {
+                st.material
+                    .change_geometry_mode(banks.microcode(), !0, mode);
+            }
             Texture {
                 scale_s, scale_t, ..
             } => {
@@ -1620,7 +1640,7 @@ impl ModelBuilder {
             return;
         }
         let m = &st.material;
-        let combined = m.combined(self.layer);
+        let combined = m.combined();
         let current = self.current_material.and_then(|i| self.meshes[i].combined);
         if !self.processing_texture && combined == current {
             return;
@@ -1833,6 +1853,7 @@ pub fn build_geo_model(
     layout: &GeoLayout,
 ) -> (Fast3DModel, Vec<ModelDisplayList>, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
+    state.material.combiner = CombinerState::default();
     let mut lists = Vec::new();
     let mut err = None;
     for d in layout.display_lists.iter().filter(|d| d.first_use) {
@@ -1840,7 +1861,10 @@ pub fn build_geo_model(
         builder.scale = d.scale_factor();
         builder.transform = d.transform;
         builder.layer = d.layer;
-        state.material.combiner.start_layer_list();
+        state
+            .material
+            .combiner
+            .start_layer(d.layer, banks.layer_modes());
         let dl = parse_display_list(banks, d.address, layout.area);
         let material = d
             .material
@@ -1874,15 +1898,22 @@ pub fn build_display_list_model(
     banks: &SegmentBanks,
     state: &mut Fast3DState,
     address: u32,
+    layer: u8,
     area: Option<u8>,
 ) -> (Fast3DModel, ModelDisplayList, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
+    builder.layer = layer;
+    state.material.combiner = CombinerState::default();
+    state
+        .material
+        .combiner
+        .start_layer(layer, banks.layer_modes());
     let dl = parse_display_list(banks, address, area);
     let err = builder.add_display_list(banks, state, &dl).err();
     (
         builder.build(),
         ModelDisplayList {
-            layer: DISPLAY_LIST_MODEL_LAYER,
+            layer,
             offset: [0; 3],
             scale: 0x10000,
             transform: None,
@@ -1995,6 +2026,7 @@ impl Replay<'_> {
                             self.banks,
                             &mut self.state,
                             *display_list,
+                            node.command.model_layer().unwrap_or(DEFAULT_LAYER),
                             area,
                         );
                         if let Some(e) = err {
