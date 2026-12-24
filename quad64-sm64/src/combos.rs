@@ -25,11 +25,6 @@ impl BehaviorNameEntry {
     pub fn is_guess(&self) -> bool {
         self.evidence.is_some()
     }
-
-    pub fn label(&self) -> String {
-        let mark = if self.is_guess() { "?" } else { "" };
-        format!("{}{mark}", self.name)
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

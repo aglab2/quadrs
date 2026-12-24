@@ -115,7 +115,7 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
         return;
     };
     let (behavior_name, evidence) = match session.behavior_names().get(before.behavior) {
-        Some(entry) => (entry.label(), entry.evidence.clone()),
+        Some(entry) => (entry.name.clone(), entry.evidence.clone()),
         None => (UNDEFINED_BEHAVIOR.into(), None),
     };
     let hidden = current.hidden_flags();

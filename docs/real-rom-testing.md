@@ -92,7 +92,7 @@ Decomp ROMs do not store names of behaviors, except for forks that link them int
 3. the HackerSM64 behavior with the same commands in the same place of the script order
 4. no name, only what the script calls: `calls bhv_warp_loop`
 
-The editor shows guesses with a `?` and explains them in a tooltip. Objects without a combo
+The editor explains guesses in a tooltip. Objects without a combo
 are listed by the name of their behavior. `behavior_names` in the test holds how many are right,
 wrong, only described and unnamed, compared with the fork's linker map; `cargo test ... -- --nocapture` lists the wrong
 ones. The HackerSM64 behaviors are in `data/DecompBehaviors.json`. After a rebuild of HackerSM64, regenerate it with

@@ -91,7 +91,7 @@ fn renamed_objects_of_a_decomp_rom_do_not_change_the_retail_names() {
 }
 
 #[test]
-fn guessed_behavior_names_are_marked() {
+fn objects_are_listed_by_their_behavior_names() {
     let Some(rom) = decomp_fixture() else { return };
     let mut h = Harness::new();
     assert!(h.state.open_rom(&rom));
@@ -103,7 +103,7 @@ fn guessed_behavior_names_are_marked() {
         .get(entry.object.data().behavior)
         .unwrap();
     assert!(name.is_guess());
-    let label = format!("{}?", name.name);
+    let label = name.name.clone();
     let dumped = session.dump_objects().unwrap();
     assert!(dumped.iter().any(|o| o.name == label));
     assert!(h.shows(&label));

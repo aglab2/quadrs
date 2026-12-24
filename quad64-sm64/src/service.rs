@@ -1,6 +1,6 @@
 use crate::behavior::naming::name_behaviors;
 use crate::behavior::{BehaviorScript, parse_behavior_script};
-use crate::combos::{BehaviorNameEntry, BehaviorNames, ObjectCombos, undefined_combo_name};
+use crate::combos::{BehaviorNames, ObjectCombos, undefined_combo_name};
 use crate::descriptions::{
     LevelScriptDescriber, describe_f3dex2_command, describe_f3dex3_command,
     describe_fast3d_command, fast3d_layouts,
@@ -725,7 +725,7 @@ impl RomSession {
             .filter(|_| self.is_decomp())
             .map_or_else(
                 || undefined_combo_name(model_id, behavior),
-                BehaviorNameEntry::label,
+                |entry| entry.name.clone(),
             )
     }
 

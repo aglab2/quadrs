@@ -9,7 +9,7 @@
 - [x] The behavior table is found in segment 0x13 or in engine memory, with every behavior of the linker map
 - [x] Names come from the behavior's symbol, from functions that only it calls, or from the HackerSM64 behavior with the same commands in the same place
 - [x] Behaviors that only call shared functions show which one
-- [x] Guesses are marked with a `?` and explained in a tooltip
+- [x] Guesses are explained in a tooltip
 - [x] Objects without a combo are listed by the name of their behavior
 - [x] Real-ROM verification: `rom_verify` compares all HackerSM64 names with the linker symbols, and `cargo test --test forks` counts right and wrong names in all eight forks, with and without their symbols
 
