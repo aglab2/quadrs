@@ -3,7 +3,7 @@ use crate::handlers::table_of_second_argument;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptCommand};
 use crate::rom::RomRegion;
 use crate::segments::{SegmentBanks, seg02_init_function};
-use crate::text::{Charset, decode_text};
+use crate::text::{Charset, decode_text, title_case};
 use serde::{Deserialize, Serialize};
 
 const SCRIPT_SEGMENT: u32 = 0x15;
@@ -180,7 +180,7 @@ pub(crate) fn find_levels(
             let course = courses.as_ref().map(|c| c[i]);
             let name = course
                 .and_then(|c| names.get(usize::from(c).checked_sub(1)?))
-                .map(|name| name.trim().to_owned())
+                .map(|name| title_case(name.trim()))
                 .filter(|name| !name.is_empty());
             LevelInfo {
                 level_id,
@@ -208,13 +208,13 @@ mod tests {
     #[test]
     fn labels_say_what_is_known() {
         let labels = [
-            info(Some(1), Some("1 AZURE ABYSS")),
+            info(Some(1), Some("1 Azure Abyss")),
             info(Some(26), None),
             info(Some(0), None),
             info(None, None),
         ]
         .map(|l| l.label());
-        let want = ["1 AZURE ABYSS", "Course 26", "No course", "Level"];
+        let want = ["1 Azure Abyss", "Course 26", "No course", "Level"];
         assert_eq!(labels, want.map(|title| format!("{title} (0x27)")));
     }
 

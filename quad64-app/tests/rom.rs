@@ -92,11 +92,11 @@ fn level_and_area_are_selected_through_the_ui() {
     check(&mut h, 0x10, 1);
 
     h.click("No course (0x10)");
-    h.click("1 BOB-OMB BATTLEFIELD (0x09)");
+    h.click("1 Bob-omb Battlefield (0x09)");
     check(&mut h, 0x09, 1);
 
-    h.click("1 BOB-OMB BATTLEFIELD (0x09)");
-    h.click("3 JOLLY ROGER BAY (0x0C)");
+    h.click("1 Bob-omb Battlefield (0x09)");
+    h.click("3 Jolly Roger Bay (0x0C)");
     check(&mut h, 0x0C, 1);
     h.click("Area 2");
     check(&mut h, 0x0C, 2);

@@ -8,6 +8,7 @@
 
 - [x] The table of course names is found in segment 0x02, or in the first translation of ROMs that keep their texts in segment 0x1B
 - [x] Texts in the encoding of the game, Japanese included, and in ASCII are read
+- [x] Names in capitals are shown as titles, such as "Azure Abyss"
 - [x] Courses without a name are shown by number, levels without a course as such. Names of the debug level select are not used
 - [x] Warps are listed with the name of the level they lead to
 - [x] Real-ROM verification: `us.json` has the names of retail, `cargo test --test forks` compares them with the sources of every fork

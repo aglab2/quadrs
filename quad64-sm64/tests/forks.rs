@@ -449,7 +449,14 @@ fn check(fork: &Fork) {
         fork.rom
     );
     let levels = session.list_levels().to_vec();
-    assert_eq!(levels, source_levels(fork.source), "{}", fork.rom);
+    let capitals = |mut levels: Vec<LevelInfo>| {
+        for name in levels.iter_mut().filter_map(|l| l.name.as_mut()) {
+            *name = name.to_uppercase();
+        }
+        levels
+    };
+    let want = capitals(source_levels(fork.source));
+    assert_eq!(capitals(levels.clone()), want, "{}", fork.rom);
     let mut totals = [0; 3];
     let mut behaviors = BTreeSet::new();
     let mut matching = BTreeSet::new();

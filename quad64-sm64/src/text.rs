@@ -19,6 +19,10 @@ const ACCENTS: [(u8, &str); 9] = [
     (0xEC, "ßÇç"),
 ];
 
+const SMALL_WORDS: [&str; 13] = [
+    "a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Charset {
     Western,
@@ -109,6 +113,37 @@ pub(crate) fn decode_text(data: &[u8], charset: Charset) -> Option<String> {
     Some(text)
 }
 
+/// Names in capitals become titles, others are kept.
+pub(crate) fn title_case(text: &str) -> String {
+    if text.contains(char::is_lowercase) {
+        return text.to_owned();
+    }
+    let is_letter = |c: char| c.is_alphabetic() || c == '\'';
+    let mut title = String::new();
+    let mut starts_phrase = true;
+    for part in text.split_inclusive(|c| !is_letter(c)) {
+        let word = part.trim_end_matches(|c| !is_letter(c)).to_lowercase();
+        let separator = part.trim_start_matches(is_letter);
+        let is_small = SMALL_WORDS.contains(&word.as_str()) && !starts_phrase;
+        if is_small || word == "omb" && title.ends_with("Bob-") {
+            title.push_str(&word);
+        } else {
+            let first = word.find(char::is_alphabetic).unwrap_or(0);
+            let (quotes, letters) = word.split_at(first);
+            let mut letters = letters.chars();
+            title.push_str(quotes);
+            title.extend(letters.next().into_iter().flat_map(char::to_uppercase));
+            title.push_str(letters.as_str());
+        }
+        if !word.is_empty() {
+            starts_phrase = false;
+        }
+        title.push_str(separator);
+        starts_phrase |= title.ends_with([':', '!', '?', '(']) || title.ends_with(" -");
+    }
+    title
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +164,32 @@ mod tests {
             decode_text(b"City Escape\0x", Charset::Ascii).as_deref(),
             Some("City Escape")
         );
+    }
+
+    #[test]
+    fn names_in_capitals_become_titles() {
+        for title in [
+            "1 Azure Abyss",
+            "1 Bob-omb Battlefield",
+            "2 Whomp's Fortress",
+            "4 Cool, Cool Mountain",
+            "11 Wet-Dry World",
+            "12 Slip on a Banana Peel",
+            "Bowser in the Dark World",
+            "The Princess's Secret Slide",
+            "Quantum Qube - The Tilted Side",
+        ] {
+            assert_eq!(title_case(&title.to_uppercase()), title);
+        }
+        for kept in [
+            "City Escape",
+            "Vs Bowser",
+            "1 ボムへいの せんじょう",
+            "8",
+            "",
+        ] {
+            assert_eq!(title_case(kept), kept);
+        }
     }
 
     #[test]
