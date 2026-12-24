@@ -19,9 +19,9 @@ fn object_groups(state: &AppState) -> Option<Vec<Group>> {
         items: entries
             .iter()
             .filter(|e| e.id.kind == kind)
-            .map(|e| {
-                let name = level.object_name(session.object_combos(), e.object.data());
-                (ItemRef::Object(e.id), name)
+            .filter_map(|e| {
+                let name = session.object_name(e.object.data()).ok()?;
+                Some((ItemRef::Object(e.id), name))
             })
             .collect(),
     };

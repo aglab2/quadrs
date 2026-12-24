@@ -111,7 +111,9 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef, focus: Option<
     let combo = level
         .find_combo(session.object_combos(), before.model_id, before.behavior)
         .cloned();
-    let name = level.object_name(session.object_combos(), &before);
+    let Ok(name) = session.object_name(&before) else {
+        return;
+    };
     let (behavior_name, evidence) = match session.behavior_names().get(before.behavior) {
         Some(entry) => (entry.label(), entry.evidence.clone()),
         None => (UNDEFINED_BEHAVIOR.into(), None),

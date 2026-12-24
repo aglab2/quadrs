@@ -1,4 +1,3 @@
-use crate::combos::undefined_combo_name;
 use crate::fast3d::{LevelModel, ModelSource};
 use crate::geolayout::GeoSource;
 use crate::service::{RomSession, ServiceResult, UNRESOLVED_ROM_ADDRESS};
@@ -185,7 +184,7 @@ impl RomSession {
                 continue;
             }
             let entry = DumpObject {
-                name: undefined_combo_name(model_id, behavior),
+                name: self.name_without_combo(model_id, behavior),
                 model_id,
                 model_address,
                 behavior,

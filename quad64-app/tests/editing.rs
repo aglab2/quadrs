@@ -95,11 +95,7 @@ fn combo_and_behavior_pickers_replace_the_object() {
         panic!()
     };
     let session = h.state.service.session().unwrap();
-    let level = session.level().unwrap();
-    assert_eq!(
-        level.object_name(session.object_combos(), &o.data),
-        "Yellow Coin"
-    );
+    assert_eq!(session.object_name(&o.data).unwrap(), "Yellow Coin");
     assert_eq!((o.data.behavior_params, o.data.act_mask()), ([0; 4], 0x1F));
     assert!(h.shows("All Acts"));
     assert!(!h.shows("Act 1"));

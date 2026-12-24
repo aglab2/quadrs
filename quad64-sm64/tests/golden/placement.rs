@@ -201,7 +201,7 @@ pub fn placement(rom: &[u8]) -> Sections {
             for entry in session.list_objects(area.area_id)? {
                 let kind = object_kind(entry.id.kind);
                 let key = format!("{id:02X}:{:02X}:{kind}:{:03}", area.area_id, entry.id.index);
-                let name = loaded.object_name(session.object_combos(), entry.object.data());
+                let name = session.object_name(entry.object.data()).unwrap();
                 let ground = area.collision.drop_to_ground(entry.object.data().position);
                 objects.push(line(&object_row(key, &entry.object, ground, name)));
             }

@@ -1,4 +1,4 @@
-use crate::combos::{ObjectCombo, ObjectCombos, undefined_combo_name};
+use crate::combos::{ObjectCombo, ObjectCombos};
 use crate::fast3d::ModelSource;
 use crate::level::{MacroObject, Object3D, ObjectData, PresetMacroEntry, SpecialObject};
 use crate::service::{LevelObject, LoadedLevel};
@@ -37,14 +37,6 @@ impl LoadedLevel {
             self.model_address(model_id).unwrap_or(0),
             behavior,
         )
-    }
-
-    pub fn object_name(&self, combos: &ObjectCombos, data: &ObjectData) -> String {
-        self.find_combo(combos, data.model_id, data.behavior)
-            .map_or_else(
-                || undefined_combo_name(data.model_id, data.behavior),
-                |c| c.name.clone(),
-            )
     }
 
     pub fn available_combos<'a>(&self, combos: &'a ObjectCombos) -> Vec<&'a ObjectCombo> {

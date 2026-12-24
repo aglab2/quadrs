@@ -10,6 +10,7 @@
 - [x] Names come from the behavior's symbol, from functions that only it calls, or from the HackerSM64 behavior with the same commands in the same place
 - [x] Behaviors that only call shared functions show which one
 - [x] Guesses are marked with a `?` and explained in a tooltip
+- [x] Objects without a combo are listed by the name of their behavior
 - [x] Real-ROM verification: `rom_verify` compares all HackerSM64 names with the linker symbols, and `cargo test --test forks` counts right and wrong names in all eight forks, with and without their symbols
 
 Note: the original editor has no names for decomp ROMs. HackerSM64 itself is the source of the known behaviors, so only the other forks measure how good the guesses are. Without symbols nothing is named in Star Road, because its `randomize_object` command is then unknown.

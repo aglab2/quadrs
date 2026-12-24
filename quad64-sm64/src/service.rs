@@ -1,6 +1,6 @@
 use crate::behavior::naming::name_behaviors;
 use crate::behavior::{BehaviorScript, parse_behavior_script};
-use crate::combos::{BehaviorNames, ObjectCombos};
+use crate::combos::{BehaviorNameEntry, BehaviorNames, ObjectCombos, undefined_combo_name};
 use crate::descriptions::{
     LevelScriptDescriber, describe_f3dex2_command, describe_f3dex3_command,
     describe_fast3d_command, fast3d_layouts,
@@ -707,6 +707,26 @@ impl RomSession {
 
     pub fn behavior_names(&self) -> &BehaviorNames {
         &self.behavior_names
+    }
+
+    pub fn object_name(&self, data: &ObjectData) -> ServiceResult<String> {
+        let combo = self
+            .level()?
+            .find_combo(&self.object_combos, data.model_id, data.behavior);
+        Ok(combo.map_or_else(
+            || self.name_without_combo(data.model_id, data.behavior),
+            |c| c.name.clone(),
+        ))
+    }
+
+    pub(crate) fn name_without_combo(&self, model_id: u16, behavior: u32) -> String {
+        self.behavior_names
+            .get(behavior)
+            .filter(|_| self.is_decomp())
+            .map_or_else(
+                || undefined_combo_name(model_id, behavior),
+                BehaviorNameEntry::label,
+            )
     }
 
     pub fn object_combos(&self) -> &ObjectCombos {

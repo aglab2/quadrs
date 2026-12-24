@@ -381,8 +381,7 @@ impl AppState {
             MenuAction::RenameCombo => {
                 self.rename = self.primary_object().and_then(|(_, object)| {
                     let session = self.service.session()?;
-                    let level = session.level().ok()?;
-                    Some(level.object_name(session.object_combos(), object.data()))
+                    session.object_name(object.data()).ok()
                 });
             }
             MenuAction::SetTheme(theme) => self.set_theme(theme),

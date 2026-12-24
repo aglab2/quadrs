@@ -3,7 +3,7 @@ mod common;
 use common::{Harness, decomp_fixture, fork_roms};
 use quad64_app::MenuAction;
 use quad64_app::viewer::Scene;
-use quad64_sm64::LEVEL_IDS;
+use quad64_sm64::{LEVEL_IDS, UNDEFINED_BEHAVIOR};
 use std::path::Path;
 
 const END_SCREEN: u16 = 0x19;
@@ -104,7 +104,10 @@ fn guessed_behavior_names_are_marked() {
         .unwrap();
     assert!(name.is_guess());
     let label = format!("{}?", name.name);
+    let dumped = session.dump_objects().unwrap();
+    assert!(dumped.iter().any(|o| o.name == label));
+    assert!(h.shows(&label));
     h.state
         .select_item(quad64_app::ItemRef::Object(entry.id), false);
-    assert!(h.shows(&label));
+    assert!(!h.shows(UNDEFINED_BEHAVIOR));
 }
