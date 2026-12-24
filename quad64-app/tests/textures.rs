@@ -7,13 +7,16 @@ use quad64_app::textures::{
 use quad64_app::{AppState, MenuAction, TextureTab, TextureTarget, compose};
 use quad64_sm64::{TextureCategory, TextureFormat};
 use sha1::{Digest, Sha1};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[path = "../../quad64-sm64/tests/support/extended_rom.rs"]
 mod extended_rom;
+#[allow(dead_code)]
+#[path = "../../quad64-sm64/tests/support/golden.rs"]
+mod golden;
 
 use extended_rom::{extended_rom, test_image};
+use golden::{record, text};
 
 const BOB: u16 = 0x09;
 
@@ -21,7 +24,10 @@ fn fixture() -> Option<Vec<u8>> {
     let path = std::env::var_os("QUAD64_ROM")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64"))
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ROMs/baserom.us.z64"
+            ))
         });
     let rom = std::fs::read(path).ok();
     if rom.is_none() {
@@ -30,19 +36,8 @@ fn fixture() -> Option<Vec<u8>> {
     rom
 }
 
-fn golden() -> BTreeMap<String, Vec<String>> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../quad64-sm64/golden/textures.tsv"
-    );
-    std::fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .map(|l| {
-            let mut cols = l.split('\t').map(str::to_string);
-            (cols.next().unwrap(), cols.collect())
-        })
-        .collect()
+fn edited_rom(id: &str) -> &str {
+    text(record("texture_edits", id), "rom_sha1")
 }
 
 fn sha1(data: &[u8]) -> String {
@@ -168,26 +163,25 @@ fn png(dir: &tempfile::TempDir, width: usize, height: usize) -> PathBuf {
 #[test]
 fn compressed_level_textures_are_shown_but_not_importable() {
     let Some(rom) = fixture() else { return };
-    let want = golden();
     let mut h = Harness::new(rom, BOB);
     for (category, key) in TextureCategory::ALL
         .into_iter()
         .zip(["all", "level", "models", "objects"])
     {
         h.click(category.label());
-        let count = &want[&format!("list:us:09:{key}")][0];
+        let count = &record("texture_lists", &format!("us:09:{key}"))["textures"];
         assert!(h.shows(&format!("{count} textures, none selected")));
     }
     h.click(TextureCategory::Level.label());
     assert_eq!(h.visible().thumbnails().len(), 18);
 
     h.click_thumbnail(2);
-    let row = &want["tex:us:09:level:002"];
-    let (width, height) = row[3].split_once('x').unwrap();
+    let row = record("textures", "us:09:level:002");
+    let (width, height) = text(row, "size").split_once('x').unwrap();
     for text in [
-        format!("Seg Addr: {}", row[0]),
+        format!("Seg Addr: {}", text(row, "address")),
         "ROM Address: N/A (compressed)".into(),
-        format!("Format: {}", row[2]),
+        format!("Format: {}", text(row, "format")),
         format!("Width: {width}"),
         format!("Height: {height}"),
         COMPRESSED_NOTICE.into(),
@@ -210,7 +204,7 @@ fn compressed_level_textures_are_shown_but_not_importable() {
     assert!(h.state.textures.is_dialog_open());
 
     h.state.apply(MenuAction::LoadLevel(0x05));
-    let count = &want["list:us:05:level"][0];
+    let count = &record("texture_lists", "us:05:level")["textures"];
     assert!(h.shows(&format!("{count} textures, none selected")));
     h.state.apply(MenuAction::CloseRom);
     assert!(h.shows("Texture editor"));
@@ -219,15 +213,14 @@ fn compressed_level_textures_are_shown_but_not_importable() {
 #[test]
 fn level_texture_import_matches_original_and_keeps_the_selection() {
     let Some(rom) = fixture() else { return };
-    let want = golden();
     let mut h = Harness::new(extended_rom(&rom), BOB);
     let original = h.rom_sha1();
-    assert_eq!(original, want["rom:ext"][0]);
+    assert_eq!(original, edited_rom("ext:unedited"));
     h.click_thumbnail(0);
     let selected = h.state.textures.selected.unwrap();
     assert_eq!(format!("{:08X}", selected.address), "09005800");
-    let rom_address = &want["tex:ext:09:all:000"][1];
-    assert!(h.shows(&format!("ROM Address: {rom_address}")));
+    let rom_address = golden::address(record("textures", "ext:09:all:000"), "rom").unwrap();
+    assert!(h.shows(&format!("ROM Address: {rom_address:X}")));
     let target = TextureTarget::Level(selected);
 
     let dir = tempfile::tempdir().unwrap();
@@ -241,7 +234,7 @@ fn level_texture_import_matches_original_and_keeps_the_selection() {
     let path = png(&dir, selected.width as usize, selected.height as usize);
     let scene = h.state.viewport.scene(&h.state.service);
     assert!(import_image(&mut h.state, &target, &path));
-    assert_eq!(h.rom_sha1(), want["import:ext:09:09005800"][0]);
+    assert_eq!(h.rom_sha1(), edited_rom("ext:09:import:09005800"));
     let edited = h.state.viewport.scene(&h.state.service);
     assert_ne!(scene.models, edited.models);
     assert_eq!(edited.id, h.state.viewport.scene(&h.state.service).id);
@@ -274,16 +267,16 @@ fn level_texture_import_matches_original_and_keeps_the_selection() {
 #[test]
 fn other_textures_offer_every_format() {
     let Some(rom) = fixture() else { return };
-    let want = golden();
     let mut h = Harness::new(extended_rom(&rom), BOB);
     h.click(TextureTab::Other.label());
     h.click("Menu");
     assert!(h.shows("16 textures, none selected"));
     h.click_thumbnail(0);
-    let row = &want["other:ext:09:3:000"];
-    assert!(h.shows(&format!("Name: {}", row[1])));
-    assert!(h.shows(&format!("Seg Addr: {}", row[2])));
-    assert!(h.shows(&format!("ROM Address: {}", row[3])));
+    let row = record("other_textures", "ext:09:3:000");
+    assert!(h.shows(&format!("Name: {}", text(row, "name"))));
+    assert!(h.shows(&format!("Seg Addr: {}", text(row, "address"))));
+    let rom_address = golden::address(row, "rom").unwrap();
+    assert!(h.shows(&format!("ROM Address: {rom_address:X}")));
 
     let session = h.state.service.session().unwrap();
     let texture = session.other_textures().unwrap()[3].textures[0].clone();
@@ -310,14 +303,13 @@ fn other_textures_offer_every_format() {
     let path = png(&dir, texture.width, texture.height);
     let target = TextureTarget::Other(texture.clone(), texture.format);
     assert!(import_image(&mut h.state, &target, &path));
-    assert_eq!(h.rom_sha1(), want["otherimport:ext:09:3:000"][0]);
-    assert!(h.shows(&format!("Name: {}", row[1])));
+    assert_eq!(h.rom_sha1(), edited_rom("ext:09:import_other:3:000"));
+    assert!(h.shows(&format!("Name: {}", text(row, "name"))));
 }
 
 #[test]
 fn sky_background_edits_match_original() {
     let Some(rom) = fixture() else { return };
-    let want = golden();
     let mut h = Harness::new(rom.clone(), BOB);
     h.click(TextureTab::Sky.label());
     assert!(h.shows(COMPRESSED_NOTICE));
@@ -331,7 +323,7 @@ fn sky_background_edits_match_original() {
     let dir = tempfile::tempdir().unwrap();
     let path = png(&dir, 248, 248);
     assert!(import_image(&mut h.state, &TextureTarget::Sky, &path));
-    assert_eq!(h.rom_sha1(), want["skyimport:ext:09:01"][0]);
+    assert_eq!(h.rom_sha1(), edited_rom("ext:09:01:import_sky"));
 
     let mut h = Harness::new(ext, BOB);
     h.click(TextureTab::Sky.label());
@@ -343,11 +335,10 @@ fn sky_background_edits_match_original() {
         [3, 17, 30],
         false
     ));
-    let row = &want["skycolor:ext:09:01"];
-    assert_eq!(h.rom_sha1(), row[0]);
+    assert_eq!(h.rom_sha1(), edited_rom("ext:09:01:sky_color"));
     assert!(h.shows("17"));
     h.click("Match fog color with bg color");
-    assert_eq!(h.rom_sha1(), row[1]);
+    assert_eq!(h.rom_sha1(), edited_rom("ext:09:01:sky_and_fog_color"));
     h.click("Use texture");
     h.visible();
     assert!(h.state.textures.sky().uses_texture());

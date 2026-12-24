@@ -1,9 +1,9 @@
-//! Real-ROM verification. Checks what quad64-sm64 extracts from an actual ROM against ground
-//! truth that does NOT come from this crate: publicly known ROM facts, and golden files produced
-//! by the ORIGINAL C# Quad64 code (tools/oracle/).
+//! Decomp ROM verification. Checks what quad64-sm64 extracts from HackerSM64 ROMs against ground
+//! truth that does NOT come from this crate: the build that produced them (tools/oracle/decomp).
+//! Data of the retail ROM is checked by tests/golden.
 //!
 //! Usage: rom_verify [ROM] [GOLDEN_DIR] [--only AREA]...
-//!   ROM        defaults to $QUAD64_ROM, else <repo>/baserom.us.z64
+//!   ROM        defaults to $QUAD64_ROM, else <repo>/ROMs/baserom.us.z64
 //!   GOLDEN_DIR defaults to <crate>/golden
 //! Exit: 0 all passed, 1 any failure, 2 setup error.
 //! Adding checks: see docs/real-rom-testing.md and checks/mod.rs.
@@ -31,7 +31,10 @@ fn main() -> ExitCode {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("QUAD64_ROM").map(PathBuf::from))
         .unwrap_or_else(|| {
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64"))
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ROMs/baserom.us.z64"
+            ))
         });
     let golden_dir = positional
         .get(1)

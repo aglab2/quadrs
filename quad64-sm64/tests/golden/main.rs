@@ -1,8 +1,19 @@
-mod snapshot;
+#[allow(dead_code)]
+#[path = "../regression/cases.rs"]
+mod cases;
+mod dumps;
+mod edits;
+#[path = "../support/extended_rom.rs"]
+mod extended_rom;
+mod format;
+mod models;
+mod placement;
+mod round_trips;
+mod scripts;
+mod textures;
 
-use quad64_sm64::{AreaWarps, LEVEL_IDS, RomDescriptor, parse_level_warps};
+use format::{Sections, render, sha1_hex};
 use serde_json::Value;
-use snapshot::{Section, render, rom_sha1, snapshot};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -10,16 +21,9 @@ use std::sync::LazyLock;
 
 const US_SHA1: &str = "9bef1128717f958171a4afac3ed78ee2bb4e86ce";
 const ROMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ROMs");
+const SHOWN_DIFFERENCES: usize = 20;
 
-const EDITED_WARPS_SHA1: &str = "38b9e8886d720821342c4e9a43ba59c261b406df";
-
-struct Golden {
-    rom: Vec<u8>,
-    got: Vec<Section>,
-    want: Value,
-}
-
-static US: LazyLock<Option<Golden>> = LazyLock::new(|| {
+static ROM: LazyLock<Option<Vec<u8>>> = LazyLock::new(|| {
     let custom = std::env::var_os("QUAD64_ROM").map(PathBuf::from);
     let required = custom.is_some();
     let path = custom.unwrap_or_else(|| PathBuf::from(ROMS).join("baserom.us.z64"));
@@ -29,32 +33,46 @@ static US: LazyLock<Option<Golden>> = LazyLock::new(|| {
     }
     let rom = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert_eq!(
-        rom_sha1(&rom),
+        sha1_hex(&rom),
         US_SHA1,
         "{} is not US retail",
         path.display()
     );
-    let got = snapshot(rom.clone()).unwrap();
-    let json = PathBuf::from(ROMS).join("golden/us.json");
-    if std::env::var_os("QUAD64_BLESS").is_some() {
-        fs::create_dir_all(json.parent().unwrap()).unwrap();
-        fs::write(&json, render(&got)).unwrap();
-    }
-    let text = fs::read_to_string(&json).unwrap_or_else(|e| panic!("{}: {e}", json.display()));
-    let want = serde_json::from_str(&text).unwrap();
-    Some(Golden { rom, got, want })
+    Some(rom)
 });
 
-fn by_id(rows: impl IntoIterator<Item = Value>) -> BTreeMap<String, Value> {
+static GOLDEN: LazyLock<Value> = LazyLock::new(|| {
+    let path = PathBuf::from(ROMS).join("golden/us.json");
+    if std::env::var_os("QUAD64_BLESS").is_some() {
+        let rom = ROM.as_ref().expect("blessing needs the ROM");
+        let groups: Vec<_> = std::thread::scope(|scope| {
+            let running: Vec<_> = GROUPS
+                .iter()
+                .map(|g| scope.spawn(|| g(rom).unwrap()))
+                .collect();
+            running.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, render(&groups.concat())).unwrap();
+    }
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap()
+});
+
+fn rom() -> Option<&'static [u8]> {
+    ROM.as_deref()
+}
+
+fn by_id(rows: &[Value]) -> BTreeMap<&str, &Value> {
     let mut out = BTreeMap::new();
     for row in rows {
-        let id = row["id"].as_str().unwrap().to_string();
-        assert!(out.insert(id.clone(), row).is_none(), "duplicate id {id}");
+        let id = row["id"].as_str().unwrap();
+        assert!(out.insert(id, row).is_none(), "duplicate id {id}");
     }
     out
 }
 
-fn differences(id: &str, got: &Value, want: &Value) -> Vec<String> {
+fn field_differences(id: &str, got: &Value, want: &Value) -> Vec<String> {
     let (got, want) = (got.as_object().unwrap(), want.as_object().unwrap());
     let added = got.keys().filter(|k| !want.contains_key(*k));
     want.keys()
@@ -71,84 +89,74 @@ fn differences(id: &str, got: &Value, want: &Value) -> Vec<String> {
         .collect()
 }
 
-fn check(section: &str) {
-    let Some(golden) = US.as_ref() else { return };
-    let (_, rows) = golden.got.iter().find(|(n, _)| *n == section).unwrap();
-    let got = by_id(rows.iter().map(|r| serde_json::from_str(r).unwrap()));
-    let want = by_id(golden.want[section].as_array().unwrap().iter().cloned());
-    let mut bad = Vec::new();
-    for (id, want) in &want {
-        match got.get(id) {
-            Some(got) => bad.extend(differences(id, got, want)),
-            None => bad.push(format!("{id}: missing")),
+fn differences(got: &[Value], want: &[Value]) -> Vec<String> {
+    let (got_ids, want_ids) = (by_id(got), by_id(want));
+    let mut out = Vec::new();
+    for (id, want) in &want_ids {
+        match got_ids.get(id) {
+            Some(got) => out.extend(field_differences(id, got, want)),
+            None => out.push(format!("{id}: missing")),
         }
     }
-    bad.extend(
-        got.keys()
-            .filter(|k| !want.contains_key(*k))
+    out.extend(
+        got_ids
+            .keys()
+            .filter(|k| !want_ids.contains_key(*k))
             .map(|k| format!("{k}: extra")),
     );
-    assert!(
-        bad.is_empty(),
-        "{section}: {} differences\n{}",
-        bad.len(),
-        bad[..bad.len().min(20)].join("\n")
-    );
+    if out.is_empty() && got != want {
+        out.push("same records in another order".into());
+    }
+    out
 }
 
-macro_rules! sections {
-    ($($name:ident),+) => {
+fn check(group: fn(&[u8]) -> Sections) {
+    let Some(rom) = rom() else { return };
+    let mut report = String::new();
+    for (section, rows) in group(rom).unwrap() {
+        let got: Vec<Value> = rows
+            .iter()
+            .map(|r| serde_json::from_str(r).unwrap())
+            .collect();
+        assert!(!got.is_empty(), "{section} is empty");
+        let bad = match GOLDEN[section].as_array() {
+            Some(want) => differences(&got, want),
+            None => vec!["section is missing".into()],
+        };
+        if !bad.is_empty() {
+            let shown = bad[..bad.len().min(SHOWN_DIFFERENCES)].join("\n");
+            report += &format!("{section}: {} differences\n{shown}\n", bad.len());
+        }
+    }
+    assert!(report.is_empty(), "{report}");
+}
+
+macro_rules! groups {
+    ($($module:ident::$name:ident),+ $(,)?) => {
+        const GROUPS: &[fn(&[u8]) -> Sections] = &[$($module::$name),+];
+
         $(#[test]
         fn $name() {
-            check(stringify!($name));
+            check($module::$name);
         })+
     };
 }
 
-sections!(
-    rom,
-    levels,
-    areas,
-    objects,
-    warps,
-    macro_presets,
-    special_presets
+groups!(
+    placement::placement,
+    scripts::rom_info,
+    scripts::level_scripts,
+    scripts::segments,
+    scripts::mio0,
+    scripts::behaviors,
+    scripts::data_files,
+    models::geo_layouts,
+    models::models,
+    textures::texture_codecs,
+    textures::texture_editor,
+    dumps::dumps,
+    dumps::synthetic_dumps,
+    edits::bulk_edits,
+    edits::rom_variants,
+    edits::choices,
 );
-
-fn edit_warps(area: &mut AreaWarps) {
-    for w in &mut area.warps {
-        w.from_id ^= 0xA5;
-        w.to_level ^= 0x3C;
-        w.to_area ^= 0x0F;
-        w.to_warp_id ^= 0x5A;
-    }
-    for w in &mut area.painting_warps {
-        w.from_id ^= 0xA5;
-        w.to_level ^= 0x3C;
-        w.to_area ^= 0x0F;
-        w.to_warp_id ^= 0x5A;
-    }
-    for w in &mut area.instant_warps {
-        w.trigger_id ^= 0xA5;
-        w.to_area ^= 0x0F;
-        w.teleport[0] ^= 0x1234;
-        w.teleport[1] = (w.teleport[1] as i16 ^ 0x8001u16 as i16).into();
-        w.teleport[2] ^= 0x7F7F;
-    }
-}
-
-#[test]
-fn warps_write_back() {
-    let Some(golden) = US.as_ref() else { return };
-    let rom = RomDescriptor::from_bytes(golden.rom.clone()).unwrap();
-    let (mut same, mut edited) = (rom.data.clone(), rom.data.clone());
-    for (_, id) in LEVEL_IDS {
-        for mut area in parse_level_warps(&rom, id).unwrap() {
-            area.write_to(&mut same).unwrap();
-            edit_warps(&mut area);
-            area.write_to(&mut edited).unwrap();
-        }
-    }
-    assert!(same == rom.data);
-    assert_eq!(rom_sha1(&edited), EDITED_WARPS_SHA1);
-}

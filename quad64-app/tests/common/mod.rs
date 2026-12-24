@@ -9,7 +9,10 @@ pub fn fixture() -> Option<PathBuf> {
     let path = std::env::var_os("QUAD64_ROM")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64"))
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ROMs/baserom.us.z64"
+            ))
         });
     if path.exists() {
         Some(path)
@@ -25,7 +28,7 @@ pub fn decomp_fixture() -> Option<PathBuf> {
         .unwrap_or_else(|| {
             PathBuf::from(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../HackerSM64/build/us_n64/sm64.z64"
+                "/../ROMs/decomp_vanilla.z64"
             ))
         });
     if path.exists() {

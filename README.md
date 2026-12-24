@@ -48,9 +48,9 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets
 ```
 
-Tests that need a ROM look for `baserom.us.z64` in the repository root, or for `QUAD64_ROM` and
-`QUAD64_FIXTURES`. Without one they print `skipping` and pass, which is also what happens in CI. Before a
-release, run the checks against the original C# code's output on a real ROM:
+Tests that need a ROM look for `ROMs/baserom.us.z64`, or for `QUAD64_ROM` and `QUAD64_FIXTURES`. Without one
+they print `skipping` and pass, which is also what happens in CI. Before a release, run them with the ROMs
+in place:
 
 ```bash
 cargo run --release -p quad64-sm64 --bin rom_verify

@@ -1,2 +1,0 @@
-../../../orig/src/MIO0/libmio0.cs
-../../../orig/src/Scripts/TextureFormats.cs

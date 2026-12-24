@@ -64,5 +64,6 @@ fn renamed_objects_of_a_decomp_rom_do_not_change_the_retail_names() {
         .filter(|f| f.starts_with("ObjectCombos"))
         .collect();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(files, ["ObjectCombos_decomp_sm64.json"]);
+    let name = rom.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(files, [format!("ObjectCombos_decomp_{name}.json")]);
 }

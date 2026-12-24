@@ -1,32 +1,25 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../../quad64-sm64/tests/support/golden.rs"]
+mod golden;
 
 use common::{Harness, fixture};
+use golden::{id, records, text};
 use quad64_app::panels::top_bar::summary_text;
 use quad64_app::{AppState, AreaSummary, MenuAction};
 use quad64_sm64::{RomFormat, RomRegion};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-fn golden(name: &str) -> String {
-    std::fs::read_to_string(format!(
-        "{}/../quad64-sm64/golden/{name}.tsv",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
-}
-
 fn expected_summaries() -> Vec<AreaSummary> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ROMs/golden/us.json");
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let records = |section: &str| golden[section].as_array().unwrap().clone();
     let key = |record: &Value| {
-        let mut parts = record["id"].as_str().unwrap().split(':');
+        let mut parts = id(record).split(':');
         let mut hex = || u16::from_str_radix(parts.next().unwrap(), 16).unwrap();
         (hex(), hex() as u8)
     };
     let mut warps: BTreeMap<(u16, u8), usize> = BTreeMap::new();
     for warp in records("warps") {
-        *warps.entry(key(&warp)).or_default() += 1;
+        *warps.entry(key(warp)).or_default() += 1;
     }
     records("areas")
         .iter()
@@ -122,18 +115,15 @@ fn level_and_area_are_selected_through_the_ui() {
     h.click("View");
     h.click("ROM Info");
     let visible = h.visible();
-    let info = golden("rominfo");
-    let rows: Vec<Vec<&str>> = info
-        .lines()
-        .filter_map(|l| l.strip_prefix("info:z64:"))
-        .map(|l| l.split('\t').collect())
+    let rows: Vec<_> = records("rom_info")
+        .iter()
+        .filter_map(|r| Some((id(r).strip_prefix("z64:")?, text(r, "text"))))
         .collect();
-    assert_eq!(rows.len(), 5);
-    for row in rows {
-        assert!(visible.iter().any(|(t, _)| t == row[0]), "{row:?}");
-        if row[0] != "File Name" {
-            assert!(visible.iter().any(|(t, _)| t == row[1]), "{row:?}");
-        }
+    assert_eq!(rows.len(), 4);
+    assert!(visible.iter().any(|(t, _)| t == "File Name"));
+    for (name, value) in rows {
+        assert!(visible.iter().any(|(t, _)| t == name), "{name}");
+        assert!(visible.iter().any(|(t, _)| t == value), "{value}");
     }
 
     h.state.apply(MenuAction::LoadLevel(0x30));

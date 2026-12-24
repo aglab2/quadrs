@@ -1,0 +1,152 @@
+use crate::format::{Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
+use quad64_sm64::{
+    GeoLayoutNode, GeoSource, LEVEL_IDS, LevelModel, Mesh, ModelSource, RomDescriptor,
+    SegmentBanks, parse_level_geo_layouts, parse_level_models,
+};
+
+const DETAILED_LEVEL: u16 = 0x09;
+
+fn command_line(seg: u32, rom: Option<u32>, bytes: &[u8]) -> String {
+    format!("{seg:08X}\t{:08X}\t{}", rom.unwrap_or(u32::MAX), hex(bytes))
+}
+
+pub fn geo_layouts(rom: &[u8]) -> Sections {
+    let rom = RomDescriptor::from_bytes(rom.to_vec())?;
+    let mut banks = SegmentBanks::for_rom(&rom)?;
+    let (mut layouts, mut commands, mut lists) = (Rows::new(), Rows::new(), Rows::new());
+    for (_, id) in LEVEL_IDS {
+        banks.clear_level();
+        let level = parse_level_geo_layouts(&rom.data, &mut banks, id)?;
+        for (n, geo) in level.iter().enumerate() {
+            let key = format!("{id:02X}:{n:03}");
+            let nodes = geo.layout.flatten();
+            let line =
+                |n: &&GeoLayoutNode| command_line(n.seg_address, n.rom_address, n.command.raw());
+            let command_lines: Vec<String> = nodes.iter().map(line).collect();
+            let list_lines: Vec<String> = geo
+                .layout
+                .display_lists
+                .iter()
+                .map(|d| {
+                    let [x, y, z] = d.offset;
+                    let (layer, first) = (d.layer, u8::from(d.first_use));
+                    format!(
+                        "{layer}\t{:08X}\t{x}\t{y}\t{z}\t{:08X}\t{first}",
+                        d.address, d.scale
+                    )
+                })
+                .collect();
+            layouts.push(row! {
+                "id": key,
+                "source": match geo.source {
+                    GeoSource::Area(a) => format!("area:{a:02X}"),
+                    GeoSource::Model(m) => format!("model:{m:02X}"),
+                },
+                "entry": hex8(geo.layout.entry),
+                "area": geo.layout.area.map(hex2),
+                "failed": geo.error.is_some(),
+                "commands": command_lines.len(),
+                "commands_sha1": lines_sha1(&command_lines),
+                "display_lists": list_lines.len(),
+                "display_lists_sha1": lines_sha1(&list_lines),
+            });
+            if id != DETAILED_LEVEL {
+                continue;
+            }
+            for (i, n) in nodes.iter().enumerate() {
+                commands.push(row! {
+                    "id": format!("{key}:{i:04}"),
+                    "seg": hex8(n.seg_address),
+                    "rom": n.rom_address.map(hex8),
+                    "bytes": hex(n.command.raw()),
+                });
+            }
+            for (i, d) in geo.layout.display_lists.iter().enumerate() {
+                lists.push(row! {
+                    "id": format!("{key}:{i:04}"),
+                    "layer": d.layer,
+                    "address": hex8(d.address),
+                    "offset": d.offset,
+                    "scale": hex8(d.scale),
+                    "first_use": d.first_use,
+                });
+            }
+        }
+    }
+    Ok(vec![
+        ("geo_layouts", layouts),
+        ("geo_commands", commands),
+        ("geo_display_lists", lists),
+    ])
+}
+
+fn geometry(mesh: &Mesh) -> Vec<u8> {
+    let vertices = mesh
+        .positions
+        .iter()
+        .zip(&mesh.tex_coords)
+        .zip(&mesh.colors);
+    vertices
+        .flat_map(|((p, t), c)| p.iter().chain(t).chain(c))
+        .flat_map(|f| f.to_le_bytes())
+        .chain(mesh.indices.iter().flat_map(|i| i.to_le_bytes()))
+        .collect()
+}
+
+fn model_row(id: String, lm: &LevelModel) -> String {
+    let commands: Vec<String> = lm
+        .display_lists
+        .iter()
+        .flat_map(|d| d.display_list.flatten())
+        .map(|n| command_line(n.seg_address, n.rom_address, n.command.raw()))
+        .collect();
+    let fog = lm.model.fog.as_ref();
+    row! {
+        "id": id,
+        "source": match lm.source {
+            ModelSource::Area(a) => format!("area:{a:02X}"),
+            ModelSource::GeoModel(m) => format!("model:{m:02X}"),
+            ModelSource::DisplayListModel(m) => format!("list_model:{m:02X}"),
+        },
+        "entry": hex8(lm.entry),
+        "area": lm.area.map(hex2),
+        "failed": lm.error.is_some(),
+        "commands": commands.len(),
+        "commands_sha1": lines_sha1(&commands),
+        "meshes": lm.model.meshes.len(),
+        "triangles": lm.model.triangle_count,
+        "fog_color": fog.map(|f| hex(&f.color)),
+        "fog_rom": fog.map(|f| f.rom_locations.iter().map(|l| hex8(*l)).collect::<Vec<_>>()),
+    }
+}
+
+pub fn models(rom: &[u8]) -> Sections {
+    let rom = RomDescriptor::from_bytes(rom.to_vec())?;
+    let mut banks = SegmentBanks::for_rom(&rom)?;
+    let (mut models, mut meshes) = (Rows::new(), Rows::new());
+    for (_, id) in LEVEL_IDS {
+        banks.clear_level();
+        for (n, lm) in parse_level_models(&rom.data, &mut banks, id)?
+            .iter()
+            .enumerate()
+        {
+            let key = format!("{id:02X}:{n:03}");
+            for (i, m) in lm.model.meshes.iter().enumerate() {
+                let t = &m.texture;
+                let wrap = [t.wrap_s, t.wrap_t].map(|w| format!("{:04X}", w.gl_enum()));
+                meshes.push(row! {
+                    "id": format!("{key}:{i:03}"),
+                    "texture": hex8(t.address),
+                    "wrap": wrap,
+                    "size": format!("{}x{}", t.width, t.height),
+                    "texture_sha1": sha1_hex(&t.rgba),
+                    "vertices": m.positions.len(),
+                    "indices": m.indices.len(),
+                    "sha1": sha1_hex(&geometry(m)),
+                });
+            }
+            models.push(model_row(key, lm));
+        }
+    }
+    Ok(vec![("models", models), ("meshes", meshes)])
+}

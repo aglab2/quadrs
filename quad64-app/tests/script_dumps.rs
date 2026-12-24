@@ -3,10 +3,13 @@ use quad64_app::script_dumps::{DUMP_KINDS, NO_SCRIPT, UNREADABLE_LIST_TEXT};
 use quad64_app::{AppState, CentralView, DumpSection, MenuAction, compose};
 use quad64_sm64::{DumpObjectSort, LEVEL_IDS, RomSession, ScriptKind};
 use sha1::{Digest, Sha1};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-type Rows = BTreeMap<String, Vec<String>>;
+#[allow(dead_code)]
+#[path = "../../quad64-sm64/tests/support/golden.rs"]
+mod golden;
+
+use golden::{find, record, text};
 
 const BOB: u16 = 0x09;
 const END_CAKE: u16 = 0x19;
@@ -15,7 +18,10 @@ fn fixture() -> Option<PathBuf> {
     let path = std::env::var_os("QUAD64_ROM")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64"))
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ROMs/baserom.us.z64"
+            ))
         });
     if path.exists() {
         Some(path)
@@ -25,18 +31,13 @@ fn fixture() -> Option<PathBuf> {
     }
 }
 
-fn golden() -> Rows {
-    std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../quad64-sm64/golden/dumps.tsv"
-    ))
-    .unwrap()
-    .lines()
-    .map(|l| {
-        let mut cols = l.split('\t').map(str::to_string);
-        (cols.next().unwrap(), cols.collect())
-    })
-    .collect()
+fn golden_sha(id: &str) -> &str {
+    text(record("dump_texts", id), "sha1")
+}
+
+fn golden_lists(id: &str) -> Option<Vec<&str>> {
+    let lists = find("dump_texts", id)?["display_lists"].as_array()?;
+    Some(lists.iter().filter_map(|l| l.as_str()).collect())
 }
 
 fn sha(text: &str) -> String {
@@ -185,28 +186,25 @@ fn dump_view_works_without_rom() {
 
 #[test]
 fn option_labels_and_defaults_match_original() {
-    let golden = golden();
     let mut h = Harness::new();
     let o = h.state.script_dumps.options;
     let defaults = [
-        ("showRomCB", o.rom_address),
-        ("SegAddrCB", o.seg_address),
-        ("CommCB", o.comments),
-        ("FormatCB", o.format),
-        ("IndentCB", o.indent),
-        ("wordWrapCB", h.state.script_dumps.word_wrap),
+        ("Show ROM address", true, o.rom_address),
+        ("Show segment address", true, o.seg_address),
+        ("Show generated comments", true, o.comments),
+        ("Format bytes", true, o.format),
+        ("Indent bytes", true, o.indent),
+        ("Word wrap", false, h.state.script_dumps.word_wrap),
     ];
-    for (name, value) in defaults {
-        let row = &golden[&format!("option:{name}")];
-        assert!(h.shows(&row[0]), "{}", row[0]);
-        assert_eq!(row[1], u8::from(value).to_string(), "{name}");
+    for (label, want, value) in defaults {
+        assert!(h.shows(label), "{label}");
+        assert_eq!(value, want, "{label}");
     }
 }
 
 #[test]
 fn every_tab_of_every_level_matches_original() {
     let Some(rom) = fixture() else { return };
-    let golden = golden();
     let mut state = AppState::new();
     assert!(state.open_rom(&rom));
     for (_, level) in LEVEL_IDS {
@@ -218,39 +216,40 @@ fn every_tab_of_every_level_matches_original() {
         } = &mut state;
         d.select_kind(ScriptKind::LevelScript);
         assert!(d.sync(service));
-        let row = &golden[&format!("ls:{level:02X}")];
-        assert_eq!(d.text().line_count().to_string(), row[0]);
-        assert_eq!(sha(d.text().as_str()), row[1]);
+        let row = record("dump_texts", &format!("{level:02X}:level_script"));
+        assert_eq!(row["lines"], d.text().line_count());
+        assert_eq!(row["sha1"], sha(d.text().as_str()));
 
         for area in service.area_ids() {
             d.select_area(area);
             d.select_kind(ScriptKind::GeoLayout);
             d.sync(service);
-            let row = &golden[&format!("geo:{level:02X}:A{area:02X}")];
-            assert_eq!(sha(d.text().as_str()), row[1]);
+            let key = format!("{level:02X}:area:{area:02X}");
+            assert_eq!(sha(d.text().as_str()), golden_sha(&format!("{key}:geo")));
 
             d.select_kind(ScriptKind::Fast3D);
             d.sync(service);
-            let Some(row) = golden.get(&format!("f3d:{level:02X}:A{area:02X}")) else {
-                assert!(golden.contains_key(&format!("crash:{level:02X}")));
+            let key = format!("{key}:fast3d");
+            let Some(lists) = golden_lists(&key) else {
+                assert_eq!(level, END_CAKE);
                 assert_eq!(d.text().as_str(), NO_SCRIPT);
                 continue;
             };
-            assert_eq!(d.display_lists().join(","), row[3]);
+            assert_eq!(d.display_lists(), lists);
             let mut joined = String::new();
             for i in 0..d.display_lists().len() {
                 d.display_list = i;
                 d.sync(service);
                 joined += d.text().as_str();
             }
-            assert_eq!(sha(&joined), row[1]);
+            assert_eq!(sha(&joined), golden_sha(&key));
         }
 
         d.select_section(DumpSection::Objects);
         for (kind, key) in [
             (ScriptKind::GeoLayout, "geo"),
-            (ScriptKind::Fast3D, "f3d"),
-            (ScriptKind::Behavior, "beh"),
+            (ScriptKind::Fast3D, "fast3d"),
+            (ScriptKind::Behavior, "behavior"),
         ] {
             d.select_kind(kind);
             d.sync(service);
@@ -260,11 +259,8 @@ fn every_tab_of_every_level_matches_original() {
                 d.sync(service);
                 joined += &format!("{}\n{}\n", d.objects()[i].name, d.text().as_str());
             }
-            assert_eq!(
-                vec![sha(&joined)],
-                golden[&format!("ui:{level:02X}:{key}")],
-                "{level:02X} {key}"
-            );
+            let key = format!("{level:02X}:window:{key}");
+            assert_eq!(record("dump_objects", &key)["sha1"], sha(&joined), "{key}");
         }
     }
 }
@@ -272,21 +268,20 @@ fn every_tab_of_every_level_matches_original() {
 #[test]
 fn tabs_lists_and_options_are_driven_through_the_ui() {
     let Some(rom) = fixture() else { return };
-    let golden = golden();
     let mut h = Harness::open(&rom, 0x0C);
     h.assert_text_visible();
     let default_text = h.copy();
-    assert_eq!(sha(&default_text), golden["ls:0C"][1]);
+    assert_eq!(sha(&default_text), golden_sha("0C:level_script"));
 
     h.click("GeoLayout");
     h.assert_text_visible();
-    assert_eq!(sha(&h.copy()), golden["geo:0C:A01"][1]);
+    assert_eq!(sha(&h.copy()), golden_sha("0C:area:01:geo"));
     h.click("Area 2");
-    assert_eq!(sha(&h.copy()), golden["geo:0C:A02"][1]);
+    assert_eq!(sha(&h.copy()), golden_sha("0C:area:02:geo"));
 
     h.click("Fast3D");
     h.assert_text_visible();
-    let lists: Vec<&str> = golden["f3d:0C:A02"][3].split(',').collect();
+    let lists = golden_lists("0C:area:02:fast3d").unwrap();
     assert!(lists.len() > 1);
     let first = h.copy();
     h.click(lists[1]);

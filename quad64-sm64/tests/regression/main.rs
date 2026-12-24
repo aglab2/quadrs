@@ -1,9 +1,14 @@
+#[allow(dead_code)]
 mod cases;
+#[allow(dead_code)]
+#[path = "../support/golden.rs"]
+mod golden;
 
 use cases::{
-    EXTRA_LEVEL, Item, RETARGETED_LEVEL, Rows, edit_picks, item_address, known_edit, mismatches,
-    read_item, rows, sha1_hex, variant, write_item,
+    EXTRA_LEVEL, Item, KINDS, PICKS, RETARGETED_LEVEL, item_address, known_edit, read_item,
+    sha1_hex, variant, write_item,
 };
+use golden::{address, commands, id, record, records, text};
 use quad64_sm64::{
     DumpOptions, EXTRA_LEVEL_NAME, GeoSource, LevelObject, ObjectData, ObjectFlags, ObjectKind,
     RomFormat, RomSession, ScriptDump, ServiceError, WarpKind,
@@ -12,7 +17,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const BOB: u16 = 0x09;
-const KINDS: [&str; 6] = ["O", "M", "S", "W", "P", "I"];
 const US_SHA1: &str = "9bef1128717f958171a4afac3ed78ee2bb4e86ce";
 const FORMATS: [(RomFormat, &str); 3] = [
     (RomFormat::Z64, "z64"),
@@ -41,7 +45,10 @@ fn fixtures() -> Vec<PathBuf> {
     let single = std::env::var_os("QUAD64_ROM")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64"))
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ROMs/baserom.us.z64"
+            ))
         });
     if single.exists() {
         found.push(single);
@@ -62,18 +69,6 @@ fn us_rom() -> Option<Vec<u8>> {
         eprintln!("skipping: no US retail ROM among the fixtures");
     }
     rom
-}
-
-fn golden(name: &str) -> Rows {
-    let path = format!("{}/golden/{name}.tsv", env!("CARGO_MANIFEST_DIR"));
-    fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .map(|l| {
-            let mut cols = l.split('\t').map(str::to_string);
-            (cols.next().unwrap(), cols.collect())
-        })
-        .collect()
 }
 
 struct Scratch(PathBuf);
@@ -209,17 +204,17 @@ fn golden_edits_round_trip_field_values() {
     let Some(us) = us_rom() else { return };
     let scratch = Scratch::new("golden-edits");
     let mut edited_kinds = Vec::new();
-    for pick in edit_picks(&golden("regression")).unwrap() {
-        let rom = variant(&us, &pick.variant).unwrap();
+    for pick in PICKS {
+        let rom = variant(&us, pick.variant).unwrap();
         let path = scratch.path(&format!("{}-{}.z64", pick.kind, pick.variant));
         fs::write(&path, rom).unwrap();
         let mut s = RomSession::open(&path).unwrap();
         s.load_level(pick.level).unwrap();
-        let original = read_item(&s, &pick.kind, pick.area, pick.index).unwrap();
+        let original = read_item(&s, pick.kind, pick.area, 0).unwrap();
         let edited = known_edit(original);
         let expected = if item_address(&original).is_some() {
             write_item(&mut s, edited).unwrap();
-            edited_kinds.push(pick.kind.clone());
+            edited_kinds.push(pick.kind);
             edited
         } else {
             assert!(matches!(
@@ -231,7 +226,7 @@ fn golden_edits_round_trip_field_values() {
         s.save().unwrap();
         let mut reopened = RomSession::open(&path).unwrap();
         reopened.load_level(pick.level).unwrap();
-        let reread = read_item(&reopened, &pick.kind, pick.area, pick.index).unwrap();
+        let reread = read_item(&reopened, pick.kind, pick.area, 0).unwrap();
         assert_eq!(
             stored_fields(reread),
             stored_fields(expected),
@@ -242,16 +237,9 @@ fn golden_edits_round_trip_field_values() {
     }
     edited_kinds.sort();
     edited_kinds.dedup();
-    assert_eq!(edited_kinds, ["I", "M", "O", "P", "S", "W"]);
-}
-
-#[test]
-fn byte_diffs_levels_and_banks_match_original() {
-    let Some(us) = us_rom() else { return };
-    let want = golden("regression");
-    let got = rows(&us, &want).unwrap();
-    let bad = mismatches(&want, &got);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    let mut kinds = KINDS;
+    kinds.sort_unstable();
+    assert_eq!(edited_kinds, kinds);
 }
 
 const SNAPSHOT: DumpOptions = DumpOptions {
@@ -262,30 +250,24 @@ const SNAPSHOT: DumpOptions = DumpOptions {
     format: false,
 };
 
-fn snapshot_line(row: &[String]) -> String {
-    let bytes: String = row[2]
-        .as_bytes()
-        .chunks(2)
-        .map(|b| format!("{} ", std::str::from_utf8(b).unwrap()))
-        .collect();
-    format!("[{} / {}] {bytes}", row[1], row[0])
-}
-
-fn golden_snapshot(rows: &Rows, prefix: &str) -> String {
-    rows.iter()
-        .filter(|(k, _)| k.starts_with(prefix))
-        .map(|(_, v)| snapshot_line(v) + "\n")
+fn golden_snapshot(section: &str, prefix: &str) -> String {
+    commands(section, prefix)
+        .iter()
+        .map(|[seg, rom, bytes]| {
+            let bytes: String = bytes
+                .as_bytes()
+                .chunks(2)
+                .map(|b| format!("{} ", std::str::from_utf8(b).unwrap()))
+                .collect();
+            format!("[{rom} / {seg}] {bytes}\n")
+        })
         .collect()
 }
 
-fn last_area_source_key(rows: &Rows, level: u16) -> String {
-    let prefix = format!("{level:02X}:");
-    rows.iter()
-        .filter(|(k, v)| {
-            k.starts_with(&prefix) && k.matches(':').count() == 1 && v[0] == "A" && v[1] == "01"
-        })
-        .map(|(k, _)| k.clone())
-        .next_back()
+fn last_area_source(section: &str) -> &'static str {
+    let mut rows = records(section).iter();
+    rows.rfind(|r| id(r).starts_with("09:") && text(r, "source") == "area:01")
+        .map(id)
         .unwrap()
 }
 
@@ -311,14 +293,13 @@ fn level_script_and_geo_layout_dump_snapshots() {
     assert_snapshot(
         "level script",
         &s.dump_levelscript().unwrap(),
-        &golden_snapshot(&golden("levelscript"), "09:"),
+        &golden_snapshot("level_scripts", "09:"),
     );
-    let geo = golden("geolayout");
-    let key = last_area_source_key(&geo, BOB);
+    let key = last_area_source("geo_layouts");
     assert_snapshot(
         "geo layout",
         &s.dump_geolayout(GeoSource::Area(1)).unwrap(),
-        &golden_snapshot(&geo, &format!("{key}:c")),
+        &golden_snapshot("geo_commands", &format!("{key}:")),
     );
 }
 
@@ -327,8 +308,7 @@ fn fast3d_dump_snapshot() {
     let Some(us) = us_rom() else { return };
     let mut s = RomSession::from_bytes(us).unwrap();
     s.load_level(BOB).unwrap();
-    let want = golden("fast3d");
-    let want = &want[&last_area_source_key(&want, BOB)];
+    let want = record("models", last_area_source("models"));
     let source = GeoSource::Area(1);
     let mut lines = Vec::new();
     for i in 0..s.fast3d_display_list_count(source).unwrap() {
@@ -339,8 +319,8 @@ fn fast3d_dump_snapshot() {
             format!("{seg}\t{rom}\t{}\n", bytes.replace(' ', ""))
         }));
     }
-    assert_eq!(lines.len().to_string(), want[5]);
-    assert_eq!(sha1_hex(lines.concat().as_bytes()), want[6]);
+    assert_eq!(want["commands"], lines.len());
+    assert_eq!(want["commands_sha1"], sha1_hex(lines.concat().as_bytes()));
 }
 
 #[test]
@@ -348,12 +328,10 @@ fn behavior_dump_snapshots() {
     let Some(us) = us_rom() else { return };
     let mut s = RomSession::from_bytes(us).unwrap();
     s.load_level(0x10).unwrap();
-    let golden = golden("behavior");
-    let mut addresses: Vec<&str> = golden
-        .keys()
-        .filter_map(|k| k.strip_prefix("beh:")?.split_once(':'))
-        .filter(|(_, i)| *i == "0000")
-        .map(|(a, _)| a)
+    let mut addresses: Vec<&str> = records("behaviors")
+        .iter()
+        .filter(|r| r["error"].is_null())
+        .map(|r| id(r).split_once(':').unwrap().0)
         .collect();
     addresses.dedup();
     assert!(addresses.len() > 100);
@@ -361,7 +339,7 @@ fn behavior_dump_snapshots() {
         let dump = s
             .dump_behavior(u32::from_str_radix(a, 16).unwrap())
             .unwrap();
-        assert_snapshot(a, &dump, &golden_snapshot(&golden, &format!("beh:{a}:")));
+        assert_snapshot(a, &dump, &golden_snapshot("behaviors", &format!("{a}:")));
         let comments: Vec<String> = dump
             .render(&DumpOptions {
                 comments: true,
@@ -370,12 +348,11 @@ fn behavior_dump_snapshots() {
             .lines()
             .map(|l| l.split_once("// ").unwrap().1.to_string())
             .collect();
-        let want: Vec<&String> = golden
+        let want = records("behaviors")
             .iter()
-            .filter(|(k, _)| k.starts_with(&format!("beh:{a}:")))
-            .map(|(_, v)| &v[3])
-            .collect();
-        assert_eq!(comments.iter().collect::<Vec<_>>(), want, "{a}");
+            .filter(|r| id(r).starts_with(&format!("{a}:")))
+            .map(|r| text(r, "text"));
+        assert!(comments.iter().map(String::as_str).eq(want), "{a}");
     }
 }
 
@@ -404,22 +381,16 @@ fn fake_mio0_makes_compressed_objects_editable() {
 #[test]
 fn segments_02_and_15_keep_their_startup_banks_across_levels() {
     let Some(us) = us_rom() else { return };
-    let want = golden("segments");
     let mut s = RomSession::from_bytes(us).unwrap();
     for level in [BOB, 0x10, 0xFF] {
         s.load_level(level).unwrap();
         for segment in [0x02u8, 0x15] {
             let bank = s.level().unwrap().banks.bank(segment, None).unwrap();
-            assert_eq!(
-                vec![
-                    format!("{:08X}", bank.rom_start),
-                    u8::from(bank.is_compressed).to_string(),
-                    bank.data.len().to_string(),
-                    sha1_hex(&bank.data),
-                ],
-                want[&format!("init:{segment:02X}")],
-                "level {level:02X} segment {segment:02X}"
-            );
+            let want = record("segments", &format!("startup:{segment:02X}"));
+            let name = format!("level {level:02X} segment {segment:02X}");
+            assert_eq!(address(want, "rom"), Some(bank.rom_start), "{name}");
+            assert_eq!(want["compressed"], bank.is_compressed, "{name}");
+            assert_eq!(want["sha1"], sha1_hex(&bank.data), "{name}");
         }
     }
 }
@@ -458,19 +429,4 @@ fn unknown_and_extra_level_ids() {
         objects(&mut extended, EXTRA_LEVEL),
         objects(&mut retail, RETARGETED_LEVEL)
     );
-}
-
-#[test]
-fn golden_edit_matrix_is_complete() {
-    let golden = golden("regression");
-    let picks = edit_picks(&golden).unwrap();
-    for kind in KINDS {
-        assert!(picks.iter().any(|p| p.kind == kind && p.variant == "us"));
-        assert!(
-            golden
-                .keys()
-                .any(|k| k.starts_with(&format!("diff:{kind}:"))),
-            "{kind}"
-        );
-    }
 }

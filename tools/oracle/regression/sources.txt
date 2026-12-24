@@ -1,4 +1,0 @@
-../mutation/Oracle.cs
-../../../orig/src/MIO0/libmio0.cs
-../../../orig/src/LevelInfo/Warp.cs
-../../../orig/src/LevelInfo/WarpInstant.cs

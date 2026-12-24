@@ -339,7 +339,9 @@ mod tests {
     fn rom() -> Option<RomDescriptor> {
         let path = std::env::var_os("QUAD64_ROM")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64").into());
+            .unwrap_or_else(|| {
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../ROMs/baserom.us.z64").into()
+            });
         let bytes = std::fs::read(path).ok()?;
         RomDescriptor::from_bytes(bytes).ok()
     }

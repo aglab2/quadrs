@@ -7,7 +7,7 @@ use std::path::PathBuf;
 pub struct Ctx {
     /// The ROM exactly as read from disk.
     pub rom: Vec<u8>,
-    /// Directory holding oracle output (`golden/<area>.tsv`).
+    /// Directory holding the output of `tools/oracle/decomp`.
     pub golden_dir: PathBuf,
     pub passed: usize,
     pub failed: Vec<String>,
@@ -34,14 +34,14 @@ impl Ctx {
         self.check(name, ok, || format!("got {got:?}, want {want:?}"));
     }
 
-    /// The decomp ROM: `$QUAD64_DECOMP_ROM`, else the HackerSM64 build in the repo root.
+    /// The decomp ROM: `$QUAD64_DECOMP_ROM`, else `ROMs/decomp_vanilla.z64`.
     pub fn decomp_rom(&mut self) -> Option<Vec<u8>> {
         let path = std::env::var_os("QUAD64_DECOMP_ROM")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 PathBuf::from(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../HackerSM64/build/us_n64/sm64.z64"
+                    "/../ROMs/decomp_vanilla.z64"
                 ))
             });
         match std::fs::read(&path) {
@@ -53,7 +53,7 @@ impl Ctx {
         }
     }
 
-    /// Load `golden/<name>.tsv` produced by `tools/oracle/gen_golden.sh <name> <rom>`.
+    /// Load `golden/<name>.tsv`.
     /// Returns rows split on tabs, keyed by the first column. A missing file is a hard FAIL
     /// (never a silent skip): it means the check was added without generating its golden data.
     pub fn golden(&mut self, name: &str) -> Option<BTreeMap<String, Vec<String>>> {

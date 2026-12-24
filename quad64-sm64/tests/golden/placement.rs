@@ -1,12 +1,6 @@
-use quad64_sm64::{
-    LevelObject, LevelWarp, ObjectKind, PresetMacroEntry, RomSession, ServiceResult, WarpKind,
-};
+use crate::format::{Sections, hex_bytes, hex8, line, sha1_hex};
+use quad64_sm64::{LevelObject, LevelWarp, ObjectKind, PresetMacroEntry, RomSession, WarpKind};
 use serde::Serialize;
-use serde_json::ser::{Formatter, Serializer};
-use sha1::{Digest, Sha1};
-use std::io::{self, Write};
-
-pub type Section = (&'static str, Vec<String>);
 
 #[derive(Serialize)]
 struct Rom {
@@ -24,7 +18,7 @@ struct LevelRow {
     id: String,
     areas: usize,
     current_area: String,
-    name: &'static str,
+    label: String,
 }
 
 #[derive(Serialize)]
@@ -54,6 +48,7 @@ struct ObjectRow {
     preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     length: Option<u8>,
+    ground: i16,
     name: String,
 }
 
@@ -81,43 +76,7 @@ struct PresetRow {
     params: String,
 }
 
-struct Aligned;
-
-impl Formatter for Aligned {
-    fn write_i16<W: ?Sized + Write>(&mut self, w: &mut W, value: i16) -> io::Result<()> {
-        write!(w, "{value:>6}")
-    }
-
-    fn write_i32<W: ?Sized + Write>(&mut self, w: &mut W, value: i32) -> io::Result<()> {
-        write!(w, "{value:>6}")
-    }
-
-    fn begin_object_key<W: ?Sized + Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
-        w.write_all(if first { b"" } else { b", " })
-    }
-
-    fn begin_object_value<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        w.write_all(b": ")
-    }
-}
-
-fn line(row: &impl Serialize) -> String {
-    let mut out = Vec::new();
-    row.serialize(&mut Serializer::with_formatter(&mut out, Aligned))
-        .unwrap();
-    String::from_utf8(out).unwrap()
-}
-
-fn hex8(value: u32) -> String {
-    format!("{value:08X}")
-}
-
-fn hex_bytes(bytes: &[u8]) -> String {
-    let parts: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
-    parts.join(" ")
-}
-
-fn object_kind(kind: ObjectKind) -> &'static str {
+pub fn object_kind(kind: ObjectKind) -> &'static str {
     match kind {
         ObjectKind::Regular => "regular",
         ObjectKind::Macro => "macro",
@@ -125,7 +84,7 @@ fn object_kind(kind: ObjectKind) -> &'static str {
     }
 }
 
-fn warp_kind(kind: WarpKind) -> &'static str {
+pub fn warp_kind(kind: WarpKind) -> &'static str {
     match kind {
         WarpKind::Normal => "warp",
         WarpKind::Painting => "painting",
@@ -133,7 +92,7 @@ fn warp_kind(kind: WarpKind) -> &'static str {
     }
 }
 
-fn object_row(id: String, object: &LevelObject, name: String) -> ObjectRow {
+fn object_row(id: String, object: &LevelObject, ground: i16, name: String) -> ObjectRow {
     let d = object.data();
     let regular = matches!(object, LevelObject::Regular(_));
     ObjectRow {
@@ -151,6 +110,7 @@ fn object_row(id: String, object: &LevelObject, name: String) -> ObjectRow {
             LevelObject::Special(o) => Some(o.length),
             _ => None,
         },
+        ground,
         name,
     }
 }
@@ -206,19 +166,12 @@ fn preset_row(id: String, p: &PresetMacroEntry) -> String {
     })
 }
 
-pub fn rom_sha1(rom: &[u8]) -> String {
-    Sha1::digest(rom)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-pub fn snapshot(rom: Vec<u8>) -> ServiceResult<Vec<Section>> {
-    let mut session = RomSession::from_bytes(rom)?;
+pub fn placement(rom: &[u8]) -> Sections {
+    let mut session = RomSession::from_bytes(rom.to_vec())?;
     let meta = session.metadata();
     let header = line(&Rom {
         id: "rom",
-        sha1: rom_sha1(session.data()),
+        sha1: sha1_hex(session.data()),
         size: meta.size,
         internal_name: meta.internal_name,
         game_code: meta.game_code,
@@ -235,7 +188,7 @@ pub fn snapshot(rom: Vec<u8>) -> ServiceResult<Vec<Section>> {
             id: format!("{id:02X}"),
             areas: loaded.level.areas.len(),
             current_area: format!("{:02X}", loaded.current_area_id()),
-            name: info.name,
+            label: info.label(),
         }));
         for area in &loaded.level.areas {
             areas.push(line(&AreaRow {
@@ -249,7 +202,8 @@ pub fn snapshot(rom: Vec<u8>) -> ServiceResult<Vec<Section>> {
                 let kind = object_kind(entry.id.kind);
                 let key = format!("{id:02X}:{:02X}:{kind}:{:03}", area.area_id, entry.id.index);
                 let name = loaded.object_name(session.object_combos(), entry.object.data());
-                objects.push(line(&object_row(key, &entry.object, name)));
+                let ground = area.collision.drop_to_ground(entry.object.data().position);
+                objects.push(line(&object_row(key, &entry.object, ground, name)));
             }
         }
         for area in &loaded.warps {
@@ -288,12 +242,4 @@ pub fn snapshot(rom: Vec<u8>) -> ServiceResult<Vec<Section>> {
         ("macro_presets", macro_presets),
         ("special_presets", special_presets),
     ])
-}
-
-pub fn render(sections: &[Section]) -> String {
-    let sections: Vec<String> = sections
-        .iter()
-        .map(|(name, rows)| format!("\"{name}\": [\n{}\n]", rows.join(",\n")))
-        .collect();
-    format!("{{\n{}\n}}\n", sections.join(",\n\n"))
 }

@@ -1,17 +1,22 @@
 use quad64_cli::run_from;
-use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-type Rows = BTreeMap<String, Vec<String>>;
+#[path = "../../quad64-sm64/tests/support/golden.rs"]
+mod golden;
+
+use golden::{address, commands, id, record, records, text};
 
 fn fixture() -> Option<PathBuf> {
     let path = std::env::var_os("QUAD64_ROM")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../baserom.us.z64"))
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ROMs/baserom.us.z64"
+            ))
         });
     if path.exists() {
         Some(path)
@@ -19,41 +24,6 @@ fn fixture() -> Option<PathBuf> {
         eprintln!("skipping: no fixture ROM (set QUAD64_ROM)");
         None
     }
-}
-
-fn golden(name: &str) -> Rows {
-    let path = format!(
-        "{}/../quad64-sm64/golden/{name}.tsv",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("golden {path}: {e}"))
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let mut f = l.split('\t').map(str::to_string);
-            (f.next().unwrap(), f.collect())
-        })
-        .collect()
-}
-
-fn records(section: &str) -> Vec<Value> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ROMs/golden/us.json");
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("golden {path}: {e}"));
-    let golden: Value = serde_json::from_str(&text).unwrap();
-    golden[section].as_array().unwrap().clone()
-}
-
-fn text<'a>(record: &'a Value, field: &str) -> &'a str {
-    record[field].as_str().unwrap()
-}
-
-fn rom_address(record: &Value) -> Option<usize> {
-    usize::from_str_radix(record["rom"].as_str()?, 16).ok()
-}
-
-fn find<'a>(records: &'a [Value], id: &str) -> &'a Value {
-    records.iter().find(|r| r["id"] == id).unwrap()
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -91,42 +61,38 @@ fn s(p: &Path) -> &str {
 fn level_ids() -> Vec<String> {
     records("levels")
         .iter()
-        .map(|l| text(l, "id").to_string())
+        .map(|l| id(l).to_string())
         .collect()
 }
 
 fn area_ids() -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for area in records("areas") {
-        let (level, id) = text(&area, "id").split_once(':').unwrap();
-        out.entry(level.into()).or_default().push(id.into());
+        let (level, area) = id(area).split_once(':').unwrap();
+        out.entry(level.into()).or_default().push(area.into());
     }
     out
 }
 
-fn parse_dump_line(line: &str) -> (String, String, String, String) {
+fn parse_dump_line(line: &str) -> [String; 4] {
     let (addrs, rest) = line
         .strip_prefix('[')
         .and_then(|l| l.split_once("] "))
         .unwrap_or_else(|| panic!("bad dump line {line:?}"));
     let (rom, seg) = addrs.split_once(" / ").unwrap();
     let (bytes, comment) = rest.split_once("// ").unwrap_or((rest, ""));
-    (
+    [
         seg.to_string(),
         rom.to_string(),
         bytes.split_whitespace().collect(),
         comment.to_string(),
-    )
+    ]
 }
 
-const DUMP_FLAGS: [&str; 3] = ["--seg", "--no-indent", "--no-comments"];
-
 #[test]
-fn inspect_reports_oracle_metadata_and_levels() {
+fn inspect_reports_golden_metadata_and_levels() {
     let Some(rom) = fixture() else { return };
     let out = cli(&["inspect", s(&rom), "--areas"]);
-    let region = &golden("behavior")["region"][0];
-    assert_eq!(region, "NORTH_AMERICA");
     assert!(out.contains("region:        NA\n"), "{out}");
     assert!(out.contains("format:        Z64\n"));
     assert!(out.contains("crc1:          635A2BFF\n"));
@@ -136,7 +102,7 @@ fn inspect_reports_oracle_metadata_and_levels() {
     let want: BTreeMap<String, String> = records("levels")
         .iter()
         .map(|level| {
-            let id = text(level, "id");
+            let id = id(level);
             let ids = areas.get(id).map_or(String::new(), |a| a.join(","));
             let start = text(level, "current_area");
             (id.to_string(), format!("areas {ids} start {start}"))
@@ -155,142 +121,131 @@ fn inspect_reports_oracle_metadata_and_levels() {
     assert_eq!(got, want);
 }
 
+fn dump(args: &[&str]) -> Vec<[String; 4]> {
+    let mut argv = vec!["quad64-cli", "dump"];
+    argv.extend_from_slice(args);
+    argv.extend(["--seg", "--no-indent"]);
+    let mut out = Vec::new();
+    match run_from(argv, &mut out) {
+        Ok(()) => String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(parse_dump_line)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn assert_commands(got: &[[String; 4]], want: &[[&str; 3]], name: &str) {
+    assert_eq!(got.len(), want.len(), "{name}");
+    for (i, (got, want)) in got.iter().zip(want).enumerate() {
+        assert_eq!(got[..3], want[..], "{name} command {i}");
+    }
+}
+
 #[test]
-fn dump_levelscript_matches_oracle_for_every_level() {
+fn dump_levelscript_matches_golden_for_every_level() {
     let Some(rom) = fixture() else { return };
-    let want = golden("levelscript");
-    let mut got = Rows::new();
     for level in level_ids() {
-        let mut args = vec![
-            "dump",
+        let args = [
             s(&rom),
             "--level",
-            level.as_str(),
+            &level,
             "--kind",
             "levelscript",
+            "--no-comments",
         ];
-        args.extend(DUMP_FLAGS);
-        for (i, line) in cli(&args).lines().enumerate() {
-            let (seg, rom, bytes, _) = parse_dump_line(line);
-            got.insert(format!("{level}:{i:04}"), vec![seg, rom, bytes]);
-        }
+        let want = commands("level_scripts", &format!("{level}:"));
+        assert!(!want.is_empty());
+        assert_commands(&dump(&args), &want, &level);
     }
-    assert_eq!(got.len(), want.len());
-    assert!(got == want, "levelscript dumps differ from oracle");
 }
 
-fn last_sources(rows: &Rows, level: &str) -> BTreeMap<(String, String), String> {
-    let mut last = BTreeMap::new();
-    for (k, v) in rows.range(format!("{level}:")..format!("{level};")) {
-        if k.matches(':').count() == 1 {
-            let kind = if v[0] == "A" { "area" } else { "model" };
-            last.insert((kind.to_string(), v[1].clone()), k.clone());
-        }
-    }
-    last
+fn last_sources(
+    section: &str,
+    level: &str,
+) -> BTreeMap<(&'static str, &'static str), &'static str> {
+    records(section)
+        .iter()
+        .filter(|r| id(r).starts_with(&format!("{level}:")))
+        .map(|r| {
+            let (kind, source) = text(r, "source").split_once(':').unwrap();
+            let flag = if kind == "area" { "--area" } else { "--model" };
+            ((flag, source), id(r))
+        })
+        .collect()
 }
 
 #[test]
-fn dump_geo_matches_oracle_for_bob() {
+fn dump_geo_matches_golden_for_bob() {
     let Some(rom) = fixture() else { return };
-    let want = golden("geolayout");
-    let sources = last_sources(&want, "09");
+    let sources = last_sources("geo_layouts", "09");
     assert!(sources.len() > 10);
-    for ((kind, id), key) in sources {
-        let mut args = vec![
-            "dump",
+    for ((flag, source), key) in sources {
+        let args = [
             s(&rom),
             "--level",
             "09",
             "--kind",
             "geo",
-            if kind == "area" { "--area" } else { "--model" },
-            &id,
+            flag,
+            source,
+            "--no-comments",
         ];
-        args.extend(DUMP_FLAGS);
-        let got: Rows = cli(&args)
-            .lines()
-            .enumerate()
-            .map(|(i, line)| {
-                let (seg, rom, bytes, _) = parse_dump_line(line);
-                (format!("{key}:c{i:04}"), vec![seg, rom, bytes])
-            })
-            .collect();
-        let expected: Rows = want
-            .range(format!("{key}:c")..format!("{key}:d"))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        assert_eq!(got, expected, "geo layout {kind} {id}");
+        let want = commands("geo_commands", &format!("{key}:"));
+        assert_commands(&dump(&args), &want, &format!("geo layout {flag} {source}"));
     }
 }
 
 #[test]
-fn dump_fast3d_matches_oracle_for_bob_and_castle_grounds() {
+fn dump_fast3d_matches_golden_for_bob_and_castle_grounds() {
     let Some(rom) = fixture() else { return };
-    let want = golden("fast3d");
     for level in ["09", "10"] {
-        let sources = last_sources(&want, level);
+        let sources = last_sources("models", level);
         assert!(!sources.is_empty());
-        for ((kind, id), key) in sources {
-            let row = &want[&key];
-            let mut args = vec![
-                "dump",
+        for ((flag, source), key) in sources {
+            let args = [
                 s(&rom),
                 "--level",
                 level,
                 "--kind",
                 "fast3d",
-                if kind == "area" { "--area" } else { "--model" },
-                &id,
+                flag,
+                source,
+                "--no-comments",
             ];
-            args.extend(DUMP_FLAGS);
-            let mut argv = vec!["quad64-cli"];
-            argv.extend_from_slice(&args);
-            let mut out = Vec::new();
-            let lines: Vec<String> = match run_from(argv, &mut out) {
-                Ok(()) => String::from_utf8(out)
-                    .unwrap()
-                    .lines()
-                    .map(|l| {
-                        let (seg, rom, bytes, _) = parse_dump_line(l);
-                        format!("{seg}\t{rom}\t{bytes}")
-                    })
-                    .collect(),
-                Err(_) => Vec::new(),
-            };
-            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            let got = dump(&args);
+            let lines: String = got
+                .iter()
+                .map(|[seg, rom, bytes, _]| format!("{seg}\t{rom}\t{bytes}\n"))
+                .collect();
+            let want = record("models", key);
+            assert_eq!(want["commands"], got.len(), "{level} {flag} {source}");
             assert_eq!(
-                (lines.len().to_string(), sha1_hex(text.as_bytes())),
-                (row[5].clone(), row[6].clone()),
-                "fast3d {level} {kind} {id}"
+                want["commands_sha1"],
+                sha1_hex(lines.as_bytes()),
+                "{level} {flag} {source}"
             );
         }
     }
 }
 
-fn esc(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('\t', "\\t")
-        .replace('\r', "\\r")
-        .replace('\n', "\\n")
-}
-
 #[test]
-fn dump_behavior_matches_oracle() {
+fn dump_behavior_matches_golden() {
     let Some(rom) = fixture() else { return };
-    let want = golden("behavior");
-    let mut addresses: Vec<String> = want
-        .keys()
-        .filter_map(|k| k.strip_prefix("beh:"))
-        .filter_map(|k| k.split(':').next())
-        .map(str::to_string)
+    let mut addresses: Vec<&str> = records("behaviors")
+        .iter()
+        .map(|r| id(r).split_once(':').unwrap().0)
         .collect();
     addresses.dedup();
-    let sample: Vec<&String> = addresses.iter().step_by(addresses.len() / 24).collect();
+    let sample: Vec<&str> = addresses
+        .iter()
+        .copied()
+        .step_by(addresses.len() / 24)
+        .collect();
     assert!(sample.len() >= 24);
     for a in sample {
         let args = [
-            "dump",
             s(&rom),
             "--level",
             "10",
@@ -298,39 +253,15 @@ fn dump_behavior_matches_oracle() {
             "behavior",
             "--address",
             a,
-            "--seg",
-            "--no-indent",
         ];
-        let mut argv = vec!["quad64-cli"];
-        argv.extend_from_slice(&args);
-        let mut out = Vec::new();
-        let got: Rows = match run_from(argv, &mut out) {
-            Ok(()) => String::from_utf8(out)
-                .unwrap()
-                .lines()
-                .enumerate()
-                .map(|(i, l)| {
-                    let (seg, rom, bytes, comment) = parse_dump_line(l);
-                    (
-                        format!("beh:{a}:{i:04}"),
-                        vec![seg, rom, bytes, esc(&comment)],
-                    )
-                })
-                .collect(),
-            Err(_) => [(format!("beh:{a}:err"), Vec::new())].into(),
-        };
-        let expected: Rows = want
-            .range(format!("beh:{a}:")..format!("beh:{a};"))
-            .map(|(k, v)| {
-                let v = if k.ends_with(":err") {
-                    Vec::new()
-                } else {
-                    v.clone()
-                };
-                (k.clone(), v)
-            })
-            .collect();
-        assert_eq!(got, expected, "behavior {a}");
+        let got = dump(&args);
+        let prefix = format!("{a}:");
+        assert_commands(&got, &commands("behaviors", &prefix), a);
+        let comments = records("behaviors")
+            .iter()
+            .filter(|r| id(r).starts_with(&prefix) && r["error"].is_null())
+            .map(|r| text(r, "text"));
+        assert!(got.iter().map(|c| c[3].as_str()).eq(comments), "{a}");
     }
 }
 
@@ -367,35 +298,28 @@ fn diff(a: &Path, b: &Path) -> Report {
 }
 
 #[test]
-fn diff_attributes_oracle_object_edits() {
+fn diff_attributes_object_edits() {
     let Some(rom) = fixture() else { return };
     let base = std::fs::read(&rom).unwrap();
-    let objects = records("objects");
-    let mutation = golden("mutation");
-    let areas = area_ids();
     let mut edited = base.clone();
     let mut want = BTreeMap::new();
-    for (k, v) in &mutation {
-        let Some(rest) = k.strip_prefix("E:O:") else {
+    for row in records("object_encodings") {
+        let Some((area, index)) = id(row).split_once(":regular:") else {
             continue;
         };
-        let (level, tail) = rest.split_once(':').unwrap();
-        let (ai, index) = tail.split_once(':').unwrap();
-        let area = &areas[level][ai.parse::<usize>().unwrap()];
+        let Some(address) = address(record("objects", id(row)), "rom") else {
+            continue;
+        };
+        let address = address as usize;
         let index: usize = index.parse().unwrap();
-        let object = find(&objects, &format!("{level}:{area}:regular:{index:03}"));
-        let Some(address) = rom_address(object) else {
-            continue;
-        };
-        let bytes = unhex(&v[1]);
+        let (before, after) = (text(row, "before"), text(row, "after"));
+        let bytes = unhex(after);
         edited[address + 2..address + 2 + bytes.len()].copy_from_slice(&bytes);
-        want.insert(
-            format!("{level}:{area}:O:{index}"),
-            (address, v[0].clone(), v[1].clone()),
-        );
+        want.insert(format!("{area}:O:{index}"), (address, before, after));
     }
-    assert_eq!(sha1_hex(&edited), mutation["mutated:O"][0]);
-    assert_eq!(want.len().to_string(), mutation["counts"][0]);
+    let bulk = record("bulk_edits", "all_regular");
+    assert_eq!(bulk["rom_sha1"], sha1_hex(&edited));
+    assert_eq!(bulk["written"], want.len());
     let path = scratch("objects-edited.z64");
     std::fs::write(&path, &edited).unwrap();
 
@@ -429,12 +353,13 @@ fn mutate_warps(base: &[u8], kind: &str, tag: char) -> (Vec<u8>, BTreeSet<String
     let mut keys = BTreeSet::new();
     let infix = format!(":{kind}:");
     for warp in records("warps") {
-        let Some((area, index)) = text(&warp, "id").split_once(&infix) else {
+        let Some((area, index)) = id(warp).split_once(&infix) else {
             continue;
         };
-        let Some(address) = rom_address(&warp) else {
+        let Some(address) = address(warp, "rom") else {
             continue;
         };
+        let address = address as usize;
         let masks = [
             ("from", 0xA5),
             ("to_level", 0x3C),
@@ -442,7 +367,7 @@ fn mutate_warps(base: &[u8], kind: &str, tag: char) -> (Vec<u8>, BTreeSet<String
             ("to_warp", 0x5A),
         ];
         for (i, (field, mask)) in masks.into_iter().enumerate() {
-            edited[address + 2 + i] = unhex(text(&warp, field))[0] ^ mask;
+            edited[address + 2 + i] = unhex(text(warp, field))[0] ^ mask;
         }
         keys.insert(format!("{area}:{tag}{index}"));
     }
@@ -450,14 +375,14 @@ fn mutate_warps(base: &[u8], kind: &str, tag: char) -> (Vec<u8>, BTreeSet<String
 }
 
 #[test]
-fn diff_attributes_oracle_warp_edits() {
+fn diff_attributes_warp_edits() {
     let Some(rom) = fixture() else { return };
     let base = std::fs::read(&rom).unwrap();
-    let mutation = golden("mutation");
     let (normal, normal_keys) = mutate_warps(&base, "warp", 'W');
     let (painting, painting_keys) = mutate_warps(&base, "painting", 'P');
-    assert_eq!(sha1_hex(&normal), mutation["mutated:W"][0]);
-    assert_eq!(sha1_hex(&painting), mutation["mutated:P"][0]);
+    let bulk = |id| &record("bulk_edits", id)["rom_sha1"];
+    assert_eq!(*bulk("all_warp"), sha1_hex(&normal));
+    assert_eq!(*bulk("all_painting"), sha1_hex(&painting));
     let combined: Vec<u8> = base
         .iter()
         .zip(normal.iter().zip(&painting))
@@ -473,12 +398,12 @@ fn diff_attributes_oracle_warp_edits() {
 }
 
 #[test]
-fn patch_writes_oracle_encoding_and_target_format() {
+fn patch_writes_golden_encoding_and_target_format() {
     let Some(rom) = fixture() else { return };
     let base = std::fs::read(&rom).unwrap();
-    let mutation = golden("mutation");
-    let address = rom_address(find(&records("objects"), "09:01:regular:001")).unwrap();
-    let m = unhex(&mutation["E:O:09:0:1"][1]);
+    let object = "09:01:regular:001";
+    let address = address(record("objects", object), "rom").unwrap() as usize;
+    let m = unhex(text(record("object_encodings", object), "after"));
     let be16 = |i: usize| i16::from_be_bytes([m[i], m[i + 1]]).to_string();
     let sets = [
         format!("acts=0x{:02X}", m[0]),
@@ -519,9 +444,8 @@ fn patch_writes_oracle_encoding_and_target_format() {
     want[address + 2..address + 2 + m.len()].copy_from_slice(&m);
     assert_eq!(std::fs::read(&out).unwrap(), want);
 
-    let warps = records("warps");
-    let warp = find(&warps, "09:01:warp:00");
-    let warp_address = rom_address(warp).unwrap();
+    let warp = record("warps", "09:01:warp:00");
+    let warp_address = golden::address(warp, "rom").unwrap() as usize;
     let new_id = unhex(text(warp, "to_warp"))[0] ^ 0x5A;
     let swapped = scratch("patched.v64");
     let set = format!("warp=0x{new_id:02X}");
