@@ -1,6 +1,7 @@
-use crate::descriptions::{UNKNOWN, custom_geo_text, geo_text, hackersm64_geo_text, unknown_text};
+use crate::descriptions::{UNKNOWN, unknown_text};
 use crate::dialect::DisplayListKey;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
+use crate::listing::Listing;
 use crate::segments::{SegmentBanks, split_segmented};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
@@ -12,8 +13,7 @@ mod ma2;
 mod parsers;
 
 pub use parsers::GeoParser;
-pub(crate) use parsers::compact_layout;
-use parsers::{Attachment, Text, VANILLA, parsers_of, when_flagged};
+use parsers::{Attachment, VANILLA, parsers_of, when_flagged};
 
 const MAX_GEO_DEPTH: usize = 256;
 const DEFAULT_SCALE: u32 = 0x10000;
@@ -226,8 +226,12 @@ impl GeoFormat {
         self.commands.get(opcode as usize)?.parser
     }
 
-    pub(crate) fn vanilla_opcode(&self, opcode: u8) -> Option<u8> {
-        self.parser(opcode)?.vanilla_opcode()
+    pub(crate) fn listing(&self, opcode: u8) -> Listing {
+        self.parser(opcode).map_or(Listing::PLAIN, |p| p.listing)
+    }
+
+    fn is_truncated(&self, bytes: &[u8]) -> bool {
+        self.parser(bytes[0]).is_some_and(|p| p.is_truncated(bytes))
     }
 
     pub fn command_length(&self, bytes: &[u8]) -> usize {
@@ -246,17 +250,16 @@ impl GeoFormat {
 
     pub fn describe(&self, command: &GeoCommand) -> String {
         let opcode = command.opcode();
-        let with_opcode = |opcode| [&[opcode], &command.raw[1..]].concat();
-        let text = match self.parser(opcode).map(|p| p.text) {
-            Some(Text::Vanilla(opcode)) => geo_text(&with_opcode(opcode)),
-            Some(Text::HackerSm64(opcode)) => hackersm64_geo_text(&with_opcode(opcode)),
-            Some(Text::Kind) => custom_geo_text(command),
+        match self.parser(opcode) {
+            Some(parser) => parser
+                .text
+                .and_then(|text| text(command, &command.raw))
+                .unwrap_or_else(|| UNKNOWN.into()),
             None => {
                 let command = self.commands.get(opcode as usize);
-                Some(unknown_text(command.map(|c| c.name.as_str())))
+                unknown_text(command.map(|c| c.name.as_str()))
             }
-        };
-        text.unwrap_or_else(|| UNKNOWN.into())
+        }
     }
 }
 
@@ -620,6 +623,13 @@ impl GeoWalker<'_> {
             })?;
             let len = format.command_length(&data[o..]);
             let bytes = &data[o..(o + len).min(data.len())];
+            let seg_address = (seg as u32) << 24 | *off;
+            if format.is_truncated(bytes) {
+                return Err(Quad64CoreError::InvalidData(format!(
+                    "truncated geo layout command 0x{:02X} at 0x{seg_address:08X}",
+                    bytes[0]
+                )));
+            }
             let command = GeoCommand::parse(bytes, format)?;
             let parent = self.stack.last().unwrap().transform;
             let previous = self.node_transform.unwrap_or(parent);
@@ -634,7 +644,6 @@ impl GeoWalker<'_> {
                     *axis -= offset as f32 * RENDER_OFFSET_SCALE;
                 }
             }
-            let seg_address = (seg as u32) << 24 | *off;
             let rom_address = self.banks.resolve_parts(seg, *off, self.area).ok();
             let mut children = Vec::new();
             let mut end = false;
@@ -721,24 +730,6 @@ impl GeoWalker<'_> {
                     self.banks.resolve_parts(seg, *off, self.area)?;
                 }
                 GeoCommandKind::Scale { scale, .. } => self.scale = *scale,
-                GeoCommandKind::Unknown { opcode, .. } => match format.vanilla_opcode(*opcode) {
-                    Some(0x01 | 0x03) => end = true,
-                    Some(0x04) => self.stack.push(NodeState::default()),
-                    Some(0x05) => {
-                        if self.stack.len() > 1 {
-                            self.stack.pop();
-                        }
-                    }
-                    Some(
-                        0x00 | 0x02 | 0x08 | 0x0A | 0x0C | 0x0D | 0x0E | 0x11 | 0x13 | 0x15 | 0x16
-                        | 0x18 | 0x19 | 0x1D | 0x20,
-                    ) => {
-                        return Err(Quad64CoreError::InvalidData(format!(
-                            "truncated geo layout command 0x{opcode:02X} at 0x{seg_address:08X}"
-                        )));
-                    }
-                    _ => {}
-                },
                 _ => {}
             }
             if let Some(address) = command.attached_display_list {
@@ -1095,6 +1086,21 @@ mod tests {
     }
 
     #[test]
+    fn only_commands_with_operands_can_be_truncated() {
+        for (script, is_read) in [
+            ("01", true),
+            ("03", true),
+            ("0400 0000 01", true),
+            ("1501 0000 07", false),
+            ("1001 0000 07", false),
+        ] {
+            let banks = banks_with(0x0E, 0, bytes(&script.replace(' ', "")));
+            let layout = parse_geo_layout(&banks, 0x0E00_0000, None);
+            assert_eq!(layout.is_ok(), is_read, "{script}");
+        }
+    }
+
+    #[test]
     fn segment_zero_entry_is_empty() {
         let layout = parse_geo_layout(&SegmentBanks::new(), 0x0000_1234, None).unwrap();
         assert!(layout.nodes.is_empty());
@@ -1268,8 +1274,13 @@ mod tests {
 
     #[test]
     fn every_parser_can_be_reached() {
-        for (opcode, parser) in VANILLA.iter().enumerate() {
-            assert_eq!(parser.vanilla_opcode(), Some(opcode as u8));
+        for (opcode, handler) in [
+            (0x0A, "node_perspective"),
+            (0x15, "node_display_list"),
+            (0x1A, "nop"),
+            (0x20, "node_culling_radius"),
+        ] {
+            assert_eq!(VANILLA[opcode].handler, handler);
         }
         for handler in ma2::HANDLERS {
             assert!(parsers_of(handler).next().is_some(), "{handler}");

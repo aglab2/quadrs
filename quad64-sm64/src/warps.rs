@@ -42,11 +42,12 @@ pub struct AreaWarps {
     pub instant_warps: Vec<InstantWarp>,
 }
 
-fn command<const N: usize>(cmd: &[u8], opcode: u8) -> Result<[u8; N]> {
-    match cmd.get(..N) {
-        Some(b) if b[0] == opcode => Ok(b.try_into().unwrap()),
-        _ => Err(Quad64CoreError::InvalidData(format!(
-            "expected level script command 0x{opcode:02X} of at least {N} bytes"
+fn command<const N: usize>(cmd: &[u8]) -> Result<[u8; N]> {
+    match cmd.first_chunk() {
+        Some(b) => Ok(*b),
+        None => Err(Quad64CoreError::InvalidData(format!(
+            "expected warp command of at least {N} bytes, got {}",
+            cmd.len()
         ))),
     }
 }
@@ -70,12 +71,10 @@ fn level_name(level: u8, area: u8) -> String {
 }
 
 macro_rules! connect_warp {
-    ($ty:ident, $opcode:expr) => {
+    ($ty:ident) => {
         impl $ty {
-            pub const OPCODE: u8 = $opcode;
-
             pub fn from_command(cmd: &[u8], rom_address: Option<u32>) -> Result<Self> {
-                let b = command::<6>(cmd, Self::OPCODE)?;
+                let b = command::<6>(cmd)?;
                 Ok(Self {
                     from_id: b[2],
                     to_level: b[3],
@@ -108,14 +107,12 @@ macro_rules! connect_warp {
     };
 }
 
-connect_warp!(Warp, 0x26);
-connect_warp!(PaintingWarp, 0x27);
+connect_warp!(Warp);
+connect_warp!(PaintingWarp);
 
 impl InstantWarp {
-    pub const OPCODE: u8 = 0x28;
-
     pub fn from_command(cmd: &[u8], rom_address: Option<u32>) -> Result<Self> {
-        let b = command::<10>(cmd, Self::OPCODE)?;
+        let b = command::<10>(cmd)?;
         let wide = cmd.len() >= WIDE_INSTANT_WARP;
         let h = |o: usize| i16::from_be_bytes([b[o], b[o + 1]]) as i32;
         let w = |o: usize| i32::from_be_bytes([cmd[o], cmd[o + 1], cmd[o + 2], cmd[o + 3]]);
@@ -227,8 +224,6 @@ pub fn warps_from_script(script: &LevelScript) -> Result<Vec<AreaWarps>> {
     let mut areas: Vec<AreaWarps> = Vec::new();
     let mut current: u8 = 1;
     for node in script.flatten() {
-        let mut raw = node.command.to_bytes();
-        raw[0] = node.command.opcode();
         let addr = node.rom_address;
         if let CommandKind::Area { area, .. } = node.command.kind {
             if !areas.iter().any(|a| a.area_id == area) {
@@ -237,7 +232,10 @@ pub fn warps_from_script(script: &LevelScript) -> Result<Vec<AreaWarps>> {
             current = area;
             continue;
         }
-        if !matches!(raw.first(), Some(0x26..=0x28)) {
+        if !matches!(
+            node.command.kind,
+            CommandKind::Warp(_) | CommandKind::PaintingWarp(_) | CommandKind::InstantWarp { .. }
+        ) {
             continue;
         }
         let idx = areas.iter().position(|a| a.area_id == current).unwrap_or(0);
@@ -247,9 +245,10 @@ pub fn warps_from_script(script: &LevelScript) -> Result<Vec<AreaWarps>> {
                 node.seg_address
             ))
         })?;
-        match raw[0] {
-            Warp::OPCODE => target.warps.push(Warp::from_command(&raw, addr)?),
-            PaintingWarp::OPCODE => target
+        let raw = node.command.to_bytes();
+        match node.command.kind {
+            CommandKind::Warp(_) => target.warps.push(Warp::from_command(&raw, addr)?),
+            CommandKind::PaintingWarp(_) => target
                 .painting_warps
                 .push(PaintingWarp::from_command(&raw, addr)?),
             _ => target
@@ -332,8 +331,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_opcode() {
-        assert!(Warp::from_command(&[0x27, 0x08, 0, 0, 0, 0, 0, 0], None).is_err());
+    fn rejects_short_commands() {
+        assert!(Warp::from_command(&[0x26, 0x08, 0, 0, 0], None).is_err());
         assert!(InstantWarp::from_command(&[0x28, 0x08, 0, 0, 0, 0, 0, 0], None).is_err());
     }
 

@@ -1,3 +1,4 @@
+use crate::listing::Listing;
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
@@ -43,7 +44,6 @@ pub const LEVEL_IDS: [(&str, u16); 31] = [
     ("[SlC] Peach's Secret Slide", 0x1B),
 ];
 
-const OBJECT: u8 = 0x24;
 pub(crate) const LEVEL_HANDLER_PREFIX: &str = "level_cmd_";
 const KNOWN_HANDLERS: [&str; 0x42] = [
     "load_and_execute",
@@ -304,76 +304,6 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    pub fn opcode(&self) -> u8 {
-        use CommandKind::*;
-        match self {
-            Execute { .. } => 0x00,
-            ExitAndExecute { .. } => 0x01,
-            Exit => 0x02,
-            Sleep { .. } => 0x03,
-            SleepBeforeExit { .. } => 0x04,
-            Jump { .. } => 0x05,
-            JumpLink { .. } => 0x06,
-            Return => 0x07,
-            JumpLinkPushArg { .. } => 0x08,
-            JumpNTimes => 0x09,
-            LoopBegin => 0x0A,
-            LoopUntil { .. } => 0x0B,
-            JumpIf { .. } => 0x0C,
-            JumpLinkIf { .. } => 0x0D,
-            SkipIf { .. } => 0x0E,
-            Skip => 0x0F,
-            SkipNop => 0x10,
-            Call { .. } => 0x11,
-            CallLoop { .. } => 0x12,
-            SetRegister { .. } => 0x13,
-            PushPool => 0x14,
-            PopPool => 0x15,
-            LoadCode { .. } => 0x16,
-            LoadRaw(_) => 0x17,
-            LoadMio0(_) => 0x18,
-            LoadMarioHead { .. } => 0x19,
-            LoadMio0Texture(_) => 0x1A,
-            InitLevel => 0x1B,
-            ClearLevel => 0x1C,
-            AllocLevelPool => 0x1D,
-            FreeLevelPool => 0x1E,
-            Area { .. } => 0x1F,
-            EndArea => 0x20,
-            LoadModelFromDl { .. } => 0x21,
-            LoadModelFromGeo { .. } => 0x22,
-            Object { .. } => OBJECT,
-            Mario { .. } => 0x25,
-            Warp(_) => 0x26,
-            PaintingWarp(_) => 0x27,
-            InstantWarp { .. } => 0x28,
-            MarioStart { .. } => 0x2B,
-            Terrain { .. } => 0x2E,
-            Rooms { .. } => 0x2F,
-            ShowDialog { .. } => 0x30,
-            TerrainType { .. } => 0x31,
-            Nop => 0x32,
-            Transition { .. } => 0x33,
-            Blackout { .. } => 0x34,
-            SetBackgroundMusic { .. } | SetBackgroundMusicWithReverb { .. } => 0x36,
-            SetMenuMusic { .. } => 0x37,
-            MacroObjects { .. } => 0x39,
-            JetStream { .. } => 0x3B,
-            Unknown { opcode, .. } => *opcode,
-        }
-    }
-
-    pub fn min_len(&self) -> usize {
-        match self {
-            CommandKind::Unknown { data, .. } => data.len() + 2,
-            CommandKind::SetBackgroundMusicWithReverb { .. } => 8,
-            other => VANILLA
-                .iter()
-                .find(|p| p.vanilla_opcode == Some(other.opcode()))
-                .map_or(4, |p| p.min_len),
-        }
-    }
-
     fn overlay(&self, out: &mut [u8]) {
         use CommandKind::*;
         let mut w = Writer(out);
@@ -604,27 +534,15 @@ pub struct LevelHandler {
     pub parser: Option<&'static LevelParser>,
 }
 
-static VANILLA_FORMAT: LazyLock<LevelFormat> = LazyLock::new(|| {
-    let mut commands = Vec::new();
-    for parser in &VANILLA {
-        let opcode = parser.vanilla_opcode.unwrap_or_default() as usize;
-        commands.resize_with(opcode, LevelHandler::unknown);
-        commands.push(LevelHandler {
-            parser: Some(parser),
-            ..LevelHandler::unknown()
-        });
-    }
-    LevelFormat { commands }
-});
-
-impl LevelHandler {
-    fn unknown() -> Self {
-        Self {
+static VANILLA_FORMAT: LazyLock<LevelFormat> = LazyLock::new(|| LevelFormat {
+    commands: VANILLA
+        .iter()
+        .map(|parser| LevelHandler {
             name: String::new(),
-            parser: None,
-        }
-    }
-}
+            parser: Some(parser),
+        })
+        .collect(),
+});
 
 impl LevelFormat {
     pub fn vanilla() -> &'static Self {
@@ -649,8 +567,8 @@ impl LevelFormat {
         self.commands.get(opcode as usize)?.parser
     }
 
-    pub(crate) fn vanilla_opcode(&self, opcode: u8) -> Option<u8> {
-        self.parser(opcode)?.vanilla_opcode
+    pub(crate) fn listing(&self, opcode: u8) -> Listing {
+        self.parser(opcode).map_or(Listing::PLAIN, |p| p.listing)
     }
 }
 
@@ -661,14 +579,6 @@ pub struct LevelScriptCommand {
 }
 
 impl LevelScriptCommand {
-    pub fn new(kind: CommandKind) -> Self {
-        let len = kind.min_len();
-        let mut raw = vec![0; len];
-        raw[0] = kind.opcode();
-        raw[1] = len as u8;
-        Self { kind, raw }
-    }
-
     pub fn parse(bytes: &[u8], format: &LevelFormat) -> Result<Self> {
         if bytes.len() < 2 {
             return Err(Quad64CoreError::InvalidData(format!(
@@ -687,7 +597,7 @@ impl LevelScriptCommand {
     }
 
     pub fn opcode(&self) -> u8 {
-        self.kind.opcode()
+        self.raw[0]
     }
 
     pub(crate) fn render_offset(&self) -> Option<[i32; 3]> {
@@ -696,7 +606,10 @@ impl LevelScriptCommand {
     }
 
     pub fn len(&self) -> usize {
-        self.raw.len().max(self.kind.min_len())
+        match &self.kind {
+            CommandKind::Unknown { data, .. } => data.len() + 2,
+            _ => self.raw.len(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -705,10 +618,7 @@ impl LevelScriptCommand {
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = self.raw.clone();
-        let needed = match &self.kind {
-            CommandKind::Unknown { data, .. } => data.len() + 2,
-            kind => kind.min_len().max(out.len()),
-        };
+        let needed = self.len();
         if out.len() != needed {
             out.resize(needed, 0);
             out[1] = needed as u8;
@@ -1097,14 +1007,6 @@ mod tests {
         assert_eq!(cmd.to_bytes(), bytes("26080A09010A0099"));
     }
 
-    #[test]
-    fn new_command_has_canonical_length() {
-        let cmd = LevelScriptCommand::new(CommandKind::Jump {
-            target: 0x1500_0010,
-        });
-        assert_eq!(cmd.to_bytes(), bytes("0508000015000010"));
-    }
-
     fn synthetic_rom(
         country: u8,
         seg15: usize,
@@ -1351,34 +1253,20 @@ mod tests {
         ] {
             let command = LevelScriptCommand::parse(raw, &commands).unwrap();
             assert_eq!(command.kind, want);
+            assert_eq!(command.opcode(), raw[0]);
             assert_eq!(command.to_bytes(), raw);
         }
     }
 
     #[test]
-    fn vanilla_parsers_have_their_opcodes() {
-        let commands = &LevelFormat::vanilla().commands;
-        assert_eq!(
-            commands.iter().filter(|c| c.parser.is_some()).count(),
-            VANILLA.len()
-        );
-        for (opcode, command) in commands.iter().enumerate() {
-            let Some(parser) = command.parser else {
-                continue;
+    fn vanilla_parsers_are_in_order() {
+        for (opcode, parser) in VANILLA.iter().enumerate() {
+            let known = match opcode {
+                0x18 => "load_mio0",
+                0x1A => "load_mio0_texture",
+                _ => KNOWN_HANDLERS[opcode],
             };
-            assert_eq!(parser.vanilla_opcode, Some(opcode as u8));
-            let kind = parser.decode(&[0; 0x20]).unwrap();
-            assert_eq!(kind.opcode(), opcode as u8);
-        }
-    }
-
-    #[test]
-    fn known_handlers_have_vanilla_parsers() {
-        let known = LevelFormat::hackersm64();
-        for (opcode, command) in LevelFormat::vanilla().commands.iter().enumerate() {
-            if command.parser.is_some() {
-                assert_eq!(known.vanilla_opcode(opcode as u8), Some(opcode as u8));
-            }
+            assert_eq!(parser.handler, known);
         }
     }
 }

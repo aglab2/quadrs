@@ -2,13 +2,12 @@ use super::{Dialect, DisplayListKey, SkyTilePosition};
 use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
 use crate::decomp::ForkFormat;
-use crate::descriptions::group_command_bytes_losslessly;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelFormat;
+use crate::listing::{Layout, group_bytes_losslessly};
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
-use crate::service::ScriptKind;
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use std::sync::{Mutex, PoisonError};
@@ -119,7 +118,7 @@ impl Dialect for HackerSm64 {
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn group_bytes(&self, kind: ScriptKind, bytes: &[u8]) -> String {
-        group_command_bytes_losslessly(kind, bytes)
+    fn group_bytes(&self, layouts: &[Layout], bytes: &[u8]) -> String {
+        group_bytes_losslessly(layouts, bytes)
     }
 }

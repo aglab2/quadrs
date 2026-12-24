@@ -9,9 +9,9 @@ use crate::collision::CollisionTriangles;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::SpecialPreset;
 use crate::levelscript::LevelFormat;
+use crate::listing::Layout;
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
-use crate::service::ScriptKind;
 use crate::transform::Transform;
 use quad64_core::Result;
 use std::fmt::Debug;
@@ -27,14 +27,6 @@ pub struct SkyTilePosition {
 
 pub trait Dialect: Debug + Sync {
     fn model_id(&self, model: u16) -> u16;
-    fn vanilla_opcode(&self, kind: ScriptKind, opcode: u8) -> Option<u8> {
-        match kind {
-            ScriptKind::LevelScript => self.level_format().vanilla_opcode(opcode),
-            ScriptKind::GeoLayout => self.geo_format().vanilla_opcode(opcode),
-            ScriptKind::Behavior => self.behavior_format().vanilla_opcode(opcode),
-            ScriptKind::Fast3D => Some(opcode),
-        }
-    }
     fn unknown_compression(&self, segment: u8, start: u32) -> Result<()>;
 
     fn level_format(&self) -> &LevelFormat;
@@ -71,5 +63,5 @@ pub trait Dialect: Debug + Sync {
         tile: SkyTilePosition,
     ) -> Result<u32>;
 
-    fn group_bytes(&self, kind: ScriptKind, bytes: &[u8]) -> String;
+    fn group_bytes(&self, layouts: &[Layout], bytes: &[u8]) -> String;
 }

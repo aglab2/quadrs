@@ -1,4 +1,5 @@
 use crate::descriptions::{UNKNOWN, unknown_text};
+use crate::listing::Listing;
 use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use std::sync::LazyLock;
@@ -320,8 +321,8 @@ impl BehaviorFormat {
         self.commands.get(opcode as usize)?.parser
     }
 
-    pub(crate) fn vanilla_opcode(&self, opcode: u8) -> Option<u8> {
-        self.parser(opcode)?.vanilla_opcode
+    pub(crate) fn listing(&self, opcode: u8) -> Listing {
+        self.parser(opcode).map_or(Listing::PLAIN, |p| p.listing)
     }
 
     pub fn command_length(&self, opcode: u8) -> usize {
@@ -566,6 +567,7 @@ fn parse_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listing::group_bytes;
     use crate::segments::SegmentBank;
     use std::sync::Arc;
 
@@ -758,8 +760,28 @@ mod tests {
 
     #[test]
     fn vanilla_parsers_are_in_order() {
-        for (opcode, parser) in VANILLA.iter().enumerate() {
-            assert_eq!(parser.vanilla_opcode, Some(opcode as u8));
+        for (opcode, handler) in [
+            (0x0C, "call_native"),
+            (0x1A, "nop_3"),
+            (0x27, "load_animations"),
+            (0x37, "spawn_water_droplet"),
+        ] {
+            assert_eq!(VANILLA[opcode].handler, handler);
+        }
+    }
+
+    #[test]
+    fn moved_commands_keep_their_listing() {
+        let fork = BehaviorFormat::from_lengths(Vec::new());
+        for (opcode, moved) in [(0x05, 0x05), (0x12, 0x13), (0x13, 0x14), (0x17, 0x18)] {
+            let retail = BehaviorFormat::vanilla().listing(opcode);
+            let listing = fork.listing(moved);
+            assert_eq!(listing.indent, retail.indent);
+            let bytes = [0; 8];
+            assert_eq!(
+                group_bytes(listing.layouts, &bytes),
+                group_bytes(retail.layouts, &bytes)
+            );
         }
     }
 }

@@ -1,13 +1,13 @@
 use super::{Dialect, DisplayListKey, SkyTilePosition};
 use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
-use crate::descriptions::format_command_bytes;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{SpecialPreset, collision_surfaces, collision_triangle_len};
 use crate::levelscript::LevelFormat;
+use crate::listing::{Layout, group_bytes};
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
-use crate::service::{SKYBOX_TILE_BYTES, ScriptKind};
+use crate::service::SKYBOX_TILE_BYTES;
 use crate::transform::Transform;
 use quad64_core::Result;
 
@@ -95,7 +95,7 @@ impl Dialect for Vanilla {
         Ok(texture + (index * SKYBOX_TILE_BYTES) as u32)
     }
 
-    fn group_bytes(&self, kind: ScriptKind, bytes: &[u8]) -> String {
-        format_command_bytes(kind, bytes, true)
+    fn group_bytes(&self, layouts: &[Layout], bytes: &[u8]) -> String {
+        group_bytes(layouts, bytes)
     }
 }

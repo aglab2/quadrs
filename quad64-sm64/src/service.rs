@@ -2,7 +2,7 @@ use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
 use crate::descriptions::{
     LevelScriptDescriber, describe_f3dex2_command, describe_f3dex3_command,
-    describe_fast3d_command, format_command_bytes, group_command_bytes_losslessly,
+    describe_fast3d_command, fast3d_layouts,
 };
 use crate::dialect::Dialect;
 use crate::fast3d::{
@@ -12,7 +12,8 @@ use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
     Area, Level, MacroObject, Object3D, ObjectData, SpecialObject, parse_level_from,
 };
-use crate::levelscript::{LEVEL_IDS, LevelScript, parse_level_script_with};
+use crate::levelscript::{CommandKind, LEVEL_IDS, LevelScript, parse_level_script_with};
+use crate::listing::{Listing, group_bytes, group_bytes_losslessly, plain_bytes};
 use crate::mutation::{RomBuffer, RomPatch, RomWrite};
 use crate::rom::{
     RomFormat, RomKind, RomRegion, detect_format, detect_kind, detect_region,
@@ -358,16 +359,10 @@ impl Default for DumpOptions {
     }
 }
 
-fn indent_change(kind: ScriptKind, opcode: u8) -> i8 {
-    match (kind, opcode) {
-        (ScriptKind::LevelScript, 0x00 | 0x01 | 0x06 | 0x1B | 0x1F) => 1,
-        (ScriptKind::LevelScript, 0x02 | 0x07 | 0x1D | 0x20) => -1,
-        (ScriptKind::GeoLayout, 0x02 | 0x04) => 1,
-        (ScriptKind::GeoLayout, 0x03 | 0x05) => -1,
-        (ScriptKind::Fast3D, 0x06) => 1,
-        (ScriptKind::Fast3D, 0xB8) => -1,
-        (ScriptKind::Behavior, 0x02 | 0x05 | 0x08) => 1,
-        (ScriptKind::Behavior, 0x03 | 0x06 | 0x09) => -1,
+fn fast3d_indent_change(opcode: u8) -> i8 {
+    match opcode {
+        0x06 => 1,
+        0xB8 => -1,
         _ => 0,
     }
 }
@@ -382,8 +377,8 @@ fn f3dex2_indent_change(opcode: u8) -> i8 {
 
 impl DumpEntry {
     fn new(
-        kind: ScriptKind,
         dialect: &dyn Dialect,
+        listing: Listing,
         address: (u32, Option<u32>),
         bytes: Vec<u8>,
         description: String,
@@ -391,11 +386,8 @@ impl DumpEntry {
         Self {
             seg_address: address.0,
             rom_address: address.1,
-            grouped_bytes: dialect.group_bytes(kind, &bytes),
-            indent_change: bytes
-                .first()
-                .and_then(|opcode| dialect.vanilla_opcode(kind, *opcode))
-                .map_or(0, |opcode| indent_change(kind, opcode)),
+            grouped_bytes: dialect.group_bytes(listing.layouts, &bytes),
+            indent_change: listing.indent,
             bytes,
             description,
         }
@@ -410,7 +402,8 @@ impl ScriptDump {
             let bytes = n.command.to_bytes();
             let description = describer.describe(&bytes);
             let address = (n.seg_address, n.rom_address);
-            DumpEntry::new(kind, dialect, address, bytes, description)
+            let listing = dialect.level_format().listing(n.command.opcode());
+            DumpEntry::new(dialect, listing, address, bytes, description)
         });
         Self {
             kind,
@@ -424,8 +417,8 @@ impl ScriptDump {
             let description = dialect.geo_format().describe(&n.command);
             let address = (n.seg_address, n.rom_address);
             DumpEntry::new(
-                kind,
                 dialect,
+                dialect.geo_format().listing(n.command.opcode()),
                 address,
                 n.command.raw().to_vec(),
                 description,
@@ -444,17 +437,17 @@ impl ScriptDump {
             let (description, grouped_bytes, indent_change) = match display_list.microcode {
                 Microcode::Fast3D => (
                     describe_fast3d_command(bytes),
-                    format_command_bytes(kind, bytes, true),
-                    indent_change(kind, n.command.opcode()),
+                    group_bytes(fast3d_layouts(bytes), bytes),
+                    fast3d_indent_change(n.command.opcode()),
                 ),
                 Microcode::F3dex2 => (
                     describe_f3dex2_command(&n.command),
-                    group_command_bytes_losslessly(kind, bytes),
+                    group_bytes_losslessly(fast3d_layouts(bytes), bytes),
                     f3dex2_indent_change(n.command.opcode()),
                 ),
                 Microcode::F3dex3 => (
                     describe_f3dex3_command(&n.command),
-                    group_command_bytes_losslessly(kind, bytes),
+                    group_bytes_losslessly(fast3d_layouts(bytes), bytes),
                     match n.command.kind {
                         Fast3DCommandKind::ContinueSnake { .. } => 0,
                         _ => f3dex2_indent_change(n.command.opcode()),
@@ -481,7 +474,8 @@ impl ScriptDump {
         let entries = script.commands.iter().map(|c| {
             let address = (c.seg_address, c.rom_address);
             let description = dialect.behavior_format().describe(&c.kind);
-            DumpEntry::new(kind, dialect, address, c.bytes.clone(), description)
+            let listing = dialect.behavior_format().listing(c.opcode());
+            DumpEntry::new(dialect, listing, address, c.bytes.clone(), description)
         });
         Self {
             kind,
@@ -516,7 +510,7 @@ impl ScriptDump {
             if options.format {
                 out.push_str(&e.grouped_bytes);
             } else {
-                out.push_str(&format_command_bytes(self.kind, &e.bytes, false));
+                out.push_str(&plain_bytes(&e.bytes));
             }
             if options.comments {
                 let _ = write!(out, "// {}", e.description);
@@ -601,11 +595,10 @@ fn discover_extra_level_ids(rom: &[u8], base_banks: &SegmentBanks) -> Vec<u16> {
     script
         .flatten()
         .into_iter()
-        .filter(|n| n.seg_address >> 24 == 0x15 && n.command.opcode() == 0x0C)
-        .filter_map(|n| {
-            let b = n.command.to_bytes();
-            b.get(4..8)
-                .map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as u16)
+        .filter(|n| n.seg_address >> 24 == 0x15)
+        .filter_map(|n| match &n.command.kind {
+            CommandKind::JumpIf { condition, .. } => Some(condition.argument as u16),
+            _ => None,
         })
         .filter(|id| !LEVEL_IDS.iter().any(|(_, known)| known == id))
         .collect()

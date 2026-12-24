@@ -1,4 +1,7 @@
-use super::{GeoCommandKind, ma2, trailing_address};
+use super::{GeoCommand, GeoCommandKind, ma2, trailing_address};
+use crate::descriptions::{byte, custom_geo_text, float_g7, half, short, word};
+use crate::listing::Field::{Byte as B, Half as H, Word as W};
+use crate::listing::{HALF, HALF_AND_WORD, Layout, Listing, WORD};
 use GeoCommandKind as K;
 
 const ATTACHMENT_FLAG: u8 = 0x80;
@@ -8,6 +11,7 @@ const COMPACT_LAYER_MASK: u8 = 0x0F;
 
 pub(super) type Decode = fn(&Args) -> GeoCommandKind;
 type HasAttachment = fn(u8) -> bool;
+type Text = fn(&GeoCommand, &[u8]) -> Option<String>;
 
 #[derive(Debug, Clone, Copy)]
 enum Length {
@@ -22,13 +26,6 @@ pub(super) enum Attachment {
     Batches(HasAttachment),
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Text {
-    Vanilla(u8),
-    HackerSm64(u8),
-    Kind,
-}
-
 /// How one command is read. Geo commands do not store their length, so the parser has to know it.
 #[derive(Debug)]
 pub struct GeoParser {
@@ -36,7 +33,9 @@ pub struct GeoParser {
     length: Length,
     pub(super) attachment: Attachment,
     decode: Option<Decode>,
-    pub(super) text: Text,
+    has_operands: bool,
+    pub(super) text: Option<Text>,
+    pub(super) listing: Listing,
 }
 
 impl PartialEq for GeoParser {
@@ -84,34 +83,29 @@ pub(super) fn when_flagged(params: u8) -> bool {
 }
 
 impl GeoParser {
-    const fn vanilla(
-        opcode: u8,
-        handler: &'static str,
-        length: usize,
-        decode: Option<Decode>,
-    ) -> Self {
+    const fn opaque(handler: &'static str, length: usize) -> Self {
         Self {
             handler,
             length: Length::Fixed(length),
             attachment: Attachment::None,
-            decode,
-            text: Text::Vanilla(opcode),
+            decode: None,
+            has_operands: true,
+            text: None,
+            listing: Listing::PLAIN,
         }
     }
 
-    const fn hackersm64(
-        opcode: u8,
-        handler: &'static str,
-        length: Length,
-        attachment: Attachment,
-        decode: Option<Decode>,
-    ) -> Self {
+    const fn new(handler: &'static str, length: usize, decode: Decode) -> Self {
         Self {
-            handler,
-            length,
-            attachment,
-            decode,
-            text: Text::HackerSm64(opcode),
+            decode: Some(decode),
+            ..Self::opaque(handler, length)
+        }
+    }
+
+    const fn bare(handler: &'static str, length: usize, decode: Decode) -> Self {
+        Self {
+            has_operands: false,
+            ..Self::new(handler, length, decode)
         }
     }
 
@@ -121,20 +115,38 @@ impl GeoParser {
         attachment: Attachment,
         decode: Decode,
     ) -> Self {
-        Self {
-            handler,
-            length: Length::Fixed(length),
-            attachment,
-            decode: Some(decode),
-            text: Text::Kind,
-        }
+        Self::new(handler, length, decode)
+            .attaching(attachment)
+            .text(custom_geo_text)
     }
 
-    pub(super) fn vanilla_opcode(&self) -> Option<u8> {
-        match self.text {
-            Text::Vanilla(opcode) | Text::HackerSm64(opcode) => Some(opcode),
-            Text::Kind => None,
-        }
+    const fn measured(mut self, length: fn(&[u8]) -> usize) -> Self {
+        self.length = Length::Variable(length);
+        self
+    }
+
+    const fn attaching(mut self, attachment: Attachment) -> Self {
+        self.attachment = attachment;
+        self
+    }
+
+    const fn text(mut self, text: Text) -> Self {
+        self.text = Some(text);
+        self
+    }
+
+    const fn grouped(mut self, layouts: &'static [Layout]) -> Self {
+        self.listing.layouts = layouts;
+        self
+    }
+
+    const fn indented(mut self, change: i8) -> Self {
+        self.listing.indent = change;
+        self
+    }
+
+    pub(super) fn is_truncated(&self, bytes: &[u8]) -> bool {
+        self.decode.is_some() && self.has_operands && bytes.len() < self.length(bytes)
     }
 
     fn base_length(&self, bytes: &[u8]) -> usize {
@@ -162,7 +174,7 @@ impl GeoParser {
     }
 
     pub(super) fn decode(&self, bytes: &[u8]) -> Option<GeoCommandKind> {
-        let decode = self.decode.filter(|_| bytes.len() >= self.length(bytes))?;
+        let decode = self.decode.filter(|_| !self.is_truncated(bytes))?;
         Some(decode(&Args(bytes)))
     }
 
@@ -182,7 +194,7 @@ fn is_segmented_at(bytes: &[u8], at: usize) -> bool {
     trailing_address(bytes, at).is_some_and(|a| (0x01..0x20).contains(&(a >> 24)))
 }
 
-pub(crate) fn compact_layout(bytes: &[u8]) -> u8 {
+fn compact_layout(bytes: &[u8]) -> u8 {
     let params = params(bytes);
     let layout = (params & 0x70) >> 4;
     let compact_end = if layout < 3 { 8 } else { 4 };
@@ -274,175 +286,362 @@ fn generated(a: &Args) -> GeoCommandKind {
 
 const FLAGGED: Attachment = Attachment::DisplayList(when_flagged);
 const NOTHING: Attachment = Attachment::None;
+const PERSPECTIVE: &[Layout] = &[&[B, B, H, H, H], &[B, B, H, H, H, W]];
+const CAMERA: &[Layout] = &[&[B, B, H, H, H, H, H, H, H, W]];
+const ANIMATED_PART: &[Layout] = &[&[B, B, H, H, H, W]];
+
+fn animated_part(a: &Args) -> GeoCommandKind {
+    K::DisplayListWithOffset {
+        layer: a.u8(1),
+        translation: a.vec3(2),
+        display_list: a.u32(8),
+    }
+}
+
+fn vector(c: &[u8], at: usize) -> Option<String> {
+    let (x, y, z) = (short(c, at)?, short(c, at + 2)?, short(c, at + 4)?);
+    Some(format!("({x},{y},{z})"))
+}
+
+fn with_attachment(c: &[u8], text: String) -> Option<String> {
+    if !when_flagged(byte(c, 1)?) {
+        return Some(text);
+    }
+    Some(format!(
+        "{text}; load display list 0x{:08X} into layer {}",
+        word(c, c.len() - 4)?,
+        c[1] & COMPACT_LAYER_MASK
+    ))
+}
+
+fn compact_transform_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    let text = match compact_layout(c) {
+        0 => format!(
+            "Translate by {} and rotate by {}",
+            vector(c, 4)?,
+            vector(c, 10)?
+        ),
+        1 => format!("Translate by {}", vector(c, 2)?),
+        2 => format!("Rotate by {}", vector(c, 2)?),
+        _ => format!("Rotate by (0,{},0)", short(c, 2)?),
+    };
+    with_attachment(c, text)
+}
+
+fn scale_text(c: &[u8]) -> Option<String> {
+    Some(format!(
+        "Scale following node by {}%",
+        float_g7(word(c, 4)? as f32 / 65536.0 * 100.0)
+    ))
+}
+
+fn frustum_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    Some(format!(
+        "Set camera frustum (FOV = {}, Near = {}, Far = {})",
+        short(c, 2)?,
+        short(c, 4)?,
+        short(c, 6)?
+    ))
+}
+
+fn screen_area_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    let doubled = |o| half(c, o).map(|v| v.wrapping_mul(2) as i16);
+    Some(format!(
+        "Set screen rendering area (center X = {}, center Y = {}, Width = {}, Height = {})",
+        short(c, 4)?,
+        short(c, 6)?,
+        doubled(8)?,
+        doubled(10)?
+    ))
+}
+
+fn background_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    let (id, function) = (half(c, 2)?, word(c, 4)?);
+    let channel = |shift: u32| ((id >> shift) & 0x1F) * 8;
+    Some(if function == 0 {
+        format!(
+            "Draw solid color background. Color = ({},{},{})",
+            channel(11),
+            channel(6),
+            channel(1)
+        )
+    } else {
+        format!("Draw background image. bgID = {id}, calls ASM function 0x{function:08X}")
+    })
+}
+
+fn node_flags_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    Some(format!(
+        "Update node flags (operation = {}, bits = 0x{:04X})",
+        byte(c, 1)?,
+        half(c, 2)?
+    ))
+}
+
+fn camera_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    Some(format!(
+        "Set camera (type = {}, position = {}, focus = {}, calls ASM function 0x{:08X})",
+        half(c, 2)?,
+        vector(c, 4)?,
+        vector(c, 10)?,
+        word(c, 16)?
+    ))
+}
+
+fn animated_part_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    Some(format!(
+        "Load display list 0x{:08X} into layer {} and offset position by {}",
+        word(c, 8)?,
+        byte(c, 1)?,
+        vector(c, 2)?
+    ))
+}
+
+fn held_object_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    Some(format!(
+        "Draw held object offset by {}, calls ASM function 0x{:08X}",
+        vector(c, 2)?,
+        word(c, 8)?
+    ))
+}
 
 /// The commands of the retail game, by opcode. The original editor does not decode the ones without a decoder.
 pub(super) static VANILLA: [GeoParser; 0x21] = {
-    const fn p(o: u8, handler: &'static str, length: usize, decode: Decode) -> GeoParser {
-        GeoParser::vanilla(o, handler, length, Some(decode))
-    }
-    const fn opaque(o: u8, handler: &'static str, length: usize) -> GeoParser {
-        GeoParser::vanilla(o, handler, length, None)
-    }
+    use GeoParser as P;
     [
-        p(0x00, "branch_and_link", 0x08, |a| K::BranchAndStore {
+        P::new("branch_and_link", 0x08, |a| K::BranchAndStore {
             target: a.u32(4),
-        }),
-        p(0x01, "end", 0x04, |_| K::End),
-        p(0x02, "branch", 0x08, |a| K::Branch {
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Branch geometry layout to address 0x{:08X}",
+                word(c, 4)?
+            ))
+        })
+        .grouped(WORD),
+        P::bare("end", 0x04, |_| K::End).text(|_, _| Some("End geometry layout".into())),
+        P::new("branch", 0x08, |a| K::Branch {
             store_return: a.u8(1),
             target: a.u32(4),
-        }),
-        p(0x03, "return", 0x04, |_| K::Return),
-        p(0x04, "open_node", 0x04, |_| K::OpenNode),
-        p(0x05, "close_node", 0x04, |_| K::CloseNode),
-        opaque(0x06, "assign_as_view", 0x04),
-        opaque(0x07, "update_node_flags", 0x04),
-        p(0x08, "node_root", 0x0C, |a| K::ScreenArea {
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Branch geometry layout to address 0x{:08X}",
+                word(c, 4)?
+            ))
+        })
+        .grouped(WORD)
+        .indented(1),
+        P::bare("return", 0x04, |_| K::Return)
+            .text(|_, _| Some("Return from branch".into()))
+            .indented(-1),
+        P::bare("open_node", 0x04, |_| K::OpenNode)
+            .text(|_, _| Some("Open New Node".into()))
+            .indented(1),
+        P::bare("close_node", 0x04, |_| K::CloseNode)
+            .text(|_, _| Some("Close Node".into()))
+            .indented(-1),
+        P::opaque("assign_as_view", 0x04),
+        P::opaque("update_node_flags", 0x04),
+        P::new("node_root", 0x0C, |a| K::ScreenArea {
             entries: a.u16(2),
             center: [a.i16(4), a.i16(6)],
             half_size: [a.i16(8), a.i16(10)],
-        }),
-        opaque(0x09, "node_ortho_projection", 0x04),
-        p(0x0A, "node_perspective", 0x0C, |a| perspective(a, a.u32(8))),
-        p(0x0B, "node_start", 0x04, |_| K::Start),
-        p(0x0C, "node_master_list", 0x04, |a| K::ZBuffer {
+        })
+        .text(screen_area_text)
+        .grouped(&[&[B, B, B, B, H, H, H, H]]),
+        P::opaque("node_ortho_projection", 0x04),
+        P::new("node_perspective", 0x0C, |a| perspective(a, a.u32(8)))
+            .text(frustum_text)
+            .grouped(PERSPECTIVE),
+        P::bare("node_start", 0x04, |_| K::Start).text(|_, _| Some("Start geometry layout".into())),
+        P::new("node_master_list", 0x04, |a| K::ZBuffer {
             enabled: a.u8(1),
+        })
+        .text(|_, c| {
+            let text = if byte(c, 1)? == 0 {
+                "Disable Z-Buffer"
+            } else {
+                "Enable Z-Buffer"
+            };
+            Some(text.into())
         }),
-        p(0x0D, "node_level_of_detail", 0x08, |a| K::RenderRange {
+        P::new("node_level_of_detail", 0x08, |a| K::RenderRange {
             min: a.i16(4),
             max: a.i16(6),
-        }),
-        p(0x0E, "node_switch_case", 0x08, |a| K::Switch {
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Set render range from camera (min = {}, max = {})",
+                short(c, 4)?,
+                short(c, 6)?
+            ))
+        })
+        .grouped(&[&[B, B, B, B, H, H]]),
+        P::new("node_switch_case", 0x08, |a| K::Switch {
             param: a.u16(2),
             function: a.u32(4),
-        }),
-        opaque(0x0F, "node_camera", 0x14),
-        p(0x10, "node_translation_rotation", 0x14, |a| {
-            K::TranslateRotate {
-                layer: a.u8(1),
-                translation: a.vec3(4),
-                rotation: a.vec3(10),
-            }
-        }),
-        p(0x11, "node_translation", 0x08, |a| K::Translate {
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Switch case with following display lists using ASM function 0x{:08X}",
+                word(c, 4)?
+            ))
+        })
+        .grouped(WORD),
+        P::opaque("node_camera", 0x14).grouped(CAMERA),
+        P::new("node_translation_rotation", 0x14, |a| K::TranslateRotate {
+            layer: a.u8(1),
+            translation: a.vec3(4),
+            rotation: a.vec3(10),
+        })
+        .text(|_, _| Some("Translate and rotate".into()))
+        .grouped(&[&[B, B, H, H, H, H, H, H, H]]),
+        P::new("node_translation", 0x08, |a| K::Translate {
             layer: a.u8(1),
             translation: a.vec3(2),
-        }),
-        opaque(0x12, "node_rotation", 0x08),
-        p(0x13, "node_animated_part", 0x0C, |a| {
-            K::DisplayListWithOffset {
-                layer: a.u8(1),
-                translation: a.vec3(2),
-                display_list: a.u32(8),
-            }
-        }),
-        p(0x14, "node_billboard", 0x08, |a| K::Billboard {
+        })
+        .text(|_, _| Some("Translate Node".into())),
+        P::opaque("node_rotation", 0x08),
+        P::new("node_animated_part", 0x0C, animated_part)
+            .text(|_, c| {
+                let x = short(c, 2)?;
+                Some(format!(
+                    "Load display list 0x{:08X} into layer {} and offset position by ({x},{x},{x})",
+                    word(c, 8)?,
+                    c[1]
+                ))
+            })
+            .grouped(ANIMATED_PART),
+        P::new("node_billboard", 0x08, |a| K::Billboard {
             layer: a.u8(1),
             translation: a.vec3(2),
-        }),
-        p(0x15, "node_display_list", 0x08, |a| K::DisplayList {
+        })
+        .text(|_, _| Some("Billboard Model".into())),
+        P::new("node_display_list", 0x08, |a| K::DisplayList {
             layer: a.u8(1),
             display_list: a.u32(4),
-        }),
-        p(0x16, "node_shadow", 0x08, |a| K::Shadow {
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Load display list 0x{:08X} into layer {}",
+                word(c, 4)?,
+                c[1]
+            ))
+        })
+        .grouped(WORD),
+        P::new("node_shadow", 0x08, |a| K::Shadow {
             shadow_type: a.u16(2),
             solidity: a.u16(4),
             scale: a.u16(6),
-        }),
-        p(0x17, "node_object_parent", 0x04, |_| K::ObjectList),
-        p(0x18, "node_generated", 0x08, generated),
-        p(0x19, "node_background", 0x08, |a| K::Background {
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Start geometry layout with a shadow. (type = {}, solidity = {}, scale = {})",
+                byte(c, 3)?,
+                byte(c, 5)?,
+                half(c, 6)?
+            ))
+        })
+        .grouped(&[&[B, B, B, B, B, B, H]]),
+        P::bare("node_object_parent", 0x04, |_| K::ObjectList)
+            .text(|_, _| Some("Setup display lists for level objects".into())),
+        P::new("node_generated", 0x08, generated)
+            .text(|_, c| {
+                Some(format!(
+                    "Create display list(s) from the ASM function 0x{:08X} (a0 = {})",
+                    word(c, 4)?,
+                    half(c, 2)?
+                ))
+            })
+            .grouped(HALF_AND_WORD),
+        P::new("node_background", 0x08, |a| K::Background {
             id_or_color: a.u16(2),
             function: a.u32(4),
-        }),
-        p(0x1A, "nop", 0x08, |_| K::Nop1A),
-        opaque(0x1B, "copy_view", 0x04),
-        opaque(0x1C, "node_held_obj", 0x0C),
-        p(0x1D, "node_scale", 0x08, |a| K::Scale {
+        })
+        .text(background_text)
+        .grouped(HALF_AND_WORD),
+        P::bare("nop", 0x08, |_| K::Nop1A).text(|_, _| Some("Do nothing".into())),
+        P::opaque("copy_view", 0x04),
+        P::opaque("node_held_obj", 0x0C),
+        P::new("node_scale", 0x08, |a| K::Scale {
             layer: a.u8(1),
             scale: a.u32(4),
-        }),
-        p(0x1E, "nop2", 0x08, |_| K::Nop1E),
-        p(0x1F, "nop3", 0x10, |_| K::Nop1F),
-        p(0x20, "node_culling_radius", 0x04, |a| K::CullingRadius {
+        })
+        .text(|_, c| scale_text(c))
+        .grouped(WORD),
+        P::bare("nop2", 0x08, |_| K::Nop1E).text(|_, _| Some("Do nothing".into())),
+        P::bare("nop3", 0x10, |_| K::Nop1F).text(|_, _| Some("Do nothing".into())),
+        P::new("node_culling_radius", 0x04, |a| K::CullingRadius {
             radius: a.i16(2),
-        }),
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Start geometry layout with render area of {}",
+                half(c, 2)?
+            ))
+        })
+        .grouped(HALF),
     ]
 };
 
 /// What HackerSM64 reads or describes differently from the retail game.
 pub(super) static HACKERSM64: [GeoParser; 14] = {
     use GeoParser as P;
-    use Length::{Fixed, Variable};
     [
-        P::hackersm64(0x06, "assign_as_view", Fixed(0x04), NOTHING, None),
-        P::hackersm64(0x07, "update_node_flags", Fixed(0x04), NOTHING, None),
-        P::hackersm64(0x09, "node_ortho_projection", Fixed(0x04), NOTHING, None),
-        P::hackersm64(
-            0x0A,
-            "node_perspective",
-            Variable(|bytes| if params(bytes) == 0 { 0x08 } else { 0x0C }),
-            NOTHING,
-            Some(|a| perspective(a, trailing_address(a.0, 8).unwrap_or(0))),
-        ),
-        P::hackersm64(0x0F, "node_camera", Fixed(0x14), NOTHING, None),
-        P::hackersm64(
-            0x10,
-            "node_translation_rotation",
-            Variable(compact_length),
-            FLAGGED,
-            Some(compact_transform),
-        ),
-        P::hackersm64(
-            0x11,
-            "node_translation",
-            Fixed(0x08),
-            FLAGGED,
-            Some(translate),
-        ),
-        P::hackersm64(
-            0x12,
-            "node_rotation",
-            Fixed(0x08),
-            FLAGGED,
-            Some(|a| K::Rotate {
-                layer: a.layer(),
-                rotation: a.vec3(2),
+        P::opaque("assign_as_view", 0x04).text(|_, c| Some(format!("Use as view {}", half(c, 2)?))),
+        P::opaque("update_node_flags", 0x04).text(node_flags_text),
+        P::opaque("node_ortho_projection", 0x04).text(|_, c| {
+            Some(format!(
+                "Set orthographic projection (scale = {}%)",
+                short(c, 2)?
+            ))
+        }),
+        P::new("node_perspective", 0, |a| {
+            perspective(a, trailing_address(a.0, 8).unwrap_or(0))
+        })
+        .measured(|bytes| if params(bytes) == 0 { 0x08 } else { 0x0C })
+        .text(frustum_text)
+        .grouped(PERSPECTIVE),
+        P::opaque("node_camera", 0x14)
+            .text(camera_text)
+            .grouped(CAMERA),
+        P::new("node_translation_rotation", 0, compact_transform)
+            .measured(compact_length)
+            .attaching(FLAGGED)
+            .text(compact_transform_text)
+            .grouped(&[&[B, B, H, H, H, H, H, H, H]]),
+        P::new("node_translation", 0x08, translate)
+            .attaching(FLAGGED)
+            .text(|_, c| with_attachment(c, format!("Translate by {}", vector(c, 2)?))),
+        P::new("node_rotation", 0x08, |a| K::Rotate {
+            layer: a.layer(),
+            rotation: a.vec3(2),
+        })
+        .attaching(FLAGGED)
+        .text(|_, c| with_attachment(c, format!("Rotate by {}", vector(c, 2)?))),
+        P::new("node_animated_part", 0x0C, animated_part)
+            .text(animated_part_text)
+            .grouped(ANIMATED_PART),
+        P::new("node_billboard", 0x10, |a| billboard(a, 4))
+            .attaching(FLAGGED)
+            .text(|_, c| {
+                with_attachment(c, format!("Billboard model offset by {}", vector(c, 4)?))
             }),
-        ),
-        P::hackersm64(
-            0x13,
-            "node_animated_part",
-            Fixed(0x0C),
-            NOTHING,
-            VANILLA[0x13].decode,
-        ),
-        P::hackersm64(
-            0x14,
-            "node_billboard",
-            Fixed(0x10),
-            FLAGGED,
-            Some(|a| billboard(a, 4)),
-        ),
-        P::hackersm64(
-            0x14,
-            "node_billboard",
-            Fixed(0x08),
-            FLAGGED,
-            Some(|a| billboard(a, 2)),
-        ),
-        P::hackersm64(0x1B, "copy_view", Fixed(0x04), NOTHING, None),
-        P::hackersm64(0x1C, "node_held_obj", Fixed(0x0C), NOTHING, None),
-        P::hackersm64(
-            0x1D,
-            "node_scale",
-            Fixed(0x08),
-            FLAGGED,
-            Some(|a| K::Scale {
-                layer: a.layer(),
-                scale: a.u32(4),
+        P::new("node_billboard", 0x08, |a| billboard(a, 2))
+            .attaching(FLAGGED)
+            .text(|_, c| {
+                with_attachment(c, format!("Billboard model offset by {}", vector(c, 2)?))
             }),
-        ),
+        P::opaque("copy_view", 0x04).text(|_, c| Some(format!("Copy view {}", half(c, 2)?))),
+        P::opaque("node_held_obj", 0x0C).text(held_object_text),
+        P::new("node_scale", 0x08, |a| K::Scale {
+            layer: a.layer(),
+            scale: a.u32(4),
+        })
+        .attaching(FLAGGED)
+        .text(|_, c| with_attachment(c, scale_text(c)?))
+        .grouped(&[&[B, B, B, B, W], &[B, B, B, B, W, W]]),
     ]
 };
 
