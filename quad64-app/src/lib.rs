@@ -26,5 +26,5 @@ pub use script_dumps::{DumpSection, ScriptDumpState};
 pub use selection::{ItemRef, Selection};
 pub use service::{AreaSummary, RomService};
 pub use settings::{Settings, ThemeChoice};
-pub use state::{AppState, RendererInfo};
+pub use state::AppState;
 pub use textures::{TextureEditor, TextureTab, TextureTarget};

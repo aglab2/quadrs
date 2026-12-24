@@ -3,7 +3,7 @@ use crate::layout::{MIN_WINDOW_SIZE, WINDOW_SIZE};
 use crate::menu::MenuAction;
 use crate::panels::compose;
 use crate::settings::config_dir;
-use crate::state::{AppState, RendererInfo};
+use crate::state::AppState;
 use crate::textures;
 use eframe::egui;
 use std::path::PathBuf;
@@ -18,16 +18,12 @@ pub struct Quad64App {
 impl Quad64App {
     pub fn new(cc: &eframe::CreationContext<'_>, state: AppState) -> Self {
         let mut state = state;
-        state.renderer = cc.wgpu_render_state.as_ref().map(|rs| {
-            let info = rs.adapter.get_info();
-            RendererInfo {
-                backend: format!("{:?}", info.backend),
-                adapter: info.name,
-            }
-        });
         state.viewport.format = cc.wgpu_render_state.as_ref().map(|rs| rs.target_format);
-        match &state.renderer {
-            Some(r) => eprintln!("renderer: wgpu {} ({})", r.backend, r.adapter),
+        match &cc.wgpu_render_state {
+            Some(rs) => {
+                let info = rs.adapter.get_info();
+                eprintln!("renderer: wgpu {:?} ({})", info.backend, info.name);
+            }
             None => eprintln!("renderer: wgpu render state unavailable"),
         }
         Self {

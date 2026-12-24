@@ -12,17 +12,10 @@ use crate::viewer::{CameraMode, ViewportState};
 use quad64_sm64::{RomFormat, RomKind, STARTUP_LEVEL, object_combos_file_name};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RendererInfo {
-    pub backend: String,
-    pub adapter: String,
-}
-
 #[derive(Default)]
 pub struct AppState {
     pub service: RomService,
     pub status: String,
-    pub renderer: Option<RendererInfo>,
     pub layout: LayoutState,
     pub quit_requested: bool,
     pub file_dialog: FileDialog,
@@ -386,7 +379,6 @@ mod tests {
         assert!(state.service.metadata().is_none());
         assert!(state.service.area_summary().is_err());
         assert_eq!(state.status, "No ROM loaded");
-        assert!(state.renderer.is_none());
         assert_eq!(state.layout, LayoutState::default());
         assert!(!state.quit_requested);
     }
