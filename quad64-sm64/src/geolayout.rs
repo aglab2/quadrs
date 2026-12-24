@@ -140,6 +140,7 @@ pub enum GeoCommandKind {
 
 pub(crate) const GEO_HANDLER_PREFIX: &str = "geo_layout_cmd_";
 const NOP_3: usize = 0x1F;
+const SCENE_LIGHT_LENGTH: usize = 8;
 const UNKNOWN_LENGTH: usize = 4;
 const LEVEL_UNITS: f32 = 0.000_124_931_34;
 const RENDER_OFFSET_SCALE: f32 = 10.0;
@@ -172,9 +173,12 @@ static VANILLA_FORMAT: LazyLock<GeoFormat> = LazyLock::new(|| GeoFormat {
         .collect(),
 });
 
-fn known_handlers(count: usize) -> Vec<&'static str> {
+fn known_handlers(lengths: &[CommandLengths]) -> Vec<&'static str> {
+    let count = lengths.len();
     let mut handlers: Vec<_> = VANILLA.iter().map(|p| p.handler).collect();
+    let has_scene_light = count == 0x22 && lengths[count - 1].get(0) == Some(SCENE_LIGHT_LENGTH);
     match count {
+        0x22 if has_scene_light => handlers.push("scene_light"),
         0x22 => handlers.push("coin"),
         0x23 => handlers.extend(["cull", "coin"]),
         0x25 => handlers.extend([
@@ -186,7 +190,7 @@ fn known_handlers(count: usize) -> Vec<&'static str> {
         0x30 => handlers.extend(ma2::HANDLERS),
         _ => {}
     }
-    if matches!(count, 0x22 | 0x25 | 0x30) {
+    if matches!(count, 0x22 | 0x25 | 0x30) && !has_scene_light {
         handlers[NOP_3] = "node_cull";
     }
     handlers.resize(count.max(VANILLA.len()), "");
@@ -216,7 +220,7 @@ impl GeoFormat {
     }
 
     pub fn from_lengths(lengths: Vec<CommandLengths>) -> Self {
-        Self::from_handlers(known_handlers(lengths.len()), lengths)
+        Self::from_handlers(known_handlers(&lengths), lengths)
     }
 
     pub(crate) fn has_command(&self, name: &str) -> bool {
@@ -926,6 +930,7 @@ mod tests {
     use super::*;
     use crate::behavior::BehaviorFormat;
     use crate::decomp::ForkFormat;
+    use crate::level::DECOMP_SPECIAL_PRESET_SIZE;
     use crate::levelscript::LevelFormat;
     use crate::segments::SegmentBank;
 
@@ -1131,6 +1136,7 @@ mod tests {
             geo,
             level: LevelFormat::hackersm64(),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
+            special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
         });
         banks
     }

@@ -652,10 +652,25 @@ pub(super) static HACKERSM64: [GeoParser; 15] = {
     ]
 };
 
-/// Commands that several forks add.
-pub(super) static ADDITIONS: [GeoParser; 6] = {
+fn scene_light_text(_: &GeoCommand, c: &[u8]) -> Option<String> {
+    let light = match byte(c, 1)? {
+        0 => "ambient",
+        1 => "directional",
+        2 => "point",
+        3 => "occluded point",
+        _ => return None,
+    };
+    let [red, green, blue] = [byte(c, 2)?, byte(c, 3)?, byte(c, 4)?];
+    Some(format!(
+        "Add {light} light (R = {red}, G = {green}, B = {blue})"
+    ))
+}
+
+/// Commands that forks add.
+pub(super) static ADDITIONS: [GeoParser; 7] = {
     use GeoParser as P;
     [
+        P::opaque("scene_light", 0x08).text(scene_light_text),
         P::custom("coin", 0x0C, NOTHING, |a| K::Coin {
             layer: a.layer(),
             front: a.u32(4),

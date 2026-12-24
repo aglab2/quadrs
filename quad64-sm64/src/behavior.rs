@@ -9,7 +9,7 @@ mod parsers;
 pub(crate) mod table;
 
 pub use parsers::BehaviorParser;
-use parsers::{VANILLA, find_parser};
+use parsers::{LIGHTS, VANILLA, find_parser};
 
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -251,6 +251,7 @@ pub(crate) const BEHAVIOR_HANDLER_PREFIX: &str = "bhv_cmd_";
 const UNKNOWN_LENGTH: usize = 4;
 const BIT_CLEAR: usize = 0x12;
 const NOP_3: usize = 0x1A;
+pub(crate) const LIT_BEHAVIOR_HANDLERS: usize = 0x3A;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BehaviorFormat {
@@ -306,8 +307,13 @@ impl BehaviorFormat {
     }
 
     pub fn from_lengths(lengths: Vec<Option<usize>>) -> Self {
+        let lights = LIGHTS.iter().map(|p| p.handler);
+        let lights: Vec<_> = lights
+            .filter(|_| lengths.len() == LIT_BEHAVIOR_HANDLERS)
+            .collect();
         let mut format = known_tables()
             .into_iter()
+            .map(|handlers| [handlers, lights.clone()].concat())
             .map(|handlers| Self::from_handlers(handlers, lengths.clone()))
             .min_by_key(|f| f.commands.iter().filter(|c| c.parser.is_none()).count())
             .expect("there are known tables");

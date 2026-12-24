@@ -672,3 +672,28 @@ pub(super) fn find_parser(handler: &str) -> Option<&'static LevelParser> {
         .chain(&STAR_ROAD)
         .find(|p| p.handler == handler)
 }
+
+/// UltraSM64 keeps the layouts of the retail game, but `load_model_from_dl` packs a layer above the model.
+static ULTRASM64: [LevelParser; 1] =
+    [
+        LevelParser::new("load_model_from_dl", 8, |r| K::LoadModelFromDl {
+            model: r.u16(2) & MODEL_ID_MASK,
+            display_list: r.u32(4),
+        })
+        .text(|_, c| {
+            Some(format!(
+                "Define Model ID 0x{:02X}; Load Fast3D from 0x{:08X}",
+                half(c, 2)? & MODEL_ID_MASK,
+                word(c, 4)?
+            ))
+        })
+        .grouped(WORD),
+    ];
+
+pub(super) fn find_ultrasm64_parser(handler: &str) -> Option<&'static LevelParser> {
+    ULTRASM64
+        .iter()
+        .chain(&VANILLA)
+        .find(|p| p.handler == handler)
+        .or_else(|| find_parser(handler))
+}

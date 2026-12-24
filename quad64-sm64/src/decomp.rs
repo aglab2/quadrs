@@ -1,11 +1,13 @@
-use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat};
+use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat, LIT_BEHAVIOR_HANDLERS};
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{GEO_HANDLER_PREFIX, GeoFormat};
 use crate::handlers::{fixed_lengths, lengths_by_params};
-use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
+use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables, SHORT_SPECIAL_PRESET_SIZE};
 use crate::levelscript::{LEVEL_HANDLER_PREFIX, LevelFormat};
 use crate::materials::{MaterialTables, find_material_tables};
+use crate::rom::detect_region;
+use crate::segments::find_segment_02_load;
 use crate::symbols::SymbolMap;
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeSet;
@@ -13,10 +15,12 @@ use std::collections::BTreeSet;
 const CODE_START: usize = 0x1000;
 const SCRIPT_SEGMENT: u8 = 0x15;
 const EXECUTE_LENGTH: u8 = 0x18;
+const SHORT_EXECUTE_LENGTH: u8 = 0x10;
 const BEHAVIOR_SEGMENT: u8 = 0x13;
 const MAX_MACRO_PRESETS: usize = 0x1FF - 0x1E;
 const MIN_MACRO_PRESETS: usize = 300;
 const MIN_SPECIAL_PRESETS: usize = 32;
+const MAX_SPECIAL_PRESETS: usize = 0xFF;
 const MAX_MODEL_ID: u16 = 0x0FFF;
 const MICROCODE_NAME: &[u8] = b"RSP Gfx ucode ";
 const F3DEX3_AUTHORS: &[u8] = b" by Sauraen & Yoshitaka Yasumoto";
@@ -29,7 +33,7 @@ const BEHAVIOR_HANDLERS: usize = 0x38;
 const MIN_GEO_HANDLERS: usize = 0x21;
 const LEVEL_BATCH_GEO_HANDLERS: usize = 0x30;
 const MAX_HANDLER_SPREAD: u32 = 0x2000;
-const MAX_HANDLER_GAP: u32 = 0x1000;
+const MAX_HANDLER_GAP: u32 = 0x3000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecompLayout {
@@ -54,6 +58,7 @@ pub struct ForkFormat {
     pub geo: GeoFormat,
     pub level: LevelFormat,
     pub behavior: BehaviorFormat,
+    pub special_preset_size: usize,
 }
 
 pub(crate) fn words(rom: &[u8], start: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
@@ -75,8 +80,8 @@ fn is_range(rom: &[u8], start: u32, end: u32) -> bool {
     start as usize >= CODE_START && start < end && end as usize <= rom.len()
 }
 
-fn find_scripts(rom: &[u8]) -> Option<((u32, u32), u32)> {
-    let execute = u32::from_be_bytes([0, EXECUTE_LENGTH, 0, SCRIPT_SEGMENT]);
+fn find_scripts(rom: &[u8], execute_length: u8) -> Option<((u32, u32), u32)> {
+    let execute = u32::from_be_bytes([0, execute_length, 0, SCRIPT_SEGMENT]);
     words(rom, CODE_START)
         .filter(|(_, w)| w & 0xFEFF_FFFF == execute)
         .find_map(|(at, _)| {
@@ -87,6 +92,12 @@ fn find_scripts(rom: &[u8]) -> Option<((u32, u32), u32)> {
                 && offset < end - start)
                 .then_some(((start, end), entry))
         })
+}
+
+fn is_retail_engine(rom: &[u8]) -> bool {
+    detect_region(rom)
+        .and_then(|region| find_segment_02_load(rom, region))
+        .is_ok_and(|load| load.is_some())
 }
 
 fn find_compressed_load(rom: &[u8], segment: u32) -> Option<(u32, u32)> {
@@ -173,19 +184,28 @@ fn find_macro_presets(rom: &[u8]) -> Option<(u32, usize)> {
     (count >= MIN_MACRO_PRESETS).then_some((at as u32, count.min(MAX_MACRO_PRESETS)))
 }
 
-fn find_special_presets(rom: &[u8]) -> Option<u32> {
-    let is_entry = |e: &[u8; DECOMP_SPECIAL_PRESET_SIZE]| {
-        e[1] <= 4
-            && [e[3], e[6], e[7]] == [0; 3]
-            && u16::from_be_bytes([e[4], e[5]]) <= MAX_MODEL_ID
-            && (e[8] == BEHAVIOR_SEGMENT || e[8..] == [0; 4])
-    };
+fn is_special_preset(e: &[u8; DECOMP_SPECIAL_PRESET_SIZE]) -> bool {
+    e[1] <= 4
+        && [e[3], e[6], e[7]] == [0; 3]
+        && u16::from_be_bytes([e[4], e[5]]) <= MAX_MODEL_ID
+        && (e[8] == BEHAVIOR_SEGMENT || e[8..] == [0; 4])
+}
+
+fn is_short_special_preset(e: &[u8; SHORT_SPECIAL_PRESET_SIZE]) -> bool {
+    e[1] <= 4 && (e[4] == BEHAVIOR_SEGMENT || e[4..] == [0; 4])
+}
+
+fn find_special_presets<const SIZE: usize>(
+    rom: &[u8],
+    is_entry: impl Fn(&[u8; SIZE]) -> bool,
+) -> Option<u32> {
     words(rom, 0)
-        .filter(|(_, w)| w & 0xFF == 0 && (w >> 16) & 0xFF <= 4)
+        .filter(|(_, w)| (w >> 16) & 0xFF <= 4)
         .find_map(|(at, _)| {
-            let entries = rom[at..].as_chunks::<DECOMP_SPECIAL_PRESET_SIZE>().0;
+            let entries = rom[at..].as_chunks::<SIZE>().0;
             let count = entries
                 .iter()
+                .take(MAX_SPECIAL_PRESETS)
                 .take_while(|e| e[0] != 0xFF && is_entry(e))
                 .count();
             let unique = || {
@@ -201,13 +221,22 @@ fn find_special_presets(rom: &[u8]) -> Option<u32> {
         })
 }
 
-fn find_presets(rom: &[u8]) -> PresetTables {
+fn find_presets(rom: &[u8]) -> (PresetTables, usize) {
     let (macro_table, macro_count) = find_macro_presets(rom).unwrap_or_default();
-    PresetTables {
+    let (special_table, special_preset_size) =
+        if let Some(table) = find_special_presets(rom, is_special_preset) {
+            (Some(table), DECOMP_SPECIAL_PRESET_SIZE)
+        } else if let Some(table) = find_special_presets(rom, is_short_special_preset) {
+            (Some(table), SHORT_SPECIAL_PRESET_SIZE)
+        } else {
+            (None, DECOMP_SPECIAL_PRESET_SIZE)
+        };
+    let tables = PresetTables {
         macro_table,
         macro_count,
-        special_table: find_special_presets(rom),
-    }
+        special_table,
+    };
+    (tables, special_preset_size)
 }
 
 pub(crate) fn is_code_address(address: u32) -> bool {
@@ -241,7 +270,11 @@ fn find_behavior_handlers<'a>(tables: &'a [Vec<u32>], geo: &[u32]) -> Option<&'a
     let geo_start = *geo.iter().min()?;
     tables
         .iter()
-        .filter_map(|t| t.get(..BEHAVIOR_HANDLERS))
+        .filter_map(|t| match t.len() {
+            ..BEHAVIOR_HANDLERS => None,
+            LIT_BEHAVIOR_HANDLERS => Some(&t[..]),
+            _ => Some(&t[..BEHAVIOR_HANDLERS]),
+        })
         .find(|t| {
             let end = t.iter().max().copied().unwrap_or_default();
             is_one_file(t) && (1..MAX_HANDLER_GAP).contains(&geo_start.wrapping_sub(end))
@@ -294,15 +327,22 @@ fn find_microcode(rom: &[u8]) -> Result<Microcode> {
 
 impl DecompLayout {
     pub fn detect(rom: &[u8]) -> Result<Option<Self>> {
-        let Some((scripts, script_entry)) = find_scripts(rom) else {
+        let wide = find_scripts(rom, EXECUTE_LENGTH);
+        let is_ultrasm64 = wide.is_none();
+        let short = || find_scripts(rom, SHORT_EXECUTE_LENGTH).filter(|_| !is_retail_engine(rom));
+        let Some((scripts, script_entry)) = wide.or_else(short) else {
             return Ok(None);
         };
-        let segment_02 = find_compressed_load(rom, 0x02).ok_or_else(|| {
-            Quad64CoreError::UnsupportedFormat(format!(
-                "a decomp ROM whose segment 0x02 is not compressed with any of {}",
-                compressor_names()
-            ))
-        })?;
+        let segment_02 = match find_compressed_load(rom, 0x02) {
+            Some(location) => location,
+            None if is_ultrasm64 => return Ok(None),
+            None => {
+                return Err(Quad64CoreError::UnsupportedFormat(format!(
+                    "a decomp ROM whose segment 0x02 is not compressed with any of {}",
+                    compressor_names()
+                )));
+            }
+        };
         let tables = handler_tables(rom).collect::<Vec<_>>();
         let symbols = SymbolMap::find(rom);
         let code = &rom[..rom.len().min(MAX_CODE_END)];
@@ -331,21 +371,26 @@ impl DecompLayout {
             }
         };
         let materials = find_material_tables(rom, geo.has_command("node_batch_display_list"));
+        let (presets, special_preset_size) = find_presets(rom);
+        let level_handlers = named(LEVEL_HANDLER_PREFIX, "load_and_execute")
+            .map(|handlers| handlers.into_iter().map(|(_, name)| name));
+        let level = match (level_handlers, is_ultrasm64) {
+            (Some(names), false) => LevelFormat::from_handlers(names),
+            (Some(names), true) => LevelFormat::from_ultrasm64_handlers(names),
+            (None, false) => LevelFormat::hackersm64(),
+            (None, true) => LevelFormat::ultrasm64(),
+        };
         Ok(Some(Self {
             scripts,
             script_entry,
             segment_02,
-            presets: find_presets(rom),
+            presets,
             microcode: find_microcode(rom)?,
             format: ForkFormat {
                 geo,
-                level: named(LEVEL_HANDLER_PREFIX, "load_and_execute").map_or_else(
-                    LevelFormat::hackersm64,
-                    |handlers| {
-                        LevelFormat::from_handlers(handlers.into_iter().map(|(_, name)| name))
-                    },
-                ),
+                level,
                 behavior,
+                special_preset_size,
             },
             engine,
             materials,
@@ -421,6 +466,7 @@ mod tests {
                     geo: GeoFormat::from_lengths(Vec::new()),
                     level: LevelFormat::hackersm64(),
                     behavior: BehaviorFormat::from_lengths(Vec::new()),
+                    special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
                 },
                 engine: Vec::new(),
                 materials: MaterialTables::default(),
@@ -447,6 +493,37 @@ mod tests {
         let mut rom = fixture();
         rom[0x19000] = 0;
         assert!(DecompLayout::detect(&rom).is_err());
+    }
+
+    #[test]
+    fn short_executes_are_ultrasm64_unless_the_engine_is_retail() {
+        let mut rom = fixture();
+        rom.resize(0x80_0000, 0);
+        rom[0x3E] = b'E';
+        put(&mut rom, 0x2000, &[0x0110_0015]);
+        rom[0x6000..0x7000].fill(0);
+        for i in 0..40u32 {
+            let at = 0x6000 + i as usize * SHORT_SPECIAL_PRESET_SIZE;
+            put(&mut rom, at, &[i << 24 | 0x74, 0x1300_4204]);
+        }
+        put(
+            &mut rom,
+            0x6000 + 40 * SHORT_SPECIAL_PRESET_SIZE,
+            &[0xFF00_0000],
+        );
+        let layout = DecompLayout::detect(&rom).unwrap().unwrap();
+        assert_eq!(layout.scripts, (0x3000, 0x3100));
+        assert_eq!(layout.format.level, LevelFormat::ultrasm64());
+        assert_eq!(layout.format.special_preset_size, SHORT_SPECIAL_PRESET_SIZE);
+        assert_eq!(layout.presets.special_table, Some(0x6000));
+
+        let retail_loader = 0x3964;
+        put(
+            &mut rom,
+            retail_loader,
+            &[ADDIU | 4 << 16 | 2, 0x03 << 26, 0, 0x03E0_0008, 0],
+        );
+        assert_eq!(DecompLayout::detect(&rom).unwrap(), None);
     }
 
     #[test]

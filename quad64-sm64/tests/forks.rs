@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 const ENDING: u16 = 0x19;
-const UNNAMED_LEVEL_COMMANDS: [u8; 3] = [0x23, 0x29, 0x3C];
+const UNNAMED_LEVEL_COMMANDS: [u8; 4] = [0x23, 0x29, 0x38, 0x3C];
 const SHARED_LEVEL_COMMANDS: usize = 0x3F;
 const COMMANDS_WITHOUT_ADVANCE: [&str; 7] = [
     "call",
@@ -28,9 +28,11 @@ struct Format {
     stateful_geo_commands: &'static [&'static str],
     has_packed_addresses: bool,
     has_handler_names: bool,
+    is_ultrasm64: bool,
 }
 
 struct Fork {
+    source: &'static str,
     rom: &'static str,
     format: Format,
     microcode: Microcode,
@@ -50,6 +52,17 @@ const fn format(has_packed_addresses: bool) -> Format {
         stateful_geo_commands: &[],
         has_packed_addresses,
         has_handler_names: true,
+        is_ultrasm64: false,
+    }
+}
+
+impl Format {
+    fn unnamed_level(&self) -> LevelFormat {
+        if self.is_ultrasm64 {
+            LevelFormat::ultrasm64()
+        } else {
+            LevelFormat::hackersm64()
+        }
     }
 }
 
@@ -60,8 +73,7 @@ const fn without_handler_names(format: Format) -> Format {
     }
 }
 
-fn source_handlers(rom: &str, file: &str, table: &str, prefix: &str) -> Vec<String> {
-    let fork = rom.split('/').next().unwrap();
+fn source_handlers(fork: &str, file: &str, table: &str, prefix: &str) -> Vec<String> {
     let path = rom_path(fork).unwrap().join("src/engine").join(file);
     let source = std::fs::read_to_string(path).unwrap();
     let (_, body) = source.split_once(&format!("{table}[]")).unwrap();
@@ -87,7 +99,7 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
     };
     assert_eq!(format.geo.command_length(&[0x10, 0x91]), transform_length);
     let geo = source_handlers(
-        fork.rom,
+        fork.source,
         "geo_layout.c",
         "GeoLayoutJumpTable",
         "geo_layout_cmd_",
@@ -101,7 +113,7 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
         assert_eq!(length, address_length, "{}: {name}", fork.rom);
     }
     let behaviors = source_handlers(
-        fork.rom,
+        fork.source,
         "behavior_script.c",
         "BehaviorCmdTable",
         "bhv_cmd_",
@@ -115,7 +127,7 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
             .eq(&behaviors)
     );
     let level = source_handlers(
-        fork.rom,
+        fork.source,
         "level_script.c",
         "LevelScriptJumpTable",
         "level_cmd_",
@@ -123,22 +135,21 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
     if want.has_handler_names {
         assert!(format.level.commands.iter().map(|c| &c.name).eq(&level));
     } else {
-        assert_eq!(format.level, LevelFormat::hackersm64());
-        let shared = SHARED_LEVEL_COMMANDS;
-        assert!(
-            format.level.commands[..shared]
-                .iter()
-                .map(|c| &c.name)
-                .eq(&level[..shared])
-        );
+        assert_eq!(format.level, want.unnamed_level());
+        let shared = SHARED_LEVEL_COMMANDS.min(format.level.commands.len());
+        let is_numbered = |name: &str| u8::from_str_radix(name, 16).is_ok();
+        for (command, name) in std::iter::zip(&format.level.commands[..shared], &level[..shared]) {
+            assert!(command.name == *name || is_numbered(name), "{name}");
+        }
     }
 }
 
 fn without_symbols(rom: &[u8]) -> Vec<u8> {
     let mut rom = rom.to_vec();
     let name = b"load_object_collision_model";
-    let at = rom.windows(name.len()).position(|w| w == name).unwrap();
-    rom[at] = 0;
+    if let Some(at) = rom.windows(name.len()).position(|w| w == name) {
+        rom[at] = 0;
+    }
     assert_eq!(SymbolMap::find(&rom), None);
     rom
 }
@@ -190,7 +201,7 @@ fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
         .unwrap()
         .unwrap()
         .format;
-    assert_eq!(nameless.level, LevelFormat::hackersm64());
+    assert_eq!(nameless.level, fork.format.unnamed_level());
     assert_eq!(&nameless.geo, geo);
     let guessed = nameless.behavior;
     let mut unnamed = Vec::new();
@@ -303,6 +314,9 @@ fn check_edits_survive_a_save(session: &mut RomSession, level: u16, rom: &str) {
 
 fn linked_behaviors(rom: &str) -> BTreeMap<u32, String> {
     let map = rom_path(rom).unwrap().with_file_name("sm64.us.map");
+    if !map.exists() {
+        return BTreeMap::new();
+    }
     let is_behavior = |name: &str| {
         name.strip_prefix("bhv").is_some_and(|rest| {
             rest.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
@@ -428,6 +442,7 @@ macro_rules! forks {
 
 forks! {
     ldd_parses: Fork {
+        source: "LDD",
         rom: "LDD/build/us_n64/sm64.z64",
         format: without_handler_names(format(false)),
         microcode: Microcode::F3dex3,
@@ -440,6 +455,7 @@ forks! {
         levels_with_matching_collision: &[0x09, 0x05, 0x04, 0x07, 0x0B, 0x06, 0x1A, 0x15],
     };
     green_stars_parses: Fork {
+        source: "GreenStars",
         rom: "GreenStars/build/us_n64/sm64.z64",
         format: format(false),
         microcode: Microcode::F3dex2,
@@ -452,6 +468,7 @@ forks! {
         levels_with_matching_collision: &[0x09, 0x04, 0x16, 0x08, 0x0A, 0x0D, 0x06, 0x1A, 0x13, 0x15, 0x1C, 0x12],
     };
     pj74_parses: Fork {
+        source: "PJ74",
         rom: "PJ74/build/us_n64/sm64.z64",
         format: without_handler_names(format(false)),
         microcode: Microcode::F3dex2,
@@ -464,6 +481,7 @@ forks! {
         levels_with_matching_collision: &[0x04, 0x0B, 0x1B],
     };
     hackersm64_parses: Fork {
+        source: "HackerSM64",
         rom: "HackerSM64/build/us_n64/sm64.z64",
         format: Format {
             billboard_length: 0x10,
@@ -471,6 +489,7 @@ forks! {
             stateful_geo_commands: &[],
             has_packed_addresses: true,
             has_handler_names: true,
+            is_ultrasm64: false,
         },
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
@@ -482,6 +501,7 @@ forks! {
         levels_with_matching_collision: &[0x09, 0x04, 0x0B, 0x12],
     };
     golf_course_parses: Fork {
+        source: "GolfCourse",
         rom: "GolfCourse/build/us_n64/sm64.z64",
         format: Format {
             has_compact_transforms: true,
@@ -497,6 +517,7 @@ forks! {
         levels_with_matching_collision: &[0x04, 0x0B, 0x12],
     };
     sm74_parses: Fork {
+        source: "SM74",
         rom: "SM74/build/us_n64/sm64.z64",
         format: format(true),
         microcode: Microcode::F3dex3,
@@ -509,6 +530,7 @@ forks! {
         levels_with_matching_collision: &[],
     };
     star_road_parses: Fork {
+        source: "StarRoadN64",
         rom: "StarRoadN64/build/us_n64/sm64.z64",
         format: format(true),
         microcode: Microcode::F3dex3,
@@ -521,6 +543,7 @@ forks! {
         levels_with_matching_collision: &[0x24, 0x21],
     };
     ma2_parses: Fork {
+        source: "MA2",
         rom: "MA2/build/us_n64/ma2.z64",
         format: Format {
             stateful_geo_commands: &["node_camera"],
@@ -534,5 +557,22 @@ forks! {
         behavior_names_without_symbols: [221, 16, 0, 170],
         placed_behaviors_without_names: 1,
         levels_with_matching_collision: &[0x09],
+    };
+    monstrous_manor_parses: Fork {
+        source: "smmm",
+        rom: "mm.z64",
+        format: Format {
+            has_compact_transforms: true,
+            is_ultrasm64: true,
+            ..without_handler_names(format(false))
+        },
+        microcode: Microcode::F3dex2,
+        has_macro_presets: true,
+        has_special_presets: true,
+        totals: [42, 392, 2508],
+        behavior_names: [0, 0, 0, 0],
+        behavior_names_without_symbols: [0, 0, 0, 0],
+        placed_behaviors_without_names: 353,
+        levels_with_matching_collision: &[0x09, 0x12],
     };
 }

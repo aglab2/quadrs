@@ -10,6 +10,8 @@ use std::sync::LazyLock;
 const KNOWN_BEHAVIORS_JSON: &str = include_str!("../../data/DecompBehaviors.json");
 const BEHAVIOR_PREFIX: &str = "bhv";
 const FUNCTION_PREFIX: &str = "bhv_";
+const OR_LONG: &str = "or_long";
+const OR_INT: &str = "or_int";
 const MAIN_FUNCTION: &str = "_loop";
 const FUNCTION_SUFFIXES: [&str; 3] = [MAIN_FUNCTION, "_init", "_update"];
 
@@ -58,6 +60,28 @@ impl Script {
         self.commands == other.commands
             && std::iter::zip(&self.functions, &other.functions)
                 .all(|(a, b)| a.is_none() || b.is_none() || a == b)
+    }
+}
+
+/// Games without `or_long` set the same flags with `or_int`.
+fn known_behaviors(format: &BehaviorFormat) -> Vec<KnownBehavior> {
+    let mut known = KNOWN_BEHAVIORS.clone();
+    if !format.commands.iter().any(|c| c.name == OR_LONG) {
+        for behavior in &mut known {
+            behavior.script.commands = behavior.script.commands.replace(OR_LONG, OR_INT);
+        }
+    }
+    known
+}
+
+/// Some compilers emit the behaviors of a file from the last one to the first.
+fn in_link_order(scripts: &[Script], known: Vec<KnownBehavior>) -> Vec<KnownBehavior> {
+    let reversed: Vec<_> = known.iter().rev().cloned().collect();
+    let matches = |known: &[KnownBehavior]| align(scripts, known, &BTreeMap::new()).len();
+    if matches(&reversed) > matches(&known) {
+        reversed
+    } else {
+        known
     }
 }
 
@@ -187,7 +211,7 @@ pub(crate) fn name_behaviors(rom: &[u8], banks: &SegmentBanks) -> BehaviorNames 
         .iter()
         .map(|b| Script::new(b, format, symbols.as_ref()))
         .collect();
-    let guesses = name_scripts(&scripts, &KNOWN_BEHAVIORS);
+    let guesses = name_scripts(&scripts, &in_link_order(&scripts, known_behaviors(format)));
     std::iter::zip(&behaviors, guesses)
         .filter_map(|(behavior, guess)| {
             let symbol = symbols
@@ -224,6 +248,18 @@ mod tests {
             name: name.into(),
             script: script(commands, functions),
         }
+    }
+
+    #[test]
+    fn known_behaviors_follow_the_link_order() {
+        let known = ["begin goto", "begin hide", "begin break"]
+            .map(|commands| known(commands, commands, &[]));
+        let mut scripts = known.clone().map(|k| k.script);
+        assert_eq!(in_link_order(&scripts, known.to_vec()), known);
+        scripts.reverse();
+        let found = name_scripts(&scripts, &in_link_order(&scripts, known.to_vec()));
+        let names = found.into_iter().map(|n| n.unwrap().0);
+        assert!(names.eq(known.iter().rev().map(|k| k.name.clone())));
     }
 
     #[test]

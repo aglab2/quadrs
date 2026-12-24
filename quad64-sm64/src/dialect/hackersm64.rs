@@ -3,7 +3,7 @@ use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
 use crate::decomp::ForkFormat;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
-use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
+use crate::level::{SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelFormat;
 use crate::listing::{Layout, group_bytes_losslessly};
 use crate::rom::RomRegion;
@@ -86,7 +86,7 @@ impl Dialect for HackerSm64 {
     }
 
     fn special_preset_size(&self) -> usize {
-        DECOMP_SPECIAL_PRESET_SIZE
+        self.format.special_preset_size
     }
 
     fn parse_special_preset(&self, entry: &[u8]) -> SpecialPreset {

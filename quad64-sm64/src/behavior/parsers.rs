@@ -346,6 +346,11 @@ static HACKERSM64: [BehaviorParser; 10] = {
     ]
 };
 
+pub(super) static LIGHTS: [BehaviorParser; 2] = [
+    BehaviorParser::opaque("set_light_color", 0x04),
+    BehaviorParser::opaque("set_light_falloff", 0x08).grouped(&[&[B, B, H, H, H]]),
+];
+
 static MA2: [BehaviorParser; 1] = [BehaviorParser::new("call_indexed", 0x04, |a| {
     Ok(K::CallIndexed { index: a.u16(2)? })
 })];
@@ -360,6 +365,6 @@ pub(super) fn find_parser(handler: &str, length: Option<usize>) -> Option<&'stat
     if changed.peek().is_some() {
         return changed.find(|p| p.fits(length));
     }
-    let mut others = VANILLA.iter().chain(&MA2).chain(&STAR_ROAD);
+    let mut others = VANILLA.iter().chain(&LIGHTS).chain(&MA2).chain(&STAR_ROAD);
     others.find(|p| is_handler(p) && p.fits(length))
 }

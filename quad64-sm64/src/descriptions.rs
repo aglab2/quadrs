@@ -413,6 +413,7 @@ mod tests {
     use crate::decomp::ForkFormat;
     use crate::dialect::{HackerSm64, Vanilla};
     use crate::geolayout::GeoFormat;
+    use crate::level::DECOMP_SPECIAL_PRESET_SIZE;
     use crate::levelscript::LevelFormat;
 
     #[test]
@@ -435,6 +436,7 @@ mod tests {
             geo: GeoFormat::from_lengths(vec![Default::default(); 0x30]),
             level: LevelFormat::hackersm64(),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
+            special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
         });
         for opcode in 0..=u8::MAX {
             for len in 0..0x18 {

@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 mod parsers;
 
 pub use parsers::LevelParser;
-use parsers::{VANILLA, find_parser};
+use parsers::{VANILLA, find_parser, find_ultrasm64_parser};
 
 pub const LEVEL_IDS: [(&str, u16); 31] = [
     ("[C01] Bob-omb Battlefield", 0x09),
@@ -113,6 +113,7 @@ const KNOWN_HANDLERS: [&str; 0x42] = [
     "puppylight_environment",
     "puppylight_node",
 ];
+const ULTRASM64_HANDLERS: usize = 0x3D;
 const MODEL_ID_MASK: u16 = 0x0FFF;
 const AREA_WITH_RENDER_OFFSET: usize = 0x14;
 pub(crate) const WIDE_OBJECT: usize = 0x1C;
@@ -360,12 +361,12 @@ impl CommandKind {
                 model,
                 display_list,
             } => {
-                let at = if w.0.len() >= WIDE_MODEL_FROM_DL {
-                    10
+                if w.0.len() >= WIDE_MODEL_FROM_DL {
+                    w.u16(10, *model);
                 } else {
-                    2
-                };
-                w.u16(at, *model);
+                    let layer = u16::from_be_bytes([w.0[2], w.0[3]]) & !MODEL_ID_MASK;
+                    w.u16(2, *model | layer);
+                }
                 w.u32(4, *display_list);
             }
             LoadModelFromGeo {
@@ -549,18 +550,33 @@ impl LevelFormat {
         &VANILLA_FORMAT
     }
 
-    pub fn from_handlers<'a>(handlers: impl IntoIterator<Item = &'a str>) -> Self {
+    fn with_parsers<'a>(
+        handlers: impl IntoIterator<Item = &'a str>,
+        find: fn(&str) -> Option<&'static LevelParser>,
+    ) -> Self {
         let commands = handlers.into_iter().map(|name| LevelHandler {
             name: name.into(),
-            parser: find_parser(name),
+            parser: find(name),
         });
         Self {
             commands: commands.collect(),
         }
     }
 
+    pub fn from_handlers<'a>(handlers: impl IntoIterator<Item = &'a str>) -> Self {
+        Self::with_parsers(handlers, find_parser)
+    }
+
+    pub fn from_ultrasm64_handlers<'a>(handlers: impl IntoIterator<Item = &'a str>) -> Self {
+        Self::with_parsers(handlers, find_ultrasm64_parser)
+    }
+
     pub fn hackersm64() -> Self {
         Self::from_handlers(KNOWN_HANDLERS)
+    }
+
+    pub fn ultrasm64() -> Self {
+        Self::from_ultrasm64_handlers(KNOWN_HANDLERS[..ULTRASM64_HANDLERS].iter().copied())
     }
 
     pub(crate) fn parser(&self, opcode: u8) -> Option<&'static LevelParser> {
@@ -961,6 +977,18 @@ mod tests {
                 behavior: 0x1300_2C14,
             }
         );
+    }
+
+    #[test]
+    fn ultrasm64_models_keep_their_layer() {
+        let raw = bytes("2108412307001000");
+        let mut cmd = LevelScriptCommand::parse(&raw, &LevelFormat::ultrasm64()).unwrap();
+        let CommandKind::LoadModelFromDl { model, .. } = &mut cmd.kind else {
+            panic!("{cmd:?}");
+        };
+        assert_eq!(*model, 0x123);
+        *model = 0x54;
+        assert_eq!(cmd.to_bytes(), bytes("2108405407001000"));
     }
 
     #[test]

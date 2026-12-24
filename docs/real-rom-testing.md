@@ -60,11 +60,19 @@ when its ROM has not been built:
 | `SM74/build/us_n64/sm64.z64` | short | packed | F3DEX3 | no / no |
 | `StarRoadN64/build/us_n64/sm64.z64` | short | packed | F3DEX3 | no / no |
 | `MA2/build/us_n64/ma2.z64` | short | packed | F3DEX3 | no / no |
+| `mm.z64` (sources in `smmm`) | short | wide | F3DEX2 | yes / yes |
 
 Opcodes of level, geo and behavior commands come from the ROM: `SymbolMap` reads the symbols that HackerSM64 appends for
 its crash screen, and the jump tables are the pointers to functions named `level_cmd_*`, `geo_layout_cmd_*` and
 `bhv_cmd_*`. The test compares them with the tables in the fork's sources. The maps of `LDD` and `PJ74` have no static
 functions, so their level and behavior tables are chosen from the known ones instead.
+
+`mm.z64` (Monstrous Manor) is built on UltraSM64, the predecessor of HackerSM64. It keeps the 16 byte `EXECUTE` and the
+8 byte special presets of the retail game, has no symbols, and adds lighting commands. As the short `EXECUTE` is also in
+every retail ROM, `is_retail_engine` rules those out: they load segment 0x02 from a function at a fixed address. Its
+compiler emitted the behaviors from last to first, so `naming.rs` also tries the known ones in reverse. There is no
+linker map for this ROM, so the test does not score its behavior names; compared with the sources once, 331 were right
+and 15 wrong. The other 657 have no name, because without symbols only unchanged scripts can be recognized.
 
 Lengths of geo and behavior commands come from the code of their handlers: `handlers.rs` follows every path and reads by
 how much the script pointer advances. Geo handlers are followed once for every value of the second byte of a command, so

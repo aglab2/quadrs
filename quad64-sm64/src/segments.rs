@@ -69,8 +69,14 @@ pub fn seg02_init_function(region: RomRegion) -> (u32, u32) {
     }
 }
 
-pub fn find_segment_02(rom: &[u8], region: RomRegion) -> Result<Segment02Info> {
+pub(crate) fn find_segment_02_load(rom: &[u8], region: RomRegion) -> Result<Option<(u32, u32)>> {
     let (func, ram_to_rom) = seg02_init_function(region);
+    let calls = find_jals_in_function(rom, func, ram_to_rom)?;
+    let load = calls.iter().rfind(|call| call.args[0] == 0x02);
+    Ok(load.map(|call| (call.args[1], call.args[2])))
+}
+
+pub fn find_segment_02(rom: &[u8], region: RomRegion) -> Result<Segment02Info> {
     let mut info = Segment02Info {
         rom_start: SEG02_DEFAULT_LOCATION.0,
         rom_end: SEG02_DEFAULT_LOCATION.1,
@@ -78,11 +84,7 @@ pub fn find_segment_02(rom: &[u8], region: RomRegion) -> Result<Segment02Info> {
         is_fake_mio0: false,
         uncompressed_offset: 0,
     };
-    for call in find_jals_in_function(rom, func, ram_to_rom)? {
-        let [a0, a1, a2, _] = call.args;
-        if a0 != 0x2 {
-            continue;
-        }
+    if let Some((a1, a2)) = find_segment_02_load(rom, region)? {
         info.rom_start = a1;
         info.rom_end = a2;
         if read_u32(rom, a1 as usize)?.to_be_bytes() == MIO0_MAGIC {

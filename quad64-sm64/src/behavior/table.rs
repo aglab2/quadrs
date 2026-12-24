@@ -86,6 +86,7 @@ mod tests {
     use crate::decomp::ForkFormat;
     use crate::dialect::HackerSm64;
     use crate::geolayout::GeoFormat;
+    use crate::level::DECOMP_SPECIAL_PRESET_SIZE;
     use crate::levelscript::LevelFormat;
 
     #[test]
@@ -95,6 +96,7 @@ mod tests {
             geo: GeoFormat::from_lengths(Vec::new()),
             level: LevelFormat::hackersm64(),
             behavior: BehaviorFormat::from_handlers(names, vec![None; 4]),
+            special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
         });
         let data: Vec<u8> = [
             0x0004_0000u32,

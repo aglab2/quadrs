@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 pub const MACRO_PRESET_COUNT: usize = 366;
 pub const MACRO_PRESET_FIRST_ID: u16 = 0x1F;
 pub(crate) const DECOMP_SPECIAL_PRESET_SIZE: usize = 12;
+pub(crate) const SHORT_SPECIAL_PRESET_SIZE: usize = 8;
 const MACRO_END_ID: u16 = 0x1E;
 const SPECIAL_TABLE_END: u8 = 0xFF;
 const COLLISION_START: u16 = 0x0040;
@@ -359,10 +360,15 @@ impl SpecialPreset {
             4 => (10, e[2]),
             _ => (8, 0),
         };
+        let (model_id, behavior) = if e.len() == SHORT_SPECIAL_PRESET_SIZE {
+            (e[3] as u16, be32(e, 4))
+        } else {
+            (be16(e, 4), be32(e, 8))
+        };
         Self {
             length: Some(length),
-            model_id: be16(e, 4),
-            behavior: be32(e, 8),
+            model_id,
+            behavior,
             behavior_params: [0, param],
         }
     }
