@@ -1,10 +1,6 @@
 use crate::dialect::Dialect;
 use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
 use crate::geolayout::{GeoCommand, GeoCommandKind, compact_layout};
-use crate::levelscript::{
-    LEVEL_CONFIG, OBJECT_IN_NONSTOP_MODE, OBJECT_OUTSIDE_NONSTOP_MODE, PUPPYLIGHT_ENVIRONMENT,
-    PUPPYLIGHT_NODE,
-};
 use crate::service::ScriptKind;
 use crate::texture::format_to_string;
 use std::fmt::Write as _;
@@ -13,19 +9,19 @@ pub(crate) const UNKNOWN: &str = "Unknown command";
 const NORMAL_LIGHT: u8 = 0x86;
 const NORMAL_DARK: u8 = 0x88;
 
-fn byte(c: &[u8], o: usize) -> Option<u8> {
+pub(crate) fn byte(c: &[u8], o: usize) -> Option<u8> {
     c.get(o).copied()
 }
 
-fn half(c: &[u8], o: usize) -> Option<u16> {
+pub(crate) fn half(c: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([byte(c, o)?, byte(c, o + 1)?]))
 }
 
-fn short(c: &[u8], o: usize) -> Option<i16> {
+pub(crate) fn short(c: &[u8], o: usize) -> Option<i16> {
     half(c, o).map(|v| v as i16)
 }
 
-fn word(c: &[u8], o: usize) -> Option<u32> {
+pub(crate) fn word(c: &[u8], o: usize) -> Option<u32> {
     Some((half(c, o)? as u32) << 16 | half(c, o + 2)? as u32)
 }
 
@@ -89,21 +85,21 @@ impl LevelScriptDescriber {
     }
 
     pub fn describe(&mut self, command: &[u8]) -> String {
-        let kind = ScriptKind::LevelScript;
+        let format = self.dialect.level_format();
         let opcode = command.first().copied().unwrap_or_default();
-        let standard = self.dialect.standard_opcode(kind, opcode);
-        let text = standard.and_then(|standard| {
-            let mut command = command.to_vec();
-            *command.first_mut()? = standard;
-            self.dialect
-                .level_command_text(&command)
-                .or_else(|| self.text(&command))
-        });
-        if let (Some(0x1F), Some(area)) = (standard, byte(command, 2)) {
+        let parser = format.parser(opcode);
+        let vanilla = parser.and_then(|p| p.vanilla_opcode);
+        let text = parser
+            .and_then(|p| p.text?(command))
+            .or_else(|| self.text(vanilla?, command));
+        if let (Some(0x1F), Some(area)) = (vanilla, byte(command, 2)) {
             self.current_area = area as u16;
             self.areas.push(area as u16);
         }
-        text.unwrap_or_else(|| self.dialect.unknown_command_text(kind, opcode))
+        text.unwrap_or_else(|| {
+            let command = format.commands.get(opcode as usize);
+            unknown_text(command.map(|c| c.name.as_str()))
+        })
     }
 
     fn warp(&self, c: &[u8], name: &str) -> Option<String> {
@@ -117,10 +113,10 @@ impl LevelScriptDescriber {
         Some(text + ")")
     }
 
-    fn text(&self, c: &[u8]) -> Option<String> {
+    fn text(&self, opcode: u8, c: &[u8]) -> Option<String> {
         let check = |inverse| Some(condition(byte(c, 2)?, word(c, 4)?, inverse));
         let fixed = |s: &str| Some(s.to_string());
-        match byte(c, 0)? {
+        match opcode {
             0x00 | 0x01 => {
                 let segment = byte(c, 3)?;
                 let skipped = if segment == 0x14 {
@@ -298,75 +294,11 @@ impl LevelScriptDescriber {
     }
 }
 
-pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
-    let variable = |id| match id {
-        0 => "save file",
-        1 => "course",
-        2 => "act",
-        3 => "level",
-        4 => "area",
-        _ => "unknown variable",
-    };
-    Some(match byte(c, 0)? {
-        0x18 | 0x1A => format!(
-            "Load Segment 0x{:02X} from compressed data at ROM addr 0x{:08X} to 0x{:08X}",
-            byte(c, 3)?,
-            word(c, 4)?,
-            word(c, 8)?
-        ),
-        0x21 => format!(
-            "Define Model ID 0x{:02X}; Load Fast3D from 0x{:08X}",
-            half(c, 10)?,
-            word(c, 4)?
-        ),
-        0x22 => format!(
-            "Define Model ID 0x{:02X}; Load Geometry layout from 0x{:08X}",
-            half(c, 2)? & 0x0FFF,
-            word(c, 4)?
-        ),
-        0x28 => format!(
-            "Define Instant warp (To area {},Teleport ({},{},{}), Trigger = collision id 0x{:02X})",
-            byte(c, 3)?,
-            word(c, 4)? as i32,
-            word(c, 8)? as i32,
-            word(c, 12)? as i32,
-            byte(c, 2)? as u32 + 0x1B
-        ),
-        0x36 => format!("Set music (Seq = 0x{:02X})", half(c, 6)?),
-        0x3C if byte(c, 2)? == 0 => {
-            format!("Set the current {} to script_accum", variable(byte(c, 3)?))
-        }
-        0x3C => format!("Set script_accum to the current {}", variable(byte(c, 3)?)),
-        0x3D => "Define a lighting volume".into(),
-        0x3E => format!(
-            "Use the sky background at ROM addr 0x{:08X} to 0x{:08X} in area {}",
-            word(c, 4)?,
-            word(c, 8)?,
-            half(c, 2)?
-        ),
-        LEVEL_CONFIG => format!("Use the level settings at 0x{:08X}", word(c, 4)?),
-        OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE => {
-            let mode = if c[0] == OBJECT_IN_NONSTOP_MODE {
-                "in"
-            } else {
-                "outside of"
-            };
-            format!(
-                "Place Object at pos ({},{},{}) (only {mode} nonstop mode)",
-                short(c, 4)?,
-                short(c, 6)?,
-                short(c, 8)?
-            )
-        }
-        PUPPYLIGHT_ENVIRONMENT | PUPPYLIGHT_NODE => "Set up dynamic lighting".into(),
-        0x3F if c.len() != 4 => "Set up dynamic lighting".into(),
-        0x3F => format!(
-            "Set echo (console = {}, emulator = {})",
-            byte(c, 2)?,
-            byte(c, 3)?
-        ),
-        _ => return None,
-    })
+pub(crate) fn unknown_text(name: Option<&str>) -> String {
+    match name {
+        Some(name) if !name.is_empty() => format!("{UNKNOWN} ({name})"),
+        _ => UNKNOWN.into(),
+    }
 }
 
 pub(crate) fn custom_geo_text(command: &GeoCommand) -> Option<String> {
@@ -932,7 +864,7 @@ mod tests {
     use crate::decomp::ForkFormat;
     use crate::dialect::{HackerSm64, Vanilla};
     use crate::geolayout::GeoFormat;
-    use crate::levelscript::standard_level_commands;
+    use crate::levelscript::LevelFormat;
 
     #[test]
     fn floats_print_like_csharp_single() {
@@ -961,7 +893,7 @@ mod tests {
                     9,
                     HackerSm64::with_format(&ForkFormat {
                         geo: GeoFormat::from_advances(vec![Default::default(); 0x30]),
-                        level: standard_level_commands(),
+                        level: LevelFormat::hackersm64(),
                         behavior: BehaviorFormat::from_lengths(Vec::new()),
                     }),
                 )

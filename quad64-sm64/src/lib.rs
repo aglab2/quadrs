@@ -2,7 +2,6 @@ pub mod assembly;
 pub mod behavior;
 pub mod collision;
 pub mod combos;
-pub mod commands;
 pub mod compression;
 pub mod decomp;
 pub mod descriptions;
@@ -26,15 +25,14 @@ pub mod warps;
 
 pub use assembly::{JalCall, find_jals_in_function};
 pub use behavior::{
-    BehaviorCommand, BehaviorCommandKind, BehaviorFormat, BehaviorScript, behavior_command_length,
-    behavior_field_offset, decode_behavior_command, parse_behavior_script,
+    BehaviorCommand, BehaviorCommandKind, BehaviorFormat, BehaviorHandler, BehaviorParser,
+    BehaviorScript, behavior_field_offset, parse_behavior_script,
 };
 pub use collision::{CollisionMap, CollisionTriangles};
 pub use combos::{
     BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
     UNDEFINED_BEHAVIOR, behavior_names_file_name, object_combos_file_name, undefined_combo_name,
 };
-pub use commands::CommandTable;
 pub use compression::deflate::{Deflate, decode_deflate};
 pub use compression::lz4t::{Lz4t, Lz4tHeader, decode_lz4t, decode_lz4t_header, is_lz4t};
 pub use compression::mio0::{
@@ -67,9 +65,10 @@ pub use level::{
     special_preset_entry,
 };
 pub use levelscript::{
-    CommandKind, CommandVisit, Condition, LEVEL_IDS, LevelScript, LevelScriptCommand,
-    LevelScriptNode, SegmentLoad, WarpNode, decode_commands, encode_commands, parse_level_script,
-    parse_level_script_from, parse_level_script_visit, parse_level_script_with,
+    CommandKind, CommandVisit, Condition, LEVEL_IDS, LevelFormat, LevelHandler, LevelParser,
+    LevelScript, LevelScriptCommand, LevelScriptNode, SegmentLoad, WarpNode, decode_commands,
+    encode_commands, parse_level_script, parse_level_script_from, parse_level_script_visit,
+    parse_level_script_with,
 };
 pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,

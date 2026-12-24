@@ -1,12 +1,11 @@
 use super::{Dialect, DisplayListKey, SkyTilePosition};
-use crate::behavior::BehaviorCommandKind;
+use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
-use crate::commands::CommandTable;
 use crate::decomp::ForkFormat;
-use crate::descriptions::{UNKNOWN, decomp_level_text, group_command_bytes_losslessly};
+use crate::descriptions::group_command_bytes_losslessly;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
-use crate::levelscript::LevelScriptCommand;
+use crate::levelscript::LevelFormat;
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
 use crate::service::ScriptKind;
@@ -36,35 +35,11 @@ impl HackerSm64 {
         dialects.push(added);
         added
     }
-
-    fn commands(&self, kind: ScriptKind) -> Option<&CommandTable> {
-        match kind {
-            ScriptKind::LevelScript => Some(&self.format.level),
-            ScriptKind::Behavior => Some(&self.format.behavior.commands),
-            _ => None,
-        }
-    }
 }
 
 impl Dialect for HackerSm64 {
     fn model_id(&self, model: u16) -> u16 {
         model
-    }
-
-    fn standard_opcode(&self, kind: ScriptKind, opcode: u8) -> Option<u8> {
-        match kind {
-            ScriptKind::GeoLayout => self.format.geo.vanilla_opcode(opcode),
-            _ => self
-                .commands(kind)
-                .map_or(Some(opcode), |c| c.standard_opcode(opcode)),
-        }
-    }
-
-    fn unknown_command_text(&self, kind: ScriptKind, opcode: u8) -> String {
-        match self.commands(kind).and_then(|c| c.name(opcode)) {
-            Some(name) => format!("{UNKNOWN} ({name})"),
-            None => UNKNOWN.into(),
-        }
     }
 
     fn unknown_compression(&self, segment: u8, start: u32) -> Result<()> {
@@ -73,12 +48,8 @@ impl Dialect for HackerSm64 {
         )))
     }
 
-    fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand> {
-        LevelScriptCommand::parse_decomp(bytes, &self.format.level)
-    }
-
-    fn level_command_text(&self, bytes: &[u8]) -> Option<String> {
-        decomp_level_text(bytes)
+    fn level_format(&self) -> &LevelFormat {
+        &self.format.level
     }
 
     fn geo_format(&self) -> &GeoFormat {
@@ -102,12 +73,8 @@ impl Dialect for HackerSm64 {
         (address, transform)
     }
 
-    fn behavior_command_length(&self, opcode: u8) -> usize {
-        self.format.behavior.command_length(opcode)
-    }
-
-    fn parse_behavior_command(&self, bytes: &[u8]) -> Result<BehaviorCommandKind> {
-        self.format.behavior.decode(bytes)
+    fn behavior_format(&self) -> &BehaviorFormat {
+        &self.format.behavior
     }
 
     fn behavior_ends(&self, kind: &BehaviorCommandKind) -> bool {

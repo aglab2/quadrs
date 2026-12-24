@@ -4,12 +4,11 @@ mod vanilla;
 pub use hackersm64::HackerSm64;
 pub use vanilla::Vanilla;
 
-use crate::behavior::BehaviorCommandKind;
+use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
-use crate::descriptions::UNKNOWN;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::SpecialPreset;
-use crate::levelscript::LevelScriptCommand;
+use crate::levelscript::LevelFormat;
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
 use crate::service::ScriptKind;
@@ -28,19 +27,17 @@ pub struct SkyTilePosition {
 
 pub trait Dialect: Debug + Sync {
     fn model_id(&self, model: u16) -> u16;
-    fn standard_opcode(&self, kind: ScriptKind, opcode: u8) -> Option<u8> {
+    fn vanilla_opcode(&self, kind: ScriptKind, opcode: u8) -> Option<u8> {
         match kind {
+            ScriptKind::LevelScript => self.level_format().vanilla_opcode(opcode),
             ScriptKind::GeoLayout => self.geo_format().vanilla_opcode(opcode),
-            _ => Some(opcode),
+            ScriptKind::Behavior => self.behavior_format().vanilla_opcode(opcode),
+            ScriptKind::Fast3D => Some(opcode),
         }
-    }
-    fn unknown_command_text(&self, _kind: ScriptKind, _opcode: u8) -> String {
-        UNKNOWN.into()
     }
     fn unknown_compression(&self, segment: u8, start: u32) -> Result<()>;
 
-    fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand>;
-    fn level_command_text(&self, bytes: &[u8]) -> Option<String>;
+    fn level_format(&self) -> &LevelFormat;
 
     fn geo_format(&self) -> &GeoFormat;
     fn geo_branch_ends(
@@ -52,8 +49,7 @@ pub trait Dialect: Debug + Sync {
     fn geo_transform(&self, kind: &GeoCommandKind) -> Option<Transform>;
     fn display_list_key(&self, address: u32, transform: Option<Transform>) -> DisplayListKey;
 
-    fn behavior_command_length(&self, opcode: u8) -> usize;
-    fn parse_behavior_command(&self, bytes: &[u8]) -> Result<BehaviorCommandKind>;
+    fn behavior_format(&self) -> &BehaviorFormat;
     fn behavior_ends(&self, kind: &BehaviorCommandKind) -> bool;
     fn follows_visited_behavior(&self) -> bool;
 

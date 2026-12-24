@@ -1,4 +1,4 @@
-use crate::behavior::{BehaviorCommandKind, BehaviorScript, parse_behavior_script};
+use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
 use crate::descriptions::{
     LevelScriptDescriber, describe_f3dex2_command, describe_f3dex3_command,
@@ -394,7 +394,7 @@ impl DumpEntry {
             grouped_bytes: dialect.group_bytes(kind, &bytes),
             indent_change: bytes
                 .first()
-                .and_then(|opcode| dialect.standard_opcode(kind, *opcode))
+                .and_then(|opcode| dialect.vanilla_opcode(kind, *opcode))
                 .map_or(0, |opcode| indent_change(kind, opcode)),
             bytes,
             description,
@@ -480,12 +480,7 @@ impl ScriptDump {
         let kind = ScriptKind::Behavior;
         let entries = script.commands.iter().map(|c| {
             let address = (c.seg_address, c.rom_address);
-            let description = match c.kind {
-                BehaviorCommandKind::Unknown { opcode } => {
-                    dialect.unknown_command_text(kind, opcode)
-                }
-                _ => c.description(),
-            };
+            let description = dialect.behavior_format().describe(&c.kind);
             DumpEntry::new(kind, dialect, address, c.bytes.clone(), description)
         });
         Self {

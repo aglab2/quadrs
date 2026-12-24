@@ -1,10 +1,10 @@
 use super::{Dialect, DisplayListKey, SkyTilePosition};
-use crate::behavior::{BehaviorCommandKind, behavior_command_length, decode_behavior_command};
+use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
 use crate::descriptions::format_command_bytes;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{SpecialPreset, collision_surfaces, collision_triangle_len};
-use crate::levelscript::LevelScriptCommand;
+use crate::levelscript::LevelFormat;
 use crate::rom::RomRegion;
 use crate::segments::SegmentBanks;
 use crate::service::{SKYBOX_TILE_BYTES, ScriptKind};
@@ -26,12 +26,8 @@ impl Dialect for Vanilla {
         Ok(())
     }
 
-    fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand> {
-        LevelScriptCommand::parse(bytes)
-    }
-
-    fn level_command_text(&self, _bytes: &[u8]) -> Option<String> {
-        None
+    fn level_format(&self) -> &LevelFormat {
+        LevelFormat::vanilla()
     }
 
     fn geo_format(&self) -> &GeoFormat {
@@ -55,12 +51,8 @@ impl Dialect for Vanilla {
         (address & 0x00FF_FFFF, None)
     }
 
-    fn behavior_command_length(&self, opcode: u8) -> usize {
-        behavior_command_length(opcode)
-    }
-
-    fn parse_behavior_command(&self, bytes: &[u8]) -> Result<BehaviorCommandKind> {
-        decode_behavior_command(bytes)
+    fn behavior_format(&self) -> &BehaviorFormat {
+        BehaviorFormat::vanilla()
     }
 
     fn behavior_ends(&self, kind: &BehaviorCommandKind) -> bool {

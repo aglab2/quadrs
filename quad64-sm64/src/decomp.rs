@@ -1,11 +1,10 @@
 use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat};
-use crate::commands::CommandTable;
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{GEO_HANDLER_PREFIX, GeoFormat};
 use crate::handlers::{command_advances, command_lengths};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
-use crate::levelscript::{LEVEL_HANDLER_PREFIX, level_commands, standard_level_commands};
+use crate::levelscript::{LEVEL_HANDLER_PREFIX, LevelFormat};
 use crate::materials::{MaterialTables, find_material_tables};
 use crate::symbols::SymbolMap;
 use quad64_core::{Quad64CoreError, Result};
@@ -53,7 +52,7 @@ pub struct EngineSegment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkFormat {
     pub geo: GeoFormat,
-    pub level: CommandTable,
+    pub level: LevelFormat,
     pub behavior: BehaviorFormat,
 }
 
@@ -340,10 +339,12 @@ impl DecompLayout {
             microcode: find_microcode(rom)?,
             format: ForkFormat {
                 geo,
-                level: named(LEVEL_HANDLER_PREFIX, "load_and_execute")
-                    .map_or_else(standard_level_commands, |handlers| {
-                        level_commands(handlers.into_iter().map(|(_, name)| name))
-                    }),
+                level: named(LEVEL_HANDLER_PREFIX, "load_and_execute").map_or_else(
+                    LevelFormat::hackersm64,
+                    |handlers| {
+                        LevelFormat::from_handlers(handlers.into_iter().map(|(_, name)| name))
+                    },
+                ),
                 behavior,
             },
             engine,
@@ -418,7 +419,7 @@ mod tests {
                 microcode: Microcode::F3dex2,
                 format: ForkFormat {
                     geo: GeoFormat::from_advances(Vec::new()),
-                    level: standard_level_commands(),
+                    level: LevelFormat::hackersm64(),
                     behavior: BehaviorFormat::from_lengths(Vec::new()),
                 },
                 engine: Vec::new(),

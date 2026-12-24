@@ -1,4 +1,4 @@
-use crate::descriptions::{UNKNOWN, custom_geo_text, geo_text, hackersm64_geo_text};
+use crate::descriptions::{UNKNOWN, custom_geo_text, geo_text, hackersm64_geo_text, unknown_text};
 use crate::dialect::DisplayListKey;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
@@ -251,10 +251,10 @@ impl GeoFormat {
             Some(Text::Vanilla(opcode)) => geo_text(&with_opcode(opcode)),
             Some(Text::HackerSm64(opcode)) => hackersm64_geo_text(&with_opcode(opcode)),
             Some(Text::Kind) => custom_geo_text(command),
-            None => match self.commands.get(opcode as usize) {
-                Some(c) if !c.name.is_empty() => Some(format!("{UNKNOWN} ({})", c.name)),
-                _ => None,
-            },
+            None => {
+                let command = self.commands.get(opcode as usize);
+                Some(unknown_text(command.map(|c| c.name.as_str())))
+            }
         };
         text.unwrap_or_else(|| UNKNOWN.into())
     }
@@ -931,7 +931,7 @@ mod tests {
     use super::*;
     use crate::behavior::BehaviorFormat;
     use crate::decomp::ForkFormat;
-    use crate::levelscript::standard_level_commands;
+    use crate::levelscript::LevelFormat;
     use crate::segments::SegmentBank;
 
     fn bytes(hex: &str) -> Vec<u8> {
@@ -1114,7 +1114,7 @@ mod tests {
         let mut banks = banks_with(0x0E, 0, bytes(script));
         banks.set_decomp_for_tests(ForkFormat {
             geo,
-            level: standard_level_commands(),
+            level: LevelFormat::hackersm64(),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
         });
         banks

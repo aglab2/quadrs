@@ -1,7 +1,7 @@
 use quad64_sm64::{
     CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LEVEL_IDS,
-    LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat, RomSession, TextureCategory,
-    levelscript::standard_level_commands,
+    LevelFormat, LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat, RomSession,
+    TextureCategory,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -79,17 +79,27 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
         "geo_layout_cmd_",
     );
     assert!(format.geo.commands.iter().map(|c| &c.name).eq(&geo));
-    assert_eq!(
-        format.behavior.has_packed_addresses,
-        want.has_packed_addresses
-    );
+    let address_length = if want.has_packed_addresses { 4 } else { 8 };
+    for name in ["call_native", "spawn_water_droplet"] {
+        let commands = &format.behavior.commands;
+        let opcode = commands.iter().position(|c| c.name == name).unwrap();
+        let length = format.behavior.command_length(opcode as u8);
+        assert_eq!(length, address_length, "{}: {name}", fork.rom);
+    }
     let behaviors = source_handlers(
         fork.rom,
         "behavior_script.c",
         "BehaviorCmdTable",
         "bhv_cmd_",
     );
-    assert!(format.behavior.commands.names().eq(&behaviors));
+    assert!(
+        format
+            .behavior
+            .commands
+            .iter()
+            .map(|c| &c.name)
+            .eq(&behaviors)
+    );
     let level = source_handlers(
         fork.rom,
         "level_script.c",
@@ -97,11 +107,16 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
         "level_cmd_",
     );
     if want.has_handler_names {
-        assert!(format.level.names().eq(&level));
+        assert!(format.level.commands.iter().map(|c| &c.name).eq(&level));
     } else {
-        assert_eq!(format.level, standard_level_commands());
+        assert_eq!(format.level, LevelFormat::hackersm64());
         let shared = SHARED_LEVEL_COMMANDS;
-        assert!(format.level.names().take(shared).eq(&level[..shared]));
+        assert!(
+            format.level.commands[..shared]
+                .iter()
+                .map(|c| &c.name)
+                .eq(&level[..shared])
+        );
     }
 }
 
@@ -132,41 +147,40 @@ fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
         .collect();
     assert_eq!(unread, GEO_COMMANDS_WITHOUT_ADVANCE, "{}", fork.rom);
 
-    let names: Vec<&str> = behavior.commands.names().collect();
-    let unread: Vec<&str> = std::iter::zip(&names, &behavior.lengths)
-        .filter_map(|(name, length)| length.is_none().then_some(*name))
+    for command in &behavior.commands {
+        assert!(command.parser.is_some(), "{}: {}", fork.rom, command.name);
+    }
+    let unread: Vec<&str> = behavior
+        .commands
+        .iter()
+        .filter_map(|c| c.length.is_none().then_some(c.name.as_str()))
         .collect();
     assert_eq!(unread, COMMANDS_WITHOUT_ADVANCE, "{}", fork.rom);
-    for opcode in 0..names.len() as u8 {
-        assert!(
-            behavior.commands.standard_opcode(opcode).is_some(),
-            "{}: {}",
-            fork.rom,
-            names[opcode as usize]
-        );
-    }
 
     let nameless = DecompLayout::detect(&without_static_names(rom))
         .unwrap()
         .unwrap()
         .format;
-    assert_eq!(nameless.level, standard_level_commands());
+    assert_eq!(nameless.level, LevelFormat::hackersm64());
     assert_eq!(&nameless.geo, geo);
     let guessed = nameless.behavior;
-    assert_eq!(guessed.has_packed_addresses, behavior.has_packed_addresses);
     let mut unnamed = Vec::new();
-    for opcode in 0..guessed.commands.names().count() as u8 {
-        let name = names[opcode as usize];
+    for (opcode, (guess, command)) in
+        std::iter::zip(&guessed.commands, &behavior.commands).enumerate()
+    {
+        let (guess, name) = (guess.name.as_str(), command.name.as_str());
         assert_eq!(
-            guessed.command_length(opcode),
-            behavior.command_length(opcode),
+            guessed.command_length(opcode as u8),
+            behavior.command_length(opcode as u8),
             "{}: {name}",
             fork.rom
         );
-        match guessed.commands.name(opcode) {
-            Some(guess) if name.starts_with("nop_") => assert!(guess.starts_with("nop_")),
-            Some(guess) => assert_eq!(guess, name, "{}: {opcode:02X}", fork.rom),
-            None => unnamed.push(name),
+        if guess.is_empty() {
+            unnamed.push(name);
+        } else if name.starts_with("nop_") {
+            assert!(guess.starts_with("nop_"));
+        } else {
+            assert_eq!(guess, name, "{}: {opcode:02X}", fork.rom);
         }
     }
     assert!(unnamed.iter().all(|name| *name == "randomize_object"));

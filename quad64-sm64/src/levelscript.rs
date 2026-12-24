@@ -1,8 +1,13 @@
-use crate::commands::CommandTable;
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+mod parsers;
+
+pub use parsers::LevelParser;
+use parsers::{VANILLA, find_parser};
 
 pub const LEVEL_IDS: [(&str, u16); 31] = [
     ("[C01] Bob-omb Battlefield", 0x09),
@@ -39,13 +44,8 @@ pub const LEVEL_IDS: [(&str, u16); 31] = [
 ];
 
 const OBJECT: u8 = 0x24;
-pub(crate) const PUPPYLIGHT_ENVIRONMENT: u8 = 0x40;
-pub(crate) const PUPPYLIGHT_NODE: u8 = 0x41;
-pub(crate) const OBJECT_IN_NONSTOP_MODE: u8 = 0x42;
-pub(crate) const OBJECT_OUTSIDE_NONSTOP_MODE: u8 = 0x43;
-pub(crate) const LEVEL_CONFIG: u8 = 0x44;
 pub(crate) const LEVEL_HANDLER_PREFIX: &str = "level_cmd_";
-pub(crate) const LEVEL_HANDLERS: [&str; 0x45] = [
+const KNOWN_HANDLERS: [&str; 0x42] = [
     "load_and_execute",
     "exit_and_execute",
     "exit",
@@ -112,9 +112,6 @@ pub(crate) const LEVEL_HANDLERS: [&str; 0x45] = [
     "set_echo",
     "puppylight_environment",
     "puppylight_node",
-    "place_object_ns",
-    "place_obj_not_ns",
-    "lvl_config",
 ];
 const MODEL_ID_MASK: u16 = 0x0FFF;
 const AREA_WITH_RENDER_OFFSET: usize = 0x14;
@@ -370,201 +367,10 @@ impl CommandKind {
         match self {
             CommandKind::Unknown { data, .. } => data.len() + 2,
             CommandKind::SetBackgroundMusicWithReverb { .. } => 8,
-            other => typed_min_len(other.opcode()).unwrap_or(4),
-        }
-    }
-
-    fn decode_decomp(cmd: &[u8], commands: &CommandTable) -> Self {
-        let mut standard = cmd.to_vec();
-        let kind = commands.standard_opcode(cmd[0]).map(|opcode| {
-            standard[0] = match opcode {
-                OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE => OBJECT,
-                _ => opcode,
-            };
-            Self::decode_standard(&standard)
-        });
-        match kind {
-            None | Some(Self::Unknown { .. }) => Self::Unknown {
-                opcode: cmd[0],
-                data: cmd[2..].to_vec(),
-            },
-            Some(kind) => kind,
-        }
-    }
-
-    fn decode_standard(cmd: &[u8]) -> Self {
-        let r = Reader(cmd);
-        match cmd[0] {
-            0x36 if cmd.len() >= 8 => Self::SetBackgroundMusicWithReverb {
-                preset: r.u16(2),
-                reverb: [r.u8(4), r.u8(5)],
-                sequence: r.u16(6),
-            },
-            0x22 if cmd.len() >= 8 => Self::LoadModelFromGeo {
-                model: r.u16(2) & MODEL_ID_MASK,
-                geo_layout: r.u32(4),
-            },
-            _ => Self::decode(cmd),
-        }
-    }
-
-    fn decode(cmd: &[u8]) -> Self {
-        use CommandKind::*;
-        let opcode = cmd[0];
-        if typed_min_len(opcode).is_none_or(|min| cmd.len() < min) {
-            return Unknown {
-                opcode,
-                data: cmd.get(2..).unwrap_or_default().to_vec(),
-            };
-        }
-        let r = Reader(cmd);
-        let load = || SegmentLoad {
-            segment: r.u8(3),
-            rom_start: r.u32(4),
-            rom_end: r.u32(8),
-        };
-        let cond = || Condition {
-            operation: r.u8(2),
-            argument: r.u32(4),
-        };
-        let warp = || WarpNode {
-            id: r.u8(2),
-            dest_level: r.u8(3),
-            dest_area: r.u8(4),
-            dest_node: r.u8(5),
-            flags: r.u8(6),
-        };
-        match opcode {
-            0x00 => Execute {
-                load: load(),
-                entry: r.u32(12),
-            },
-            0x01 => ExitAndExecute {
-                load: load(),
-                entry: r.u32(12),
-            },
-            0x02 => Exit,
-            0x03 => Sleep { frames: r.u16(2) },
-            0x04 => SleepBeforeExit { frames: r.u16(2) },
-            0x05 => Jump { target: r.u32(4) },
-            0x06 => JumpLink { target: r.u32(4) },
-            0x07 => Return,
-            0x08 => JumpLinkPushArg { arg: r.u16(2) },
-            0x09 => JumpNTimes,
-            0x0A => LoopBegin,
-            0x0B => LoopUntil { condition: cond() },
-            0x0C => JumpIf {
-                condition: cond(),
-                target: r.u32(8),
-            },
-            0x0D => JumpLinkIf {
-                condition: cond(),
-                target: r.u32(8),
-            },
-            0x0E => SkipIf { condition: cond() },
-            0x0F => Skip,
-            0x10 => SkipNop,
-            0x11 => Call {
-                arg: r.u16(2),
-                function: r.u32(4),
-            },
-            0x12 => CallLoop {
-                arg: r.u16(2),
-                function: r.u32(4),
-            },
-            0x13 => SetRegister { value: r.u16(2) },
-            0x14 => PushPool,
-            0x15 => PopPool,
-            0x16 => LoadCode {
-                ram: r.u32(4),
-                rom_start: r.u32(8),
-                rom_end: r.u32(12),
-            },
-            0x17 => LoadRaw(load()),
-            0x18 => LoadMio0(load()),
-            0x19 => LoadMarioHead { face: r.u16(2) },
-            0x1A => LoadMio0Texture(load()),
-            0x1B => InitLevel,
-            0x1C => ClearLevel,
-            0x1D => AllocLevelPool,
-            0x1E => FreeLevelPool,
-            0x1F => Area {
-                area: r.u8(2),
-                geo_layout: r.u32(4),
-            },
-            0x20 => EndArea,
-            0x21 => LoadModelFromDl {
-                model: r.u16(if cmd.len() >= WIDE_MODEL_FROM_DL {
-                    10
-                } else {
-                    2
-                }),
-                display_list: r.u32(4),
-            },
-            0x22 => LoadModelFromGeo {
-                model: r.u16(2),
-                geo_layout: r.u32(4),
-            },
-            OBJECT => Object {
-                acts: r.u8(2),
-                model: if cmd.len() >= WIDE_OBJECT {
-                    r.u32(24) as u16
-                } else {
-                    r.u8(3) as u16
-                },
-                position: r.vec3(4),
-                rotation: r.vec3(10),
-                behavior_params: [r.u8(16), r.u8(17), r.u8(18), r.u8(19)],
-                behavior: r.u32(20),
-            },
-            0x25 => Mario {
-                model: r.u16(2),
-                behavior_arg: r.u32(4),
-                behavior: r.u32(8),
-            },
-            0x26 => Warp(warp()),
-            0x27 => PaintingWarp(warp()),
-            0x28 => InstantWarp {
-                trigger: r.u8(2),
-                dest_area: r.u8(3),
-                displacement: if cmd.len() >= WIDE_INSTANT_WARP {
-                    [4, 8, 12].map(|o| r.u32(o) as i32)
-                } else {
-                    r.vec3(4).map(i32::from)
-                },
-            },
-            0x2B => MarioStart {
-                area: r.u8(2),
-                yaw: r.i16(4),
-                position: r.vec3(6),
-            },
-            0x2E => Terrain { address: r.u32(4) },
-            0x2F => Rooms { address: r.u32(4) },
-            0x30 => ShowDialog {
-                index: r.u8(2),
-                dialog: r.u8(3),
-            },
-            0x31 => TerrainType { terrain: r.u16(2) },
-            0x32 => Nop,
-            0x33 => Transition {
-                transition: r.u8(2),
-                duration: r.u8(3),
-                color: [r.u8(4), r.u8(5), r.u8(6)],
-            },
-            0x34 => Blackout { active: r.u8(2) },
-            0x36 => SetBackgroundMusic {
-                preset: r.u16(2),
-                sequence: r.u16(4),
-            },
-            0x37 => SetMenuMusic { sequence: r.u16(2) },
-            0x39 => MacroObjects { address: r.u32(4) },
-            0x3B => JetStream {
-                index: r.u8(2),
-                condition: r.u8(3),
-                position: r.vec3(4),
-                strength: r.i16(10),
-            },
-            _ => unreachable!(),
+            other => VANILLA
+                .iter()
+                .find(|p| p.vanilla_opcode == Some(other.opcode()))
+                .map_or(4, |p| p.min_len),
         }
     }
 
@@ -748,36 +554,6 @@ impl CommandKind {
     }
 }
 
-fn typed_min_len(opcode: u8) -> Option<usize> {
-    Some(match opcode {
-        0x00 | 0x01 | 0x16 => 16,
-        0x24 => 24,
-        0x0C | 0x0D | 0x17 | 0x18 | 0x1A | 0x25 | 0x2B | 0x3B => 12,
-        0x28 => 10,
-        0x05 | 0x06 | 0x0B | 0x0E | 0x11 | 0x12 | 0x1F | 0x21 | 0x22 | 0x26 | 0x27 | 0x2E
-        | 0x2F | 0x33 | 0x39 => 8,
-        0x36 => 6,
-        0x02
-        | 0x03
-        | 0x04
-        | 0x07..=0x0A
-        | 0x0F
-        | 0x10
-        | 0x13
-        | 0x14
-        | 0x15
-        | 0x19
-        | 0x1B..=0x1E
-        | 0x20
-        | 0x30
-        | 0x31
-        | 0x32
-        | 0x34
-        | 0x37 => 4,
-        _ => return None,
-    })
-}
-
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
@@ -817,12 +593,65 @@ impl Writer<'_> {
     }
 }
 
-pub fn level_commands<'a>(handlers: impl IntoIterator<Item = &'a str>) -> CommandTable {
-    CommandTable::new(handlers, &LEVEL_HANDLERS)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelFormat {
+    pub commands: Vec<LevelHandler>,
 }
 
-pub fn standard_level_commands() -> CommandTable {
-    level_commands(LEVEL_HANDLERS[..=PUPPYLIGHT_NODE as usize].iter().copied())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelHandler {
+    pub name: String,
+    pub parser: Option<&'static LevelParser>,
+}
+
+static VANILLA_FORMAT: LazyLock<LevelFormat> = LazyLock::new(|| {
+    let mut commands = Vec::new();
+    for parser in &VANILLA {
+        let opcode = parser.vanilla_opcode.unwrap_or_default() as usize;
+        commands.resize_with(opcode, LevelHandler::unknown);
+        commands.push(LevelHandler {
+            parser: Some(parser),
+            ..LevelHandler::unknown()
+        });
+    }
+    LevelFormat { commands }
+});
+
+impl LevelHandler {
+    fn unknown() -> Self {
+        Self {
+            name: String::new(),
+            parser: None,
+        }
+    }
+}
+
+impl LevelFormat {
+    pub fn vanilla() -> &'static Self {
+        &VANILLA_FORMAT
+    }
+
+    pub fn from_handlers<'a>(handlers: impl IntoIterator<Item = &'a str>) -> Self {
+        let commands = handlers.into_iter().map(|name| LevelHandler {
+            name: name.into(),
+            parser: find_parser(name),
+        });
+        Self {
+            commands: commands.collect(),
+        }
+    }
+
+    pub fn hackersm64() -> Self {
+        Self::from_handlers(KNOWN_HANDLERS)
+    }
+
+    pub(crate) fn parser(&self, opcode: u8) -> Option<&'static LevelParser> {
+        self.commands.get(opcode as usize)?.parser
+    }
+
+    pub(crate) fn vanilla_opcode(&self, opcode: u8) -> Option<u8> {
+        self.parser(opcode)?.vanilla_opcode
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -840,23 +669,21 @@ impl LevelScriptCommand {
         Self { kind, raw }
     }
 
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
+    pub fn parse(bytes: &[u8], format: &LevelFormat) -> Result<Self> {
         if bytes.len() < 2 {
             return Err(Quad64CoreError::InvalidData(format!(
                 "level script command needs at least 2 bytes, got {}",
                 bytes.len()
             )));
         }
+        let kind = format.parser(bytes[0]).and_then(|p| p.decode(bytes));
         Ok(Self {
-            kind: CommandKind::decode(bytes),
+            kind: kind.unwrap_or_else(|| CommandKind::Unknown {
+                opcode: bytes[0],
+                data: bytes[2..].to_vec(),
+            }),
             raw: bytes.to_vec(),
         })
-    }
-
-    pub fn parse_decomp(bytes: &[u8], commands: &CommandTable) -> Result<Self> {
-        let mut command = Self::parse(bytes)?;
-        command.kind = CommandKind::decode_decomp(bytes, commands);
-        Ok(command)
     }
 
     pub fn opcode(&self) -> u8 {
@@ -891,7 +718,7 @@ impl LevelScriptCommand {
     }
 }
 
-pub fn decode_commands(data: &[u8]) -> Result<Vec<LevelScriptCommand>> {
+pub fn decode_commands(data: &[u8], format: &LevelFormat) -> Result<Vec<LevelScriptCommand>> {
     let mut commands = Vec::new();
     let mut off = 0;
     while off < data.len() {
@@ -904,7 +731,7 @@ pub fn decode_commands(data: &[u8]) -> Result<Vec<LevelScriptCommand>> {
                 "level script command at 0x{off:X} has invalid length {len}"
             )));
         }
-        commands.push(LevelScriptCommand::parse(&data[off..off + len])?);
+        commands.push(LevelScriptCommand::parse(&data[off..off + len], format)?);
         off += len;
     }
     Ok(commands)
@@ -1091,7 +918,7 @@ impl Walker<'_> {
                 )));
             }
             let cmd = &data[o..(o + len as usize).min(data.len())];
-            let command = self.banks.dialect().parse_level_command(cmd)?;
+            let command = LevelScriptCommand::parse(cmd, self.banks.dialect().level_format())?;
             let seg_address = (seg as u32) << 24 | off;
             self.path.push(seg_address);
             (self.visit)(CommandVisit {
@@ -1201,9 +1028,13 @@ mod tests {
             .collect()
     }
 
+    fn parse(raw: &[u8]) -> Result<LevelScriptCommand> {
+        LevelScriptCommand::parse(raw, LevelFormat::vanilla())
+    }
+
     #[test]
     fn decodes_typed_object_command() {
-        let cmd = LevelScriptCommand::parse(&bytes(
+        let cmd = parse(&bytes(
             "2418 1F 54 FC00 0064 F800 0000 0080 0000 01020304 13002C14"
                 .replace(' ', "")
                 .as_str(),
@@ -1225,7 +1056,7 @@ mod tests {
     #[test]
     fn unknown_commands_are_preserved() {
         let raw = bytes("3C08AABBCCDDEEFF");
-        let cmd = LevelScriptCommand::parse(&raw).unwrap();
+        let cmd = parse(&raw).unwrap();
         assert_eq!(
             cmd.kind,
             CommandKind::Unknown {
@@ -1238,7 +1069,7 @@ mod tests {
 
     #[test]
     fn truncated_typed_command_falls_back_to_unknown() {
-        let cmd = LevelScriptCommand::parse(&bytes("2404AABB")).unwrap();
+        let cmd = parse(&bytes("2404AABB")).unwrap();
         assert!(matches!(
             cmd.kind,
             CommandKind::Unknown { opcode: 0x24, .. }
@@ -1252,16 +1083,14 @@ mod tests {
                 .replace(' ', "")
                 .as_str(),
         );
-        let cmds = decode_commands(&raw).unwrap();
+        let cmds = decode_commands(&raw, LevelFormat::vanilla()).unwrap();
         assert_eq!(cmds.len(), 4);
         assert_eq!(encode_commands(&cmds), raw);
     }
 
     #[test]
     fn edits_are_serialized() {
-        let mut cmd =
-            LevelScriptCommand::parse(&bytes("2608 0A 10 01 0A 00 99".replace(' ', "").as_str()))
-                .unwrap();
+        let mut cmd = parse(&bytes("2608 0A 10 01 0A 00 99".replace(' ', "").as_str())).unwrap();
         if let CommandKind::Warp(w) = &mut cmd.kind {
             w.dest_level = 0x09;
         }
@@ -1426,7 +1255,7 @@ mod tests {
         let kinds: Vec<CommandKind> = [&object[..], &warp, &model, &geo, &music]
             .into_iter()
             .map(|raw| {
-                let c = LevelScriptCommand::parse_decomp(raw, &standard_level_commands()).unwrap();
+                let c = LevelScriptCommand::parse(raw, &LevelFormat::hackersm64()).unwrap();
                 assert_eq!(c.to_bytes(), raw);
                 c.kind
             })
@@ -1466,16 +1295,16 @@ mod tests {
 
     #[test]
     fn fork_objects_and_model_flags_survive_edits() {
-        let mut handlers = LEVEL_HANDLERS;
+        let mut handlers = KNOWN_HANDLERS;
         handlers[0x23] = "place_object_ns";
         handlers[0x3A] = "place_obj_not_ns";
-        let commands = level_commands(handlers);
+        let commands = LevelFormat::from_handlers(handlers);
         for opcode in [0x23, 0x3A] {
             let mut raw = vec![opcode, 0x1C, 0x3F, 0, 0, 1, 0, 2, 0, 3];
             raw.extend([
                 0, 4, 0, 5, 0, 6, 1, 2, 3, 4, 0x13, 0, 1, 0, 0, 0, 0x12, 0x34,
             ]);
-            let mut command = LevelScriptCommand::parse_decomp(&raw, &commands).unwrap();
+            let mut command = LevelScriptCommand::parse(&raw, &commands).unwrap();
             assert_eq!(command.to_bytes(), raw);
             let CommandKind::Object { model, .. } = &mut command.kind else {
                 panic!("{:?}", command.kind);
@@ -1485,8 +1314,7 @@ mod tests {
             assert_eq!(command.to_bytes(), raw);
         }
         let mut geo =
-            LevelScriptCommand::parse_decomp(&[0x22, 8, 0x41, 0x23, 0x0C, 0, 0, 0], &commands)
-                .unwrap();
+            LevelScriptCommand::parse(&[0x22, 8, 0x41, 0x23, 0x0C, 0, 0, 0], &commands).unwrap();
         let CommandKind::LoadModelFromGeo { model, .. } = &mut geo.kind else {
             panic!("{:?}", geo.kind);
         };
@@ -1497,7 +1325,7 @@ mod tests {
 
     #[test]
     fn moved_commands_keep_their_opcodes() {
-        let commands = level_commands(["sleep", "made_up", "jump"]);
+        let commands = LevelFormat::from_handlers(["sleep", "made_up", "jump"]);
         for (raw, want) in [
             (&[0, 4, 0, 7][..], CommandKind::Sleep { frames: 7 }),
             (
@@ -1521,9 +1349,36 @@ mod tests {
                 },
             ),
         ] {
-            let command = LevelScriptCommand::parse_decomp(raw, &commands).unwrap();
+            let command = LevelScriptCommand::parse(raw, &commands).unwrap();
             assert_eq!(command.kind, want);
             assert_eq!(command.to_bytes(), raw);
+        }
+    }
+
+    #[test]
+    fn vanilla_parsers_have_their_opcodes() {
+        let commands = &LevelFormat::vanilla().commands;
+        assert_eq!(
+            commands.iter().filter(|c| c.parser.is_some()).count(),
+            VANILLA.len()
+        );
+        for (opcode, command) in commands.iter().enumerate() {
+            let Some(parser) = command.parser else {
+                continue;
+            };
+            assert_eq!(parser.vanilla_opcode, Some(opcode as u8));
+            let kind = parser.decode(&[0; 0x20]).unwrap();
+            assert_eq!(kind.opcode(), opcode as u8);
+        }
+    }
+
+    #[test]
+    fn known_handlers_have_vanilla_parsers() {
+        let known = LevelFormat::hackersm64();
+        for (opcode, command) in LevelFormat::vanilla().commands.iter().enumerate() {
+            if command.parser.is_some() {
+                assert_eq!(known.vanilla_opcode(opcode as u8), Some(opcode as u8));
+            }
         }
     }
 }
