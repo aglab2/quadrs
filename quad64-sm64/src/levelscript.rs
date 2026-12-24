@@ -811,8 +811,6 @@ pub struct LevelScriptNode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelScript {
     pub level_id: u16,
-    #[serde(default)]
-    pub decomp: bool,
     pub nodes: Vec<LevelScriptNode>,
 }
 
@@ -899,11 +897,7 @@ pub fn parse_level_script_visit(
     };
     let mut nodes = Vec::new();
     walker.parse(segment, offset, &mut nodes)?;
-    Ok(LevelScript {
-        level_id,
-        decomp: banks.decomp().is_some(),
-        nodes,
-    })
+    Ok(LevelScript { level_id, nodes })
 }
 
 fn read_u32(data: &[u8], o: usize) -> Result<u32> {
@@ -977,11 +971,7 @@ impl Walker<'_> {
                 )));
             }
             let cmd = &data[o..(o + len as usize).min(data.len())];
-            let command = if self.banks.decomp().is_some() {
-                LevelScriptCommand::parse_decomp(cmd)?
-            } else {
-                LevelScriptCommand::parse(cmd)?
-            };
+            let command = self.banks.dialect().parse_level_command(cmd)?;
             let seg_address = (seg as u32) << 24 | off;
             (self.visit)(CommandVisit {
                 banks: self.banks,

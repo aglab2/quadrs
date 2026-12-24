@@ -195,7 +195,6 @@ pub struct BehaviorCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BehaviorScript {
-    pub decomp: bool,
     pub address: u32,
     pub commands: Vec<BehaviorCommand>,
 }
@@ -424,10 +423,6 @@ pub fn decode_decomp_behavior_command(bytes: &[u8]) -> Result<BehaviorCommandKin
 }
 
 impl BehaviorCommandKind {
-    fn ends_decomp_script(&self) -> bool {
-        !matches!(self, Self::EndRepeat) && (self.ends_script() || matches!(self, Self::Deactivate))
-    }
-
     pub fn ends_script(&self) -> bool {
         use BehaviorCommandKind as K;
         matches!(
@@ -575,11 +570,7 @@ pub fn parse_behavior_script(banks: &SegmentBanks, address: u32) -> Result<Behav
     let mut commands = Vec::new();
     let (segment, offset) = split_segmented(address);
     parse_into(banks, segment, offset, &mut commands, 0)?;
-    Ok(BehaviorScript {
-        decomp: banks.decomp().is_some(),
-        address,
-        commands,
-    })
+    Ok(BehaviorScript { address, commands })
 }
 
 fn parse_into(
@@ -601,25 +592,16 @@ fn parse_into(
         .data(segment, None)
         .ok_or(Quad64CoreError::UnmappedSegment { segment })?
         .clone();
+    let dialect = banks.dialect();
     loop {
         let start = offset as usize;
         let opcode = *data.get(start).ok_or(Quad64CoreError::OutOfBounds {
             offset: start,
             len: 1,
         })?;
-        let decomp = banks.decomp().is_some();
-        let len = if decomp {
-            decomp_behavior_command_length(opcode)
-        } else {
-            behavior_command_length(opcode)
-        };
+        let len = dialect.behavior_command_length(opcode);
         let bytes = data[start..(start + len).min(data.len())].to_vec();
-        let decoded = if decomp {
-            decode_decomp_behavior_command(&bytes)
-        } else {
-            decode_behavior_command(&bytes)
-        };
-        let kind = decoded.map_err(|_| {
+        let kind = dialect.parse_behavior_command(&bytes).map_err(|_| {
             Quad64CoreError::InvalidData(format!(
                 "behavior command 0x{opcode:02X} at 0x{segment:02X}{offset:06X} is truncated to {} bytes",
                 bytes.len()
@@ -633,7 +615,7 @@ fn parse_into(
         });
         if let Some(target) = kind.jump_target() {
             let (seg, off) = split_segmented(target);
-            if decomp && out.iter().any(|c| c.seg_address == target) {
+            if !dialect.follows_visited_behavior() && out.iter().any(|c| c.seg_address == target) {
                 if kind.ends_script() {
                     return Ok(());
                 }
@@ -642,12 +624,7 @@ fn parse_into(
             }
             parse_into(banks, seg, off, out, depth + 1)?;
         }
-        let ends = if decomp {
-            kind.ends_decomp_script()
-        } else {
-            kind.ends_script()
-        };
-        if ends {
+        if dialect.behavior_ends(&kind) {
             return Ok(());
         }
         offset += len as u32;

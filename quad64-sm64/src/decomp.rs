@@ -141,7 +141,6 @@ fn find_presets(rom: &[u8]) -> Option<PresetTables> {
         macro_table,
         macro_count,
         special_table: find_special_presets(rom)?,
-        decomp: true,
     })
 }
 
@@ -264,7 +263,6 @@ mod tests {
                     macro_table: 0x4000,
                     macro_count: 366,
                     special_table: 0x6000,
-                    decomp: true,
                 },
                 microcode: Microcode::F3dex2,
             })

@@ -1,4 +1,5 @@
 use super::{LoadedLevel, RomSession, ServiceError, ServiceResult, TextureInfo, next_revision};
+use crate::dialect::SkyTilePosition;
 use crate::fast3d::{Fast3DCommandKind, LevelModel, ModelSource, ModelTexture, parse_level_models};
 use crate::geolayout::GeoCommandKind;
 use crate::mutation::RomPatch;
@@ -11,15 +12,12 @@ use std::collections::HashSet;
 
 const OTHER_TEXTURES_NA_JSON: &str = include_str!("../../data/OtherTextures_NA.json");
 pub const SKYBOX_ADDRESS: u32 = 0x0A00_0000;
-const END_CAKE_LEVEL: u16 = 0x19;
 pub const SKYBOX_DRAW_FUNCTION: u32 = 0x8027_63D4;
-const END_CAKE_DRAW_FUNCTION_NA: u32 = 0x802D_28CC;
 const SKYBOX_TILE: usize = 31;
 const SKYBOX_TILE_STRIDE: usize = 32;
-const SKYBOX_TILE_BYTES: usize = SKYBOX_TILE_STRIDE * SKYBOX_TILE_STRIDE * 2;
+pub(crate) const SKYBOX_TILE_BYTES: usize = SKYBOX_TILE_STRIDE * SKYBOX_TILE_STRIDE * 2;
 const SKYBOX_COLUMNS: usize = 8;
 const SKYBOX_TABLE_BYTES: usize = 0x140;
-const SKYBOX_TABLE_COLUMNS: usize = 10;
 const COLOR_SCALE: f32 = 8.226;
 const MAX_LEVEL_SEGMENT: u32 = 0x20;
 const MAX_SCRIPT_DEPTH: usize = 64;
@@ -207,11 +205,11 @@ fn area_background(loaded: &LoadedLevel, area_id: u8, region: RomRegion) -> SkyB
                     sky.rom_address = node.rom_address;
                 }
                 GeoCommandKind::AsmCall { function, .. } => {
-                    sky.is_end_cake |= if loaded.banks.decomp().is_some() {
-                        loaded.level_id() == END_CAKE_LEVEL
-                    } else {
-                        region == RomRegion::NorthAmerica && function == END_CAKE_DRAW_FUNCTION_NA
-                    };
+                    sky.is_end_cake |=
+                        loaded
+                            .banks
+                            .dialect()
+                            .is_end_cake(region, loaded.level_id(), function);
                 }
                 GeoCommandKind::DisplayListWithOffset { display_list, .. } => {
                     draws |= display_list != 0 && display_list >> 24 <= MAX_LEVEL_SEGMENT;
@@ -262,13 +260,17 @@ fn sky_tiles(loaded: &LoadedLevel, texture: &SkyTexture) -> Result<Vec<SkyTile>>
     (0..columns * rows)
         .map(|i| {
             let (column, row) = (i % columns, i / columns);
-            let address = if loaded.banks.decomp().is_some() {
-                let entry = (row * SKYBOX_TABLE_COLUMNS + column) * 4;
-                let b = loaded.banks.read(texture.address + entry as u32, 4, area)?;
-                u32::from_be_bytes([b[0], b[1], b[2], b[3]])
-            } else {
-                texture.address + (i * SKYBOX_TILE_BYTES) as u32
+            let position = SkyTilePosition {
+                column,
+                row,
+                columns,
             };
+            let address = loaded.banks.dialect().sky_tile_address(
+                &loaded.banks,
+                area,
+                texture.address,
+                position,
+            )?;
             Ok(SkyTile {
                 address,
                 column,

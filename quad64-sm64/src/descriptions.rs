@@ -1,5 +1,5 @@
+use crate::dialect::Dialect;
 use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
-use crate::levelscript::LevelScript;
 use crate::service::ScriptKind;
 use crate::texture::format_to_string;
 use std::fmt::Write as _;
@@ -60,25 +60,18 @@ fn condition(operation: u8, argument: u32, inverse: bool) -> String {
 #[derive(Debug, Clone)]
 pub struct LevelScriptDescriber {
     level_id: u16,
-    decomp: bool,
+    dialect: &'static dyn Dialect,
     current_area: u16,
     areas: Vec<u16>,
 }
 
 impl LevelScriptDescriber {
-    pub fn new(level_id: u16) -> Self {
+    pub fn new(level_id: u16, dialect: &'static dyn Dialect) -> Self {
         Self {
             level_id,
-            decomp: false,
+            dialect,
             current_area: 1,
             areas: Vec::new(),
-        }
-    }
-
-    pub fn for_script(script: &LevelScript) -> Self {
-        Self {
-            decomp: script.decomp,
-            ..Self::new(script.level_id)
         }
     }
 
@@ -92,9 +85,8 @@ impl LevelScriptDescriber {
 
     pub fn describe(&mut self, command: &[u8]) -> String {
         let text = self
-            .decomp
-            .then(|| decomp_level_text(command))
-            .flatten()
+            .dialect
+            .level_command_text(command)
             .or_else(|| self.text(command));
         if let (Some(0x1F), Some(area)) = (byte(command, 0), byte(command, 2)) {
             self.current_area = area as u16;
@@ -295,7 +287,7 @@ impl LevelScriptDescriber {
     }
 }
 
-fn decomp_level_text(c: &[u8]) -> Option<String> {
+pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
     let variable = |id| match id {
         0 => "save file",
         1 => "course",
@@ -797,9 +789,20 @@ pub fn format_command_bytes(kind: ScriptKind, command: &[u8], grouped: bool) -> 
         })
 }
 
+pub(crate) fn group_command_bytes_losslessly(kind: ScriptKind, command: &[u8]) -> String {
+    let grouped = format_command_bytes(kind, command, true);
+    let digits = grouped.bytes().filter(|b| *b != b' ').count();
+    if digits == command.len() * 2 {
+        grouped
+    } else {
+        format_command_bytes(kind, command, false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dialect::{HackerSm64, Vanilla};
 
     #[test]
     fn floats_print_like_csharp_single() {
@@ -823,7 +826,9 @@ mod tests {
                 if let Some(b) = bytes.first_mut() {
                     *b = opcode;
                 }
-                LevelScriptDescriber::new(9).describe(&bytes);
+                LevelScriptDescriber::new(9, &Vanilla).describe(&bytes);
+                LevelScriptDescriber::new(9, &HackerSm64).describe(&bytes);
+                describe_decomp_geo_command(&bytes);
                 describe_geo_command(&bytes);
                 describe_fast3d_command(&bytes);
                 for kind in [

@@ -1,6 +1,7 @@
 use crate::assembly::find_jals_in_function;
 use crate::compression::find_compressor;
 use crate::decomp::DecompLayout;
+use crate::dialect::{Dialect, HackerSm64, Vanilla};
 use crate::fast3d::Microcode;
 use crate::level::PresetTables;
 use crate::rom::{RomDescriptor, RomRegion};
@@ -127,16 +128,19 @@ impl SegmentBanks {
         self.decomp.as_ref()
     }
 
+    pub fn dialect(&self) -> &'static dyn Dialect {
+        match self.decomp {
+            Some(_) => &HackerSm64,
+            None => &Vanilla,
+        }
+    }
+
     pub fn microcode(&self) -> Microcode {
         self.decomp.map_or(Microcode::Fast3D, |d| d.microcode)
     }
 
     pub fn model_id(&self, model: u16) -> u16 {
-        if self.decomp.is_some() {
-            model
-        } else {
-            model & 0xFF
-        }
+        self.dialect().model_id(model)
     }
 
     pub fn preset_tables(&self, region: RomRegion) -> PresetTables {
@@ -194,11 +198,10 @@ impl SegmentBanks {
             return Ok(());
         }
         let Some(compressor) = find_compressor(&rom[from..]) else {
-            return match self.decomp {
-                Some(_) if start < end => Err(Quad64CoreError::UnsupportedFormat(format!(
-                    "compression of segment 0x{segment:02X} at 0x{start:X}"
-                ))),
-                _ => Ok(()),
+            return if start < end {
+                self.dialect().unknown_compression(segment, start)
+            } else {
+                Ok(())
             };
         };
         let block = &rom[from..to];

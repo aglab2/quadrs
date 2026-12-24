@@ -5,6 +5,7 @@ pub mod combos;
 pub mod compression;
 pub mod decomp;
 pub mod descriptions;
+pub mod dialect;
 pub mod dump_objects;
 pub mod editing;
 pub mod fast3d;
@@ -40,6 +41,7 @@ pub use decomp::DecompLayout;
 pub use descriptions::{
     LevelScriptDescriber, describe_fast3d_command, describe_geo_command, format_command_bytes,
 };
+pub use dialect::{Dialect, HackerSm64, Vanilla};
 pub use dump_objects::{DumpObject, DumpObjectSort, compare_names};
 pub use editing::PresetChoice;
 pub use fast3d::{

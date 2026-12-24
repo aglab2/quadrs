@@ -208,12 +208,17 @@ fn synthetic_dump(kind: &str, blob: &[u8], entry: u32) -> Result<ScriptDump, Str
         "ls" => ScriptDump::from_level_script(
             &parse_level_script_with(blob, &mut banks, 0x09, 0x19, entry & 0x00FF_FFFF)
                 .map_err(error)?,
+            banks.dialect(),
         ),
-        "geo" => {
-            ScriptDump::from_geo_layout(&parse_geo_layout(&banks, entry, None).map_err(error)?)
-        }
+        "geo" => ScriptDump::from_geo_layout(
+            &parse_geo_layout(&banks, entry, None).map_err(error)?,
+            banks.dialect(),
+        ),
         "f3d" => ScriptDump::from_display_list(&parse_display_list(&banks, entry, None)),
-        _ => ScriptDump::from_behavior(&parse_behavior_script(&banks, entry).map_err(error)?),
+        _ => ScriptDump::from_behavior(
+            &parse_behavior_script(&banks, entry).map_err(error)?,
+            banks.dialect(),
+        ),
     })
 }
 

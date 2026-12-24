@@ -1,9 +1,10 @@
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
 use crate::descriptions::{
-    LevelScriptDescriber, describe_decomp_geo_command, describe_f3dex2_command,
-    describe_fast3d_command, describe_geo_command, format_command_bytes,
+    LevelScriptDescriber, describe_f3dex2_command, describe_fast3d_command, format_command_bytes,
+    group_command_bytes_losslessly,
 };
+use crate::dialect::Dialect;
 use crate::fast3d::{DisplayList, LevelModel, Microcode, ModelSource, parse_level_models};
 use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
@@ -27,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod textures;
 
+pub(crate) use textures::SKYBOX_TILE_BYTES;
 pub use textures::{
     OtherTexture, OtherTextureBlock, SKYBOX_ADDRESS, SKYBOX_DRAW_FUNCTION, SkyBackground,
     SkyTexture, TextureCategory,
@@ -322,14 +324,14 @@ pub struct DumpEntry {
     pub seg_address: u32,
     pub rom_address: Option<u32>,
     pub bytes: Vec<u8>,
+    pub grouped_bytes: String,
+    pub indent_change: i8,
     pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptDump {
     pub kind: ScriptKind,
-    #[serde(default)]
-    pub decomp: bool,
     pub entries: Vec<DumpEntry>,
 }
 
@@ -354,101 +356,122 @@ impl Default for DumpOptions {
     }
 }
 
-impl ScriptDump {
-    pub fn from_level_script(script: &LevelScript) -> Self {
-        let mut describer = LevelScriptDescriber::for_script(script);
+fn indent_change(kind: ScriptKind, opcode: u8) -> i8 {
+    match (kind, opcode) {
+        (ScriptKind::LevelScript, 0x00 | 0x01 | 0x06 | 0x1B | 0x1F) => 1,
+        (ScriptKind::LevelScript, 0x02 | 0x07 | 0x1D | 0x20) => -1,
+        (ScriptKind::GeoLayout, 0x02 | 0x04) => 1,
+        (ScriptKind::GeoLayout, 0x03 | 0x05) => -1,
+        (ScriptKind::Fast3D, 0x06) => 1,
+        (ScriptKind::Fast3D, 0xB8) => -1,
+        (ScriptKind::Behavior, 0x02 | 0x05 | 0x08) => 1,
+        (ScriptKind::Behavior, 0x03 | 0x06 | 0x09) => -1,
+        _ => 0,
+    }
+}
+
+fn f3dex2_indent_change(opcode: u8) -> i8 {
+    match opcode {
+        0xDE => 1,
+        0xDF => -1,
+        _ => 0,
+    }
+}
+
+impl DumpEntry {
+    fn new(
+        kind: ScriptKind,
+        dialect: &dyn Dialect,
+        address: (u32, Option<u32>),
+        bytes: Vec<u8>,
+        description: String,
+    ) -> Self {
         Self {
-            kind: ScriptKind::LevelScript,
-            decomp: script.decomp,
-            entries: script
-                .flatten()
-                .into_iter()
-                .map(|n| {
-                    let bytes = n.command.to_bytes();
-                    DumpEntry {
-                        seg_address: n.seg_address,
-                        rom_address: n.rom_address,
-                        description: describer.describe(&bytes),
-                        bytes,
-                    }
-                })
-                .collect(),
+            seg_address: address.0,
+            rom_address: address.1,
+            grouped_bytes: dialect.group_bytes(kind, &bytes),
+            indent_change: indent_change(kind, bytes.first().copied().unwrap_or(0)),
+            bytes,
+            description,
+        }
+    }
+}
+
+impl ScriptDump {
+    pub fn from_level_script(script: &LevelScript, dialect: &'static dyn Dialect) -> Self {
+        let kind = ScriptKind::LevelScript;
+        let mut describer = LevelScriptDescriber::new(script.level_id, dialect);
+        let entries = script.flatten().into_iter().map(|n| {
+            let bytes = n.command.to_bytes();
+            let description = describer.describe(&bytes);
+            let address = (n.seg_address, n.rom_address);
+            DumpEntry::new(kind, dialect, address, bytes, description)
+        });
+        Self {
+            kind,
+            entries: entries.collect(),
         }
     }
 
-    pub fn from_geo_layout(layout: &GeoLayout) -> Self {
-        let describe = if layout.decomp {
-            describe_decomp_geo_command
-        } else {
-            describe_geo_command
-        };
+    pub fn from_geo_layout(layout: &GeoLayout, dialect: &dyn Dialect) -> Self {
+        let kind = ScriptKind::GeoLayout;
+        let entries = layout.flatten().into_iter().map(|n| {
+            let description = dialect.describe_geo_command(&n.command);
+            let address = (n.seg_address, n.rom_address);
+            DumpEntry::new(
+                kind,
+                dialect,
+                address,
+                n.command.raw().to_vec(),
+                description,
+            )
+        });
         Self {
-            kind: ScriptKind::GeoLayout,
-            decomp: layout.decomp,
-            entries: layout
-                .flatten()
-                .into_iter()
-                .map(|n| DumpEntry {
-                    seg_address: n.seg_address,
-                    rom_address: n.rom_address,
-                    bytes: n.command.raw().to_vec(),
-                    description: describe(n.command.raw()),
-                })
-                .collect(),
+            kind,
+            entries: entries.collect(),
         }
     }
 
     pub fn from_display_list(display_list: &DisplayList) -> Self {
+        let kind = ScriptKind::Fast3D;
+        let entries = display_list.flatten().into_iter().map(|n| {
+            let bytes = n.command.raw();
+            let (description, grouped_bytes, indent_change) = match display_list.microcode {
+                Microcode::Fast3D => (
+                    describe_fast3d_command(bytes),
+                    format_command_bytes(kind, bytes, true),
+                    indent_change(kind, n.command.opcode()),
+                ),
+                Microcode::F3dex2 => (
+                    describe_f3dex2_command(&n.command),
+                    group_command_bytes_losslessly(kind, bytes),
+                    f3dex2_indent_change(n.command.opcode()),
+                ),
+            };
+            DumpEntry {
+                seg_address: n.seg_address,
+                rom_address: n.rom_address,
+                bytes: bytes.to_vec(),
+                grouped_bytes,
+                indent_change,
+                description,
+            }
+        });
         Self {
-            kind: ScriptKind::Fast3D,
-            decomp: display_list.microcode == Microcode::F3dex2,
-            entries: display_list
-                .flatten()
-                .into_iter()
-                .map(|n| DumpEntry {
-                    seg_address: n.seg_address,
-                    rom_address: n.rom_address,
-                    bytes: n.command.raw().to_vec(),
-                    description: match display_list.microcode {
-                        Microcode::Fast3D => describe_fast3d_command(n.command.raw()),
-                        Microcode::F3dex2 => describe_f3dex2_command(&n.command),
-                    },
-                })
-                .collect(),
+            kind,
+            entries: entries.collect(),
         }
     }
 
-    pub fn from_behavior(script: &BehaviorScript) -> Self {
+    pub fn from_behavior(script: &BehaviorScript, dialect: &dyn Dialect) -> Self {
+        let kind = ScriptKind::Behavior;
+        let entries = script.commands.iter().map(|c| {
+            let address = (c.seg_address, c.rom_address);
+            DumpEntry::new(kind, dialect, address, c.bytes.clone(), c.description())
+        });
         Self {
-            kind: ScriptKind::Behavior,
-            decomp: script.decomp,
-            entries: script
-                .commands
-                .iter()
-                .map(|c| DumpEntry {
-                    seg_address: c.seg_address,
-                    rom_address: c.rom_address,
-                    bytes: c.bytes.clone(),
-                    description: c.description(),
-                })
-                .collect(),
-        }
-    }
-
-    fn indent_delta(&self, opcode: u8, indent: usize) -> isize {
-        match (self.kind, opcode) {
-            (ScriptKind::LevelScript, 0x00 | 0x01 | 0x06 | 0x1B | 0x1F) => 1,
-            (ScriptKind::LevelScript, 0x02 | 0x07 | 0x1D | 0x20) => -1,
-            (ScriptKind::GeoLayout, 0x02 | 0x04) => 1,
-            (ScriptKind::GeoLayout, 0x03 | 0x05) => -1,
-            (ScriptKind::Fast3D, 0xDE) if self.decomp => 1,
-            (ScriptKind::Fast3D, 0xDF) if self.decomp && indent > 0 => -1,
-            (ScriptKind::Fast3D, _) if self.decomp => 0,
-            (ScriptKind::Fast3D, 0x06) => 1,
-            (ScriptKind::Fast3D, 0xB8) if indent > 0 => -1,
-            (ScriptKind::Behavior, 0x02 | 0x05 | 0x08) => 1,
-            (ScriptKind::Behavior, 0x03 | 0x06 | 0x09) => -1,
-            _ => 0,
+            kind,
+            entries: entries.collect(),
         }
     }
 
@@ -471,15 +494,15 @@ impl ScriptDump {
             }
             if options.indent {
                 out.push_str(&"   ".repeat(indent.max(0) as usize));
-                let opcode = e.bytes.first().copied().unwrap_or(0);
-                indent += self.indent_delta(opcode, indent.max(0) as usize);
+                indent += e.indent_change as isize;
+                if self.kind == ScriptKind::Fast3D {
+                    indent = indent.max(0);
+                }
             }
-            let grouped = format_command_bytes(self.kind, &e.bytes, options.format);
-            let digits = grouped.bytes().filter(|b| *b != b' ').count();
-            if self.decomp && digits != e.bytes.len() * 2 {
-                out.push_str(&format_command_bytes(self.kind, &e.bytes, false));
+            if options.format {
+                out.push_str(&e.grouped_bytes);
             } else {
-                out.push_str(&grouped);
+                out.push_str(&format_command_bytes(self.kind, &e.bytes, false));
             }
             if options.comments {
                 let _ = write!(out, "// {}", e.description);
@@ -1036,14 +1059,18 @@ impl RomSession {
     }
 
     pub fn dump_levelscript(&self) -> ServiceResult<ScriptDump> {
-        Ok(ScriptDump::from_level_script(&self.level()?.level.script))
+        let loaded = self.level()?;
+        Ok(ScriptDump::from_level_script(
+            &loaded.level.script,
+            loaded.banks.dialect(),
+        ))
     }
 
     pub fn dump_geolayout(&self, source: GeoSource) -> ServiceResult<ScriptDump> {
         self.level()?
             .model(source)
             .and_then(|m| m.geo_layout.as_ref())
-            .map(ScriptDump::from_geo_layout)
+            .map(|g| ScriptDump::from_geo_layout(g, self.base_banks.dialect()))
             .ok_or_else(|| ServiceError::ScriptNotFound(format!("geo layout of {source:?}")))
     }
 
@@ -1065,8 +1092,9 @@ impl RomSession {
     }
 
     pub fn dump_behavior(&self, address: u32) -> ServiceResult<ScriptDump> {
-        let script = parse_behavior_script(&self.level()?.banks, address)?;
-        Ok(ScriptDump::from_behavior(&script))
+        let banks = &self.level()?.banks;
+        let script = parse_behavior_script(banks, address)?;
+        Ok(ScriptDump::from_behavior(&script, banks.dialect()))
     }
 
     pub fn encoded(&self, format: RomFormat) -> Vec<u8> {
@@ -1231,24 +1259,29 @@ mod tests {
     fn dump_render_follows_original_layout() {
         let dump = ScriptDump {
             kind: ScriptKind::GeoLayout,
-            decomp: false,
             entries: vec![
                 DumpEntry {
                     seg_address: 0x0E00_0000,
                     rom_address: Some(0x1234),
                     bytes: vec![0x04, 0x00, 0x00, 0x00],
+                    grouped_bytes: "04 00 00 00 ".into(),
+                    indent_change: 1,
                     description: "open".into(),
                 },
                 DumpEntry {
                     seg_address: 0x0E00_0004,
                     rom_address: None,
                     bytes: vec![0x05, 0x00, 0x00, 0x00],
+                    grouped_bytes: "05 00 00 00 ".into(),
+                    indent_change: -1,
                     description: "close".into(),
                 },
                 DumpEntry {
                     seg_address: 0x0E00_0008,
                     rom_address: Some(0x123C),
                     bytes: vec![0x01, 0x00, 0x00, 0x00],
+                    grouped_bytes: "01 00 00 00 ".into(),
+                    indent_change: 0,
                     description: "end".into(),
                 },
             ],

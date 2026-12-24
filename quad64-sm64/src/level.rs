@@ -1,4 +1,5 @@
 use crate::collision::{CollisionMap, CollisionTriangles};
+use crate::dialect::Dialect;
 use crate::levelscript::{
     CommandKind, CommandVisit, LEVEL_IDS, LevelScript, WIDE_OBJECT, parse_level_script_visit,
 };
@@ -24,7 +25,6 @@ pub struct PresetTables {
     pub macro_table: u32,
     pub macro_count: usize,
     pub special_table: u32,
-    pub decomp: bool,
 }
 
 impl PresetTables {
@@ -40,7 +40,6 @@ impl PresetTables {
             macro_table,
             macro_count: MACRO_PRESET_COUNT,
             special_table,
-            decomp: false,
         }
     }
 }
@@ -343,7 +342,7 @@ pub struct SpecialPreset {
 }
 
 impl SpecialPreset {
-    fn vanilla(e: &[u8]) -> Self {
+    pub(crate) fn vanilla(e: &[u8]) -> Self {
         Self {
             length: None,
             model_id: e[3] as u16,
@@ -352,7 +351,7 @@ impl SpecialPreset {
         }
     }
 
-    fn decomp(e: &[u8]) -> Self {
+    pub(crate) fn decomp(e: &[u8]) -> Self {
         let (length, param) = match e[1] {
             1 => (10, 0),
             2 => (12, 0),
@@ -371,15 +370,12 @@ impl SpecialPreset {
 
 pub fn special_preset_entry(
     rom: &[u8],
-    tables: PresetTables,
+    dialect: &dyn Dialect,
+    special_table: u32,
     preset_id: u8,
 ) -> Result<SpecialPreset> {
-    let stride = if tables.decomp {
-        DECOMP_SPECIAL_PRESET_SIZE
-    } else {
-        8
-    };
-    let mut o = tables.special_table as usize;
+    let stride = dialect.special_preset_size();
+    let mut o = special_table as usize;
     loop {
         let got = *rom
             .get(o)
@@ -389,24 +385,20 @@ pub fn special_preset_entry(
         }
         if got == preset_id {
             let entry = slice(rom, o, stride)?;
-            return Ok(if tables.decomp {
-                SpecialPreset::decomp(entry)
-            } else {
-                SpecialPreset::vanilla(entry)
-            });
+            return Ok(dialect.parse_special_preset(entry));
         }
         o += stride;
     }
 }
 
-fn collision_triangle_len(kind: u16) -> usize {
+pub(crate) fn collision_triangle_len(kind: u16) -> usize {
     match kind {
         0x0E | 0x24 | 0x25 | 0x27 | 0x2C | 0x2D | 0x40 => 8,
         _ => 6,
     }
 }
 
-fn decomp_collision_surfaces(
+pub(crate) fn decomp_collision_surfaces(
     data: &[u8],
     start: usize,
     vertex_count: usize,
@@ -453,7 +445,7 @@ fn decomp_collision_surfaces(
     }
 }
 
-fn collision_surfaces(
+pub(crate) fn collision_surfaces(
     data: &[u8],
     mut at: usize,
     triangle_len: impl Fn(u16) -> usize,
@@ -638,11 +630,8 @@ impl Builder<'_> {
                 .push([be16(raw, 0), be16(raw, 2), be16(raw, 4)].map(|c| c as i16));
             off_u += 6;
         }
-        let (surfaces, end) = if self.tables.decomp {
-            decomp_collision_surfaces(&data, off_u, num_verts)?
-        } else {
-            collision_surfaces(&data, off_u, collision_triangle_len)?
-        };
+        let dialect = v.banks.dialect();
+        let (surfaces, end) = dialect.collision_surfaces(&data, off_u, num_verts)?;
         map.surfaces.extend(surfaces);
         self.current(v.seg_address)?.collision = map;
         off_u = end;
@@ -655,7 +644,12 @@ impl Builder<'_> {
                     for _ in 0..num_obj {
                         off = off_u as u32;
                         let preset_id = be16_at(&data, off_u)?;
-                        let entry = special_preset_entry(self.rom, self.tables, preset_id as u8)?;
+                        let entry = special_preset_entry(
+                            self.rom,
+                            dialect,
+                            self.tables.special_table,
+                            preset_id as u8,
+                        )?;
                         let length = entry
                             .length
                             .unwrap_or_else(|| special_object_length(preset_id));

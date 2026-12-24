@@ -1,0 +1,124 @@
+use super::{Dialect, DisplayListKey, SkyTilePosition};
+use crate::behavior::{
+    BehaviorCommandKind, decode_decomp_behavior_command, decomp_behavior_command_length,
+};
+use crate::collision::CollisionTriangles;
+use crate::descriptions::{
+    decomp_level_text, describe_decomp_geo_command, group_command_bytes_losslessly,
+};
+use crate::geolayout::{GeoCommand, GeoCommandKind, decomp_geo_command_length};
+use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
+use crate::levelscript::LevelScriptCommand;
+use crate::rom::RomRegion;
+use crate::segments::SegmentBanks;
+use crate::service::ScriptKind;
+use quad64_core::{Quad64CoreError, Result};
+
+const END_CAKE_LEVEL: u16 = 0x19;
+const SKYBOX_TABLE_COLUMNS: usize = 10;
+
+#[derive(Debug, Clone, Copy)]
+pub struct HackerSm64;
+
+impl Dialect for HackerSm64 {
+    fn model_id(&self, model: u16) -> u16 {
+        model
+    }
+
+    fn unknown_compression(&self, segment: u8, start: u32) -> Result<()> {
+        Err(Quad64CoreError::UnsupportedFormat(format!(
+            "compression of segment 0x{segment:02X} at 0x{start:X}"
+        )))
+    }
+
+    fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand> {
+        LevelScriptCommand::parse_decomp(bytes)
+    }
+
+    fn level_command_text(&self, bytes: &[u8]) -> Option<String> {
+        decomp_level_text(bytes)
+    }
+
+    fn geo_command_length(&self, opcode: u8, params: u8) -> usize {
+        decomp_geo_command_length(opcode, params)
+    }
+
+    fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand> {
+        GeoCommand::parse_decomp(bytes)
+    }
+
+    fn describe_geo_command(&self, command: &GeoCommand) -> String {
+        describe_decomp_geo_command(command.raw())
+    }
+
+    fn geo_branch_ends(
+        &self,
+        store_return: u8,
+        _in_switch: bool,
+        _next_opcode: &dyn Fn() -> Result<u8>,
+    ) -> Result<bool> {
+        Ok(store_return == 0)
+    }
+
+    fn geo_child_offset(&self, kind: &GeoCommandKind) -> [i16; 3] {
+        kind.translation().unwrap_or_default()
+    }
+
+    fn display_list_key(&self, address: u32, offset: [i32; 3]) -> DisplayListKey {
+        (address, offset)
+    }
+
+    fn behavior_command_length(&self, opcode: u8) -> usize {
+        decomp_behavior_command_length(opcode)
+    }
+
+    fn parse_behavior_command(&self, bytes: &[u8]) -> Result<BehaviorCommandKind> {
+        decode_decomp_behavior_command(bytes)
+    }
+
+    fn behavior_ends(&self, kind: &BehaviorCommandKind) -> bool {
+        use BehaviorCommandKind as K;
+        !matches!(kind, K::EndRepeat) && (kind.ends_script() || matches!(kind, K::Deactivate))
+    }
+
+    fn follows_visited_behavior(&self) -> bool {
+        false
+    }
+
+    fn special_preset_size(&self) -> usize {
+        DECOMP_SPECIAL_PRESET_SIZE
+    }
+
+    fn parse_special_preset(&self, entry: &[u8]) -> SpecialPreset {
+        SpecialPreset::decomp(entry)
+    }
+
+    fn collision_surfaces(
+        &self,
+        data: &[u8],
+        start: usize,
+        vertex_count: usize,
+    ) -> Result<(Vec<CollisionTriangles>, usize)> {
+        decomp_collision_surfaces(data, start, vertex_count)
+    }
+
+    fn is_end_cake(&self, _region: RomRegion, level_id: u16, _function: u32) -> bool {
+        level_id == END_CAKE_LEVEL
+    }
+
+    fn sky_tile_address(
+        &self,
+        banks: &SegmentBanks,
+        area: Option<u8>,
+        texture: u32,
+        tile: SkyTilePosition,
+    ) -> Result<u32> {
+        let entry = (tile.row * SKYBOX_TABLE_COLUMNS + tile.column) * 4;
+        let b = banks.read(texture + entry as u32, 4, area)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn group_bytes(&self, kind: ScriptKind, bytes: &[u8]) -> String {
+        group_command_bytes_losslessly(kind, bytes)
+    }
+}

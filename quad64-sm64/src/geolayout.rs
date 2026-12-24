@@ -244,7 +244,7 @@ impl GeoCommandKind {
         }
     }
 
-    fn translation(&self) -> Option<[i16; 3]> {
+    pub(crate) fn translation(&self) -> Option<[i16; 3]> {
         match self {
             Self::TranslateRotate { translation, .. }
             | Self::Translate { translation, .. }
@@ -428,8 +428,6 @@ impl GeoDisplayList {
 pub struct GeoLayout {
     pub entry: u32,
     pub area: Option<u8>,
-    #[serde(default)]
-    pub decomp: bool,
     pub nodes: Vec<GeoLayoutNode>,
     pub display_lists: Vec<GeoDisplayList>,
 }
@@ -486,7 +484,6 @@ pub fn parse_geo_layout_partial(
         GeoLayout {
             entry,
             area,
-            decomp: banks.decomp().is_some(),
             nodes,
             display_lists: walker.display_lists,
         },
@@ -528,11 +525,10 @@ impl GeoWalker<'_> {
     }
 
     fn first_use(&mut self, address: u32) -> bool {
-        let key = if self.banks.decomp().is_some() {
-            (address, self.builder_offset)
-        } else {
-            (address & 0x00FF_FFFF, [0; 3])
-        };
+        let key = self
+            .banks
+            .dialect()
+            .display_list_key(address, self.builder_offset);
         if self.seen_offsets.contains(&key) {
             false
         } else {
@@ -580,24 +576,17 @@ impl GeoWalker<'_> {
         data: &[u8],
         out: &mut Vec<GeoLayoutNode>,
     ) -> Result<()> {
+        let dialect = self.banks.dialect();
         loop {
             let o = *off as usize;
             let opcode = *data.get(o).ok_or(Quad64CoreError::OutOfBounds {
                 offset: o,
                 len: data.len(),
             })?;
-            let decomp = self.banks.decomp().is_some();
-            let len = if decomp {
-                decomp_geo_command_length(opcode, data.get(o + 1).copied().unwrap_or(0))
-            } else {
-                geo_command_length(opcode)
-            };
+            let params = data.get(o + 1).copied().unwrap_or(0);
+            let len = dialect.geo_command_length(opcode, params);
             let bytes = &data[o..(o + len).min(data.len())];
-            let command = if decomp {
-                GeoCommand::parse_decomp(bytes)?
-            } else {
-                GeoCommand::parse(bytes)?
-            };
+            let command = dialect.parse_geo_command(bytes)?;
             let node_offset = std::mem::take(&mut self.child_offset);
             let seg_address = (seg as u32) << 24 | *off;
             let rom_address = self.banks.resolve_parts(seg, *off, self.area).ok();
@@ -614,18 +603,16 @@ impl GeoWalker<'_> {
                 } => {
                     let (s, t) = split_segmented(*target);
                     self.parse(s, t, &mut children)?;
-                    if decomp {
-                        end = *store_return == 0;
-                    }
                     let parent_switch =
                         self.stack.len() > 1 && self.stack[self.stack.len() - 2].call_switch;
-                    if !decomp && *store_return == 0x01 && !parent_switch {
-                        let next = *data.get(o + len).ok_or(Quad64CoreError::OutOfBounds {
-                            offset: o + len,
-                            len: data.len(),
-                        })?;
-                        end = next != 0x02 && next != 0x05;
-                    }
+                    end = dialect.geo_branch_ends(*store_return, parent_switch, &|| {
+                        data.get(o + len)
+                            .copied()
+                            .ok_or(Quad64CoreError::OutOfBounds {
+                                offset: o + len,
+                                len: data.len(),
+                            })
+                    })?;
                 }
                 GeoCommandKind::End | GeoCommandKind::Return => end = true,
                 GeoCommandKind::OpenNode => self.stack.push(NodeState {
@@ -687,9 +674,7 @@ impl GeoWalker<'_> {
                 },
                 _ => {}
             }
-            if decomp && let Some(translation) = command.kind.translation() {
-                self.child_offset = widen(translation);
-            }
+            self.child_offset = widen(dialect.geo_child_offset(&command.kind));
             if let Some(address) = command.attached_display_list {
                 self.builder_offset = add3(self.child_offset, self.total_offset());
                 self.record(bytes[1] & LAYER_MASK, address, seg_address);
@@ -802,7 +787,6 @@ impl Replay<'_> {
                             GeoLayout {
                                 entry: *geo_layout,
                                 area,
-                                decomp: self.banks.decomp().is_some(),
                                 nodes: Vec::new(),
                                 display_lists: Vec::new(),
                             },
