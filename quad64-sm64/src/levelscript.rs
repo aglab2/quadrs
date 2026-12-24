@@ -893,6 +893,7 @@ pub fn parse_level_script_visit(
         level_id,
         banks,
         depth: 0,
+        path: Vec::new(),
         visit,
     };
     let mut nodes = Vec::new();
@@ -911,6 +912,7 @@ struct Walker<'a> {
     level_id: u16,
     banks: &'a mut SegmentBanks,
     depth: usize,
+    path: Vec<u32>,
     visit: &'a mut dyn FnMut(CommandVisit) -> Result<()>,
 }
 
@@ -958,6 +960,7 @@ impl Walker<'_> {
             .cloned()
             .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
         self.depth += 1;
+        let path_start = self.path.len();
         let mut area: Option<u8> = None;
         let result = loop {
             let o = off as usize;
@@ -973,6 +976,7 @@ impl Walker<'_> {
             let cmd = &data[o..(o + len as usize).min(data.len())];
             let command = self.banks.dialect().parse_level_command(cmd)?;
             let seg_address = (seg as u32) << 24 | off;
+            self.path.push(seg_address);
             (self.visit)(CommandVisit {
                 banks: self.banks,
                 area,
@@ -988,7 +992,9 @@ impl Walker<'_> {
                     self.set_segment(load.segment, load.rom_start, load.rom_end, None)?;
                     rom_address = self.rom_address(seg, off, area);
                     if load.segment != 0x14 {
+                        let caller = std::mem::take(&mut self.path);
                         self.parse(load.segment, entry & 0x00FF_FFFF, &mut children)?;
+                        self.path = caller;
                     }
                 }
                 CommandKind::Exit => {
@@ -998,11 +1004,15 @@ impl Walker<'_> {
                 CommandKind::Jump { target } => {
                     rom_address = self.rom_address(seg, off, area);
                     let (tseg, toff) = split_segmented(*target);
-                    end = Some(if tseg == seg && toff as i64 - off as i64 == -4 {
-                        End::Exit
-                    } else {
-                        self.parse(tseg, toff, &mut children)?.unwrap_or(End::Other)
-                    });
+                    end = Some(
+                        if self.path.contains(target)
+                            || tseg == seg && toff as i64 - off as i64 == -4
+                        {
+                            End::Exit
+                        } else {
+                            self.parse(tseg, toff, &mut children)?.unwrap_or(End::Other)
+                        },
+                    );
                 }
                 CommandKind::JumpLink { target } => {
                     rom_address = self.rom_address(seg, off, area);
@@ -1058,6 +1068,7 @@ impl Walker<'_> {
             off = off.wrapping_add(len as u32);
         };
         self.depth -= 1;
+        self.path.truncate(path_start);
         Ok(Some(result))
     }
 }
@@ -1246,6 +1257,35 @@ mod tests {
         let rom = synthetic_rom(0x50, 0x28CEE0, &script, &[]);
         let parsed = parse_level_script_from(&rom, RomRegion::Europe, 1, 0x15, 0).unwrap();
         assert_eq!(parsed.flatten().len(), 2);
+    }
+
+    #[test]
+    fn jumping_back_to_a_running_command_terminates() {
+        let script = bytes(
+            "05080000 15000008 03040001 11080000 80000000 05080000 15000008"
+                .replace(' ', "")
+                .as_str(),
+        );
+        let rom = synthetic_rom(0x50, 0x28CEE0, &script, &[]);
+        let parsed = parse_level_script_from(&rom, RomRegion::Europe, 1, 0x15, 0).unwrap();
+        let ops: Vec<u8> = parsed
+            .flatten()
+            .iter()
+            .map(|n| n.command.opcode())
+            .collect();
+        assert_eq!(ops, [0x05, 0x03, 0x11, 0x05]);
+    }
+
+    #[test]
+    fn functions_can_be_called_twice() {
+        let script = bytes(
+            "06080000 15000014 06080000 15000014 02040000 03040001 07040000"
+                .replace(' ', "")
+                .as_str(),
+        );
+        let rom = synthetic_rom(0x50, 0x28CEE0, &script, &[]);
+        let parsed = parse_level_script_from(&rom, RomRegion::Europe, 1, 0x15, 0).unwrap();
+        assert_eq!(parsed.flatten().len(), 7);
     }
 
     #[test]

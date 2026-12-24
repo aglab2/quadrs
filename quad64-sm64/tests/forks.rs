@@ -1,6 +1,7 @@
-use quad64_sm64::{GeoSource, RomSession};
+use quad64_sm64::{GeoSource, LEVEL_IDS, RomSession, TextureCategory};
 
 const CASTLE_GROUNDS: u16 = 0x10;
+const ENDING: u16 = 0x19;
 const LEVELS_WITH_MATCHING_COLLISION: [u16; 9] =
     [0x09, 0x04, 0x16, 0x08, 0x0A, 0x0D, 0x06, 0x13, 0x15];
 
@@ -44,6 +45,12 @@ fn green_stars_levels_are_rotated_and_textured() {
             bounds(collision.vertices.iter().map(|v| v.map(f32::from))),
             "level {id:02X}"
         );
+    }
+    for (name, id) in LEVEL_IDS {
+        if let Err(e) = session.load_level(id) {
+            panic!("{name} ({id:02X}): {e}");
+        }
+        assert!(!session.textures(TextureCategory::All).unwrap().is_empty() || id == ENDING);
     }
     let level = session.load_level(CASTLE_GROUNDS).unwrap();
     for model in &level.models {
