@@ -96,6 +96,9 @@ and blends two textures. `mm.z64` has the most combiners, so look at it after ch
 Textures are decoded from an emulated TMEM (`tmem.rs`). Retail textures are all loaded whole; `PJ74` cuts slices out of large images,
 so the test compares two slices with the image.
 
+Display lists run layer by layer and keep the texture of the previous one in their layer. `MA2` relies on this in level `34`,
+where wooden planks and the decals on them are in different layers.
+
 The render mode of each layer comes from `renderModeTable_1Cycle` in the ROM (`render_mode.rs`). Forks add and reorder layers,
 so layer 5 is transparent in retail but alpha in `LDD`. The test compares the tables with the sources.
 

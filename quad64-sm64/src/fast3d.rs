@@ -1014,15 +1014,6 @@ struct MeshKey {
 }
 
 impl TempMaterial {
-    fn start_model(&mut self) {
-        *self = Self {
-            color: self.color,
-            geometry_mode: self.geometry_mode,
-            tex_scale: self.tex_scale,
-            ..Self::default()
-        };
-    }
-
     fn change_geometry_mode(&mut self, microcode: Microcode, keep: u32, set: u32) {
         self.geometry_mode = (self.geometry_mode & keep) | set;
         self.combiner
@@ -1702,10 +1693,17 @@ pub fn build_geo_model(
     layout: &GeoLayout,
 ) -> (Fast3DModel, Vec<ModelDisplayList>, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
-    state.material.start_model();
+    state.material = TempMaterial::default();
     let mut lists = Vec::new();
     let mut err = None;
-    for d in layout.display_lists.iter().filter(|d| d.first_use) {
+    let mut drawn: Vec<_> = layout
+        .display_lists
+        .iter()
+        .filter(|d| d.first_use)
+        .enumerate()
+        .collect();
+    drawn.sort_by_key(|(_, d)| d.layer);
+    for (place, d) in drawn {
         builder.offset = d.offset.map(|c| c as f32);
         builder.scale = d.scale_factor();
         builder.transform = d.transform;
@@ -1729,17 +1727,19 @@ pub fn build_geo_model(
         let res = match material {
             Some(material) => {
                 let res = builder.add_with_material(banks, state, &material, &dl);
-                lists.push(entry(material));
+                lists.push((place, entry(material)));
                 res
             }
             None => builder.add_display_list(banks, state, &dl),
         };
-        lists.push(entry(dl));
+        lists.push((place, entry(dl)));
         if let Err(e) = res {
             err = Some(e);
             break;
         }
     }
+    lists.sort_by_key(|(place, _)| *place);
+    let lists = lists.into_iter().map(|(_, list)| list).collect();
     (builder.build(), lists, err)
 }
 
@@ -1752,7 +1752,7 @@ pub fn build_display_list_model(
 ) -> (Fast3DModel, ModelDisplayList, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
     builder.layer = layer;
-    state.material.start_model();
+    state.material = TempMaterial::default();
     state
         .material
         .combiner

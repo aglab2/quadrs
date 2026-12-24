@@ -736,6 +736,28 @@ fn slices_of_large_textures_are_cut_where_the_tile_starts() {
 }
 
 #[test]
+fn display_lists_keep_the_textures_of_the_previous_one_in_their_layer() {
+    let Some(path) = rom_path("MA2/build/us_n64/ma2.z64") else {
+        return;
+    };
+    const DECAL: u32 = 0x0706_DEC8;
+    const PLANKS: u32 = 0x0707_27E8;
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(0x34).unwrap();
+    let level = session.level().unwrap();
+    let meshes = &level.area_model(1).unwrap().model.meshes;
+    let layers = |address| -> BTreeSet<_> {
+        meshes
+            .iter()
+            .filter(|m| m.texture.address == address)
+            .flat_map(|m| m.triangle_layers.iter().copied())
+            .collect()
+    };
+    assert_eq!(layers(DECAL), BTreeSet::from([7]));
+    assert_eq!(layers(PLANKS), BTreeSet::from([1]));
+}
+
+#[test]
 fn layer_tables_match_the_render_mode_tables_of_the_sources() {
     let layers = [
         ("EFTJDE.z64", "OOCOCTTT"),

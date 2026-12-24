@@ -265,3 +265,19 @@ fn texture_edits_in_global_segments_survive_the_level_reload() {
     s.load_level(BOB).unwrap();
     assert_eq!(read(&s), expected);
 }
+
+#[test]
+fn models_do_not_inherit_the_texture_scale_of_the_ones_before() {
+    const YELLOW_COIN: u16 = 0x74;
+    const WINGED_METAL_CAP: u16 = 0x85;
+    let Some(rom) = fixture() else { return };
+    let mut s = open_rom(&rom).unwrap();
+    s.load_level(BOB).unwrap();
+    let extent = |model| {
+        let model = s.level().unwrap().model(GeoSource::Model(model)).unwrap();
+        let coordinates = model.model.meshes.iter().flat_map(|m| &m.tex_coords);
+        coordinates.flatten().fold(0f32, |a, b| a.max(b.abs()))
+    };
+    assert_eq!(extent(YELLOW_COIN), 31.0 / 32.0);
+    assert!(extent(WINGED_METAL_CAP) > 0.1);
+}
