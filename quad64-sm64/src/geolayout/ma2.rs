@@ -6,7 +6,8 @@ use super::parsers::{Attachment, GeoParser, translate, translate_rotate, when_fl
 const DISPLAY_LIST: Attachment = Attachment::DisplayList(when_flagged);
 const BATCHES: Attachment = Attachment::Batches(when_flagged);
 
-/// The handlers after the shared ones, by opcode.
+/// The handlers after the shared ones, by opcode. MA2 always has symbols, so only tests need to know them.
+#[cfg(test)]
 pub(super) const HANDLERS: [&str; 15] = [
     "coin",
     "lvl_translation_rotation",

@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn truncated_commands_never_panic() {
         let fork = HackerSm64::with_format(&ForkFormat {
-            geo: GeoFormat::from_lengths(vec![Default::default(); 0x30]),
+            geo: GeoFormat::ma2_for_tests(),
             level: LevelFormat::hackersm64(None),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
             special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,

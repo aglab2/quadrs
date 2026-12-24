@@ -187,10 +187,9 @@ fn known_handlers(lengths: &[CommandLengths]) -> Vec<&'static str> {
             "node_batch_generated",
             "node_batch_display_list_anim",
         ]),
-        0x30 => handlers.extend(ma2::HANDLERS),
         _ => {}
     }
-    if matches!(count, 0x22 | 0x25 | 0x30) && !has_scene_light {
+    if matches!(count, 0x22 | 0x25) && !has_scene_light {
         handlers[NOP_3] = "node_cull";
     }
     handlers.resize(count.max(VANILLA.len()), "");
@@ -221,6 +220,15 @@ impl GeoFormat {
 
     pub fn from_lengths(lengths: Vec<CommandLengths>) -> Self {
         Self::from_handlers(known_handlers(&lengths), lengths)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ma2_for_tests() -> Self {
+        let shared = VANILLA.iter().map(|p| match p.handler {
+            "nop3" => "node_cull",
+            handler => handler,
+        });
+        Self::from_handlers(shared.chain(ma2::HANDLERS), Vec::new())
     }
 
     pub(crate) fn has_command(&self, name: &str) -> bool {
@@ -1224,8 +1232,8 @@ mod tests {
 
     #[test]
     fn batch_forks_have_their_own_lengths() {
-        for count in [0x25, 0x30] {
-            let format = short(count);
+        for format in [short(0x25), GeoFormat::ma2_for_tests()] {
+            let count = format.commands.len();
             for opcode in 0..=0x2F {
                 for params in [0, 0x80] {
                     let mut raw = vec![opcode, params];
@@ -1303,9 +1311,8 @@ mod tests {
         ] {
             assert_eq!(VANILLA[opcode].handler, handler);
         }
-        for handler in ma2::HANDLERS {
-            let parser = find_parser(handler, &CommandLengths::default());
-            assert!(parser.is_some(), "{handler}");
+        for command in GeoFormat::ma2_for_tests().commands {
+            assert!(command.parser.is_some(), "{}", command.name);
         }
         for (raw, length) in [("10810000", 0x14), ("12810000", 8), ("14810000", 8)] {
             let raw = bytes(raw);

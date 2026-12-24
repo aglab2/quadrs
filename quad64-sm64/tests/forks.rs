@@ -28,6 +28,7 @@ struct Format {
     stateful_geo_commands: &'static [&'static str],
     has_packed_addresses: bool,
     has_handler_names: bool,
+    can_lose_names: bool,
 }
 
 struct Fork {
@@ -51,6 +52,7 @@ const fn format(has_packed_addresses: bool) -> Format {
         stateful_geo_commands: &[],
         has_packed_addresses,
         has_handler_names: true,
+        can_lose_names: true,
     }
 }
 
@@ -203,6 +205,9 @@ fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
         .collect();
     assert_eq!(unread, COMMANDS_WITHOUT_ADVANCE, "{}", fork.rom);
 
+    if !fork.format.can_lose_names {
+        return;
+    }
     let nameless = DecompLayout::detect(&without_static_names(rom))
         .unwrap()
         .unwrap()
@@ -498,6 +503,7 @@ forks! {
             stateful_geo_commands: &[],
             has_packed_addresses: true,
             has_handler_names: true,
+            can_lose_names: true,
         },
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
@@ -555,6 +561,7 @@ forks! {
         rom: "MA2/build/us_n64/ma2.z64",
         format: Format {
             stateful_geo_commands: &["node_camera"],
+            can_lose_names: false,
             ..format(true)
         },
         microcode: Microcode::F3dex3,

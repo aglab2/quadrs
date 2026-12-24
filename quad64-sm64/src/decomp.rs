@@ -34,7 +34,7 @@ const LEVEL_HANDLERS: usize = 0x3C;
 const ROM_RANGE_HANDLERS: [usize; 3] = [0x00, 0x01, 0x16];
 const SET_MUSIC: usize = 0x36;
 const MIN_GEO_HANDLERS: usize = 0x21;
-const LEVEL_BATCH_GEO_HANDLERS: usize = 0x30;
+const MAX_GEO_HANDLERS: usize = 0x30;
 const MAX_HANDLER_SPREAD: u32 = 0x2000;
 const MAX_HANDLER_GAP: u32 = 0x3000;
 
@@ -285,7 +285,7 @@ fn find_behavior_handlers<'a>(tables: &'a [Vec<u32>], geo: &[u32]) -> Option<&'a
 }
 
 fn find_geo_handlers(tables: &[Vec<u32>]) -> &[u32] {
-    let sizes = MIN_GEO_HANDLERS..=LEVEL_BATCH_GEO_HANDLERS;
+    let sizes = MIN_GEO_HANDLERS..=MAX_GEO_HANDLERS;
     let alone = tables.iter().map(Vec::as_slice);
     let after_behaviors = tables.iter().filter_map(|t| t.get(BEHAVIOR_HANDLERS..));
     alone

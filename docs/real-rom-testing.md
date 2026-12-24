@@ -84,7 +84,8 @@ how much the script pointer advances. Geo handlers are followed once for every v
 the exact length is known for each of them. This tells packed native calls from wide ones, short billboards from long
 ones and compact transforms from those that always store a translation and a rotation,
 picks the known behavior table when the names are missing, and leaves a command unknown when its handler contradicts its
-name. The test also removes the names from every ROM and expects the same tables.
+name. The test also removes the names from every ROM except MA2, whose builds always have them, and expects the
+same tables.
 
 `DecompLayout::detect` finds these formats in the ROM itself. For every fork the test checks that all levels load
 without unknown display list commands or model errors, that all behaviors of placed objects parse, that the levels
