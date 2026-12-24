@@ -5,6 +5,63 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var surface: texture_2d<f32>;
 @group(1) @binding(1) var surface_sampler: sampler;
+@group(1) @binding(2) var second_surface: texture_2d<f32>;
+@group(1) @binding(3) var second_sampler: sampler;
+@group(1) @binding(4) var<uniform> material: Material;
+
+struct Material {
+    cycles: array<vec4<u32>, 4>,
+    environment: vec4<f32>,
+    primitive: vec4<f32>,
+    second_uv_scale: vec2<f32>,
+    primitive_lod: f32,
+    mode: u32,
+}
+
+const PLAIN: u32 = 0u;
+const OPAQUE: u32 = 1u;
+const CUTOUT: u32 = 2u;
+
+struct Sources {
+    texel0: vec4<f32>,
+    texel1: vec4<f32>,
+    shade: vec4<f32>,
+}
+
+fn combiner_input(selector: u32, combined: vec4<f32>, sources: Sources) -> vec4<f32> {
+    switch selector {
+        case 0u: { return combined; }
+        case 1u: { return sources.texel0; }
+        case 2u: { return sources.texel1; }
+        case 3u: { return material.primitive; }
+        case 4u: { return sources.shade; }
+        case 5u: { return material.environment; }
+        case 6u: { return vec4<f32>(1.0); }
+        case 8u: { return combined.aaaa; }
+        case 9u: { return sources.texel0.aaaa; }
+        case 10u: { return sources.texel1.aaaa; }
+        case 11u: { return material.primitive.aaaa; }
+        case 12u: { return sources.shade.aaaa; }
+        case 13u: { return material.environment.aaaa; }
+        case 14u: { return vec4<f32>(material.primitive_lod); }
+        case 15u: { return vec4<f32>(0.5); }
+        default: { return vec4<f32>(0.0); }
+    }
+}
+
+fn combine(terms: vec4<u32>, combined: vec4<f32>, sources: Sources) -> vec4<f32> {
+    let a = combiner_input(terms.x, combined, sources);
+    let b = combiner_input(terms.y, combined, sources);
+    let c = combiner_input(terms.z, combined, sources);
+    let d = combiner_input(terms.w, combined, sources);
+    return (a - b) * c + d;
+}
+
+fn combine_cycle(cycle: u32, combined: vec4<f32>, sources: Sources) -> vec4<f32> {
+    let color = combine(material.cycles[cycle * 2u], combined, sources);
+    let alpha = combine(material.cycles[cycle * 2u + 1u], combined, sources);
+    return vec4<f32>(color.rgb, alpha.a);
+}
 
 struct MeshOut {
     @builtin(position) clip: vec4<f32>,
@@ -34,8 +91,22 @@ fn mesh_vertex(in: MeshIn) -> MeshOut {
 
 @fragment
 fn mesh_fragment(in: MeshOut) -> @location(0) vec4<f32> {
-    let color = textureSample(surface, surface_sampler, in.uv) * in.color;
-    if color.a < 0.5 {
+    let texel0 = textureSample(surface, surface_sampler, in.uv);
+    let texel1 = textureSample(second_surface, second_sampler, in.uv * material.second_uv_scale);
+    if material.mode == PLAIN {
+        let color = texel0 * in.color;
+        if color.a < 0.5 {
+            discard;
+        }
+        return color;
+    }
+    let sources = Sources(texel0, texel1, in.color);
+    let first = combine_cycle(0u, vec4<f32>(0.0), sources);
+    let color = clamp(combine_cycle(1u, first, sources), vec4<f32>(0.0), vec4<f32>(1.0));
+    if material.mode == OPAQUE {
+        return vec4<f32>(color.rgb, 1.0);
+    }
+    if color.a < select(0.004, 0.5, material.mode == CUTOUT) {
         discard;
     }
     return color;

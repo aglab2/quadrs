@@ -20,7 +20,7 @@ unique in its section. Levels, areas and models are in hex: `09:01:macro:007` is
 |---|---|
 | `levels`, `areas`, `objects`, `warps`, `macro_presets`, `special_presets` | `placement.rs` |
 | `rom_info`, `level_scripts`, `segments`, `mio0`, `behaviors`, `data_files` | `scripts.rs` |
-| `geo_*`, `models`, `meshes` | `models.rs` |
+| `geo_*`, `models`, `meshes`, `combined_meshes` | `models.rs` |
 | `texture_codecs`, `texture_lists`, `textures`, `other_textures`, `skies`, `texture_edits` | `textures.rs` |
 | `dump_*`, `synthetic_dumps` | `dumps.rs` |
 | `object_encodings`, `bulk_edits`, `single_edits`, `variant*`, `fake_mio0_level`, `choices`, `collision`, `replacements` | `edits.rs` |
@@ -89,6 +89,9 @@ ones and compact transforms from those that always store a translation and a rot
 picks the known behavior table when the names are missing, and leaves a command unknown when its handler contradicts its
 name. The test also removes the names from every ROM except MA2, whose builds always have them, and expects the
 same tables.
+
+`EFTJDE.z64`, a hack of the retail game, is the ROM for color combiners: its first course fades cliffs into a flat color
+and blends two textures. `mm.z64` has the most combiners, so look at it after changing `combiner.rs` or `shader.wgsl`.
 
 `DecompLayout::detect` finds these formats in the ROM itself. For every fork the test checks that all levels load
 without unknown display list commands or model errors, that all behaviors of placed objects parse, that the levels

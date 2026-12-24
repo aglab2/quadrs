@@ -1,0 +1,348 @@
+use serde::{Deserialize, Serialize};
+
+const CYCLE_TYPE_SHIFT: u32 = 20;
+const ONE_CYCLE: u32 = 0;
+const TWO_CYCLE: u32 = 1;
+const CVG_X_ALPHA: u32 = 0x1000;
+const FORCE_BLEND: u32 = 0x4000;
+const RENDER_MODE_SHIFT: u8 = 3;
+const ALPHA_LAYER: u8 = 4;
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CombinerInput {
+    Combined,
+    Texel0,
+    Texel1,
+    Primitive,
+    Shade,
+    Environment,
+    One,
+    Zero,
+    CombinedAlpha,
+    Texel0Alpha,
+    Texel1Alpha,
+    PrimitiveAlpha,
+    ShadeAlpha,
+    EnvironmentAlpha,
+    PrimitiveLod,
+    Noise,
+}
+
+use CombinerInput as I;
+
+impl CombinerInput {
+    fn common(selector: u32) -> Self {
+        match selector {
+            0 => I::Combined,
+            1 => I::Texel0,
+            2 => I::Texel1,
+            3 => I::Primitive,
+            4 => I::Shade,
+            5 => I::Environment,
+            _ => I::Zero,
+        }
+    }
+
+    fn color_a(selector: u32) -> Self {
+        match selector {
+            6 => I::One,
+            7 => I::Noise,
+            s => Self::common(s),
+        }
+    }
+
+    fn color_c(selector: u32) -> Self {
+        match selector {
+            7 => I::CombinedAlpha,
+            8 => I::Texel0Alpha,
+            9 => I::Texel1Alpha,
+            10 => I::PrimitiveAlpha,
+            11 => I::ShadeAlpha,
+            12 => I::EnvironmentAlpha,
+            14 => I::PrimitiveLod,
+            s => Self::common(s),
+        }
+    }
+
+    fn one_or_common(selector: u32) -> Self {
+        match selector {
+            6 => I::One,
+            s => Self::common(s),
+        }
+    }
+
+    fn alpha_c(selector: u32) -> Self {
+        match selector {
+            0 => I::Zero,
+            6 => I::PrimitiveLod,
+            s => Self::common(s),
+        }
+    }
+
+    // The RDP pipelines texels: its second cycle sees the other tile under each name.
+    fn in_second_cycle(self) -> Self {
+        match self {
+            I::Texel0 => I::Texel1,
+            I::Texel1 => I::Texel0,
+            I::Texel0Alpha => I::Texel1Alpha,
+            I::Texel1Alpha => I::Texel0Alpha,
+            input => input,
+        }
+    }
+}
+
+/// `(a - b) * c + d`
+pub type CombinerTerms = [CombinerInput; 4];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CombinerCycle {
+    pub color: CombinerTerms,
+    pub alpha: CombinerTerms,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Combiner {
+    pub cycles: [CombinerCycle; 2],
+}
+
+impl CombinerCycle {
+    const PASS: Self = Self {
+        color: [I::Zero, I::Zero, I::Zero, I::Combined],
+        alpha: [I::Zero, I::Zero, I::Zero, I::Combined],
+    };
+
+    fn decode(mux: u64) -> [Self; 2] {
+        let bits = |shift: u32, length: u32| (mux >> shift) as u32 & ((1 << length) - 1);
+        let first = CombinerCycle {
+            color: [
+                I::color_a(bits(52, 4)),
+                I::common(bits(28, 4)),
+                I::color_c(bits(47, 5)),
+                I::one_or_common(bits(15, 3)),
+            ],
+            alpha: [
+                I::one_or_common(bits(44, 3)),
+                I::one_or_common(bits(12, 3)),
+                I::alpha_c(bits(41, 3)),
+                I::one_or_common(bits(9, 3)),
+            ],
+        };
+        let second = CombinerCycle {
+            color: [
+                I::color_a(bits(37, 4)),
+                I::common(bits(24, 4)),
+                I::color_c(bits(32, 5)),
+                I::one_or_common(bits(6, 3)),
+            ],
+            alpha: [
+                I::one_or_common(bits(21, 3)),
+                I::one_or_common(bits(3, 3)),
+                I::alpha_c(bits(18, 3)),
+                I::one_or_common(bits(0, 3)),
+            ],
+        };
+        [first, second]
+    }
+}
+
+impl Combiner {
+    pub fn one_cycle(mux: u64) -> Self {
+        let [_, cycle] = CombinerCycle::decode(mux);
+        Self {
+            cycles: [cycle, CombinerCycle::PASS],
+        }
+    }
+
+    pub fn two_cycle(mux: u64) -> Self {
+        let [first, second] = CombinerCycle::decode(mux);
+        Self {
+            cycles: [
+                first,
+                CombinerCycle {
+                    color: second.color.map(I::in_second_cycle),
+                    alpha: second.alpha.map(I::in_second_cycle),
+                },
+            ],
+        }
+    }
+
+    fn is_texture_and_shade(&self) -> bool {
+        self.cycles.iter().flat_map(|c| c.color).all(|input| {
+            matches!(
+                input,
+                I::Combined | I::Texel0 | I::Texel0Alpha | I::Shade | I::Zero | I::One
+            )
+        })
+    }
+
+    pub fn uses(&self, inputs: &[CombinerInput]) -> bool {
+        self.cycles
+            .iter()
+            .flat_map(|c| c.color.iter().chain(&c.alpha))
+            .any(|i| inputs.contains(i))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AlphaMode {
+    Opaque,
+    Cutout,
+    Translucent,
+}
+
+impl AlphaMode {
+    fn from_render_mode(mode: u32) -> Self {
+        if mode & FORCE_BLEND != 0 {
+            Self::Translucent
+        } else if mode & CVG_X_ALPHA != 0 {
+            Self::Cutout
+        } else {
+            Self::Opaque
+        }
+    }
+
+    fn from_layer(layer: u8) -> Self {
+        match layer {
+            0..ALPHA_LAYER => Self::Opaque,
+            ALPHA_LAYER => Self::Cutout,
+            _ => Self::Translucent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CombinedMaterial {
+    pub combiner: Combiner,
+    pub environment: [u8; 4],
+    pub primitive: [u8; 4],
+    pub primitive_lod: u8,
+    pub alpha: AlphaMode,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CombinerState {
+    pub mux: Option<u64>,
+    pub environment: [u8; 4],
+    pub primitive: [u8; 4],
+    pub primitive_lod: u8,
+    other_mode_h: u32,
+    render_mode: Option<u32>,
+}
+
+impl Default for CombinerState {
+    fn default() -> Self {
+        Self {
+            mux: None,
+            environment: [0xFF; 4],
+            primitive: [0xFF; 4],
+            primitive_lod: 0,
+            other_mode_h: 0,
+            render_mode: None,
+        }
+    }
+}
+
+impl CombinerState {
+    pub fn set_other_mode_h(&mut self, shift: u8, length: u8, data: u32) {
+        let mask = 1u64
+            .checked_shl(length.into())
+            .and_then(|bit| (bit - 1).checked_shl(shift.into()))
+            .unwrap_or_default() as u32;
+        self.other_mode_h = (self.other_mode_h & !mask) | data;
+    }
+
+    pub fn set_other_mode_l(&mut self, shift: u8, data: u32) {
+        if shift == RENDER_MODE_SHIFT {
+            self.render_mode = Some(data);
+        }
+    }
+
+    pub fn set_other_modes(&mut self, high: u32, low: u32) {
+        self.other_mode_h = high & 0xFF_FFFF;
+        self.render_mode = Some(low);
+    }
+
+    pub fn start_layer_list(&mut self) {
+        self.render_mode = None;
+    }
+
+    pub fn material(&self, layer: u8) -> Option<CombinedMaterial> {
+        let combiner = match (self.other_mode_h >> CYCLE_TYPE_SHIFT) & 3 {
+            ONE_CYCLE => Some(Combiner::one_cycle(self.mux?)).filter(|c| !c.is_texture_and_shade()),
+            TWO_CYCLE => Some(Combiner::two_cycle(self.mux?)),
+            _ => None,
+        }?;
+        let used = |inputs: &[I], color| {
+            if combiner.uses(inputs) { color } else { [0; 4] }
+        };
+        Some(CombinedMaterial {
+            combiner,
+            environment: used(&[I::Environment, I::EnvironmentAlpha], self.environment),
+            primitive: used(&[I::Primitive, I::PrimitiveAlpha], self.primitive),
+            primitive_lod: if combiner.uses(&[I::PrimitiveLod]) {
+                self.primitive_lod
+            } else {
+                0
+            },
+            alpha: self
+                .render_mode
+                .map_or(AlphaMode::from_layer(layer), AlphaMode::from_render_mode),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_cycle_reads_the_other_texel() {
+        let fade = Combiner::two_cycle(0x15_FE04_5FFE_FFFE);
+        assert_eq!(
+            fade.cycles[0].color,
+            [I::Texel0, I::Environment, I::ShadeAlpha, I::Environment]
+        );
+        assert_eq!(
+            fade.cycles[1].color,
+            [I::Combined, I::Zero, I::Shade, I::Zero]
+        );
+        assert_eq!(fade.cycles[1].alpha, [I::Zero, I::Zero, I::Zero, I::One]);
+        assert!(!fade.uses(&[I::Texel1, I::Texel1Alpha]));
+
+        let late_texel = Combiner::two_cycle(0x12_FE24_F0FF_FFFE);
+        assert_eq!(
+            late_texel.cycles[1].color,
+            [I::Texel1, I::Combined, I::Shade, I::Zero]
+        );
+    }
+
+    #[test]
+    fn texture_times_shade_in_one_cycle_needs_no_material() {
+        let mut state = CombinerState {
+            mux: Some(0x12_7E24_FFFF_FBFD),
+            environment: [0x86, 0xC1, 0xCB, 0xFF],
+            ..CombinerState::default()
+        };
+        assert_eq!(state.material(1), None);
+        state.set_other_mode_h(20, 2, 0x10_0000);
+        state.mux = Some(0x15_FE04_5FFE_FFFE);
+        let material = state.material(4).unwrap();
+        assert_eq!(material.environment, [0x86, 0xC1, 0xCB, 0xFF]);
+        assert_eq!(material.primitive, [0; 4]);
+        assert_eq!(material.alpha, AlphaMode::Cutout);
+        state.set_other_mode_l(3, 0x0C19_2230);
+        assert_eq!(state.material(4).unwrap().alpha, AlphaMode::Opaque);
+        state.set_other_mode_l(3, 0x0050_4A50);
+        assert_eq!(state.material(4).unwrap().alpha, AlphaMode::Translucent);
+        state.set_other_mode_h(20, 2, 0);
+        state.mux = Some(0xFF_FFFF_FFFE_FB7D);
+        let flat = state.material(4).unwrap();
+        assert_eq!(
+            flat.combiner.cycles[0].color,
+            [I::Zero, I::Zero, I::Zero, I::Environment]
+        );
+        assert_eq!(flat.combiner.cycles[1], CombinerCycle::PASS);
+        assert_eq!(flat.environment, [0x86, 0xC1, 0xCB, 0xFF]);
+    }
+}

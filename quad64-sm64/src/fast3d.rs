@@ -1,3 +1,4 @@
+use crate::combiner::{CombinedMaterial, CombinerInput, CombinerState};
 use crate::geolayout::{GeoLayout, LevelContext, parse_geo_layout_partial};
 use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
@@ -15,6 +16,7 @@ const PER_AREA_BANK_MAGIC: u32 = 0x4BC9_189A;
 const SOLID_COMBINE: u64 = 0xFCFF_FFFF_FFFE_793C;
 const EMPTY_MATRIX: u64 = 0x0101_0101_0101_0101;
 const UV_UNITS_PER_TILE_UNIT: f32 = 8.0;
+const G_FOG: u32 = 0x10000;
 const G_LIGHTING: u32 = 0x20000;
 const G_TEXTURE_GEN: u32 = 0x40000;
 
@@ -30,6 +32,8 @@ const F3DEX3_SNAKE: u8 = 0x08;
 const SNAKE_LEFT: u8 = 1;
 const SNAKE_LAST: u8 = 0x80;
 const FAST3D_LIGHT_1: u8 = 0x86;
+const TILES: usize = 8;
+const TMEM_MASK: u16 = 0x1FF;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Microcode {
@@ -908,9 +912,19 @@ impl ModelTexture {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecondTexture {
+    pub texture: ModelTexture,
+    pub shifts: [i8; 2],
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     pub texture: ModelTexture,
+    #[serde(default)]
+    pub second_texture: Option<SecondTexture>,
+    #[serde(default)]
+    pub combined: Option<CombinedMaterial>,
     pub positions: Vec<[f32; 3]>,
     pub tex_coords: Vec<[f32; 2]>,
     pub colors: Vec<[f32; 4]>,
@@ -935,7 +949,9 @@ impl Fast3DModel {
     pub fn textures(&self) -> impl Iterator<Item = &ModelTexture> {
         self.meshes
             .iter()
-            .map(|m| &m.texture)
+            .flat_map(|m| {
+                std::iter::once(&m.texture).chain(m.second_texture.as_ref().map(|s| &s.texture))
+            })
             .filter(|t| t.address != 0)
     }
 
@@ -984,9 +1000,118 @@ struct TempMaterial {
     image: ImageFormat,
     image_part: Option<[u16; 2]>,
     palette: [u16; 256],
+    combiner: CombinerState,
+    tiles: [Tile; TILES],
+    loads: Vec<Load>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tile {
+    format: u8,
+    tmem: u16,
+    masks: [u8; 2],
+    shifts: [i8; 2],
+    wrap: [TextureWrap; 2],
+    size: [u16; 2],
+}
+
+impl Default for Tile {
+    fn default() -> Self {
+        Self {
+            format: 0,
+            tmem: 0,
+            masks: [0; 2],
+            shifts: [0; 2],
+            wrap: [TextureWrap::Repeat; 2],
+            size: [0; 2],
+        }
+    }
+}
+
+impl Tile {
+    fn set(&mut self, format: u8, line_tmem: u16, params: u32) {
+        let nibble = |shift: u32| (params >> shift) as u8 & 0xF;
+        let shift = |value: u8| match value {
+            0..=10 => value as i8,
+            _ => value as i8 - 16,
+        };
+        *self = Self {
+            format,
+            tmem: line_tmem & TMEM_MASK,
+            masks: [nibble(4), nibble(14)],
+            shifts: [shift(nibble(0)), shift(nibble(10))],
+            wrap: [nibble(8), nibble(18)].map(|flags| match flags & 3 {
+                3 => TextureWrap::ClampToEdge,
+                flag => TextureWrap::from_flag(flag),
+            }),
+            size: self.size,
+        };
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Load {
+    tmem: u16,
+    address: u32,
+    image: ImageFormat,
+    part: Option<[u16; 2]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CombinedKey {
+    material: CombinedMaterial,
+    tiles: Option<[(Tile, Load); 2]>,
+}
+
+impl TempMaterial {
+    fn record_load(&mut self, tile: u8) {
+        let Some(tile) = self.tiles.get(tile as usize) else {
+            return;
+        };
+        let load = Load {
+            tmem: tile.tmem,
+            address: self.seg_off,
+            image: self.image,
+            part: self.image_part,
+        };
+        self.loads.retain(|l| l.tmem != load.tmem);
+        self.loads.push(load);
+    }
+
+    fn loaded_tile(&self, index: usize) -> Option<(Tile, Load)> {
+        let tile = self.tiles[index];
+        let load = self.loads.iter().find(|l| l.tmem == tile.tmem)?;
+        (tile.size != [0; 2]).then_some((tile, *load))
+    }
+
+    fn combined(&self, layer: u8) -> Option<CombinedKey> {
+        let material = self.combiner.material(layer)?;
+        let uses_second = material
+            .combiner
+            .uses(&[CombinerInput::Texel1, CombinerInput::Texel1Alpha]);
+        let tiles = uses_second
+            .then(|| Some([self.loaded_tile(0)?, self.loaded_tile(1)?]))
+            .flatten();
+        Some(CombinedKey { material, tiles })
+    }
+
+    fn with_tile(&self, (tile, load): (Tile, Load)) -> Self {
+        Self {
+            w: tile.size[0],
+            h: tile.size[1],
+            seg_off: load.address,
+            format: tile.format,
+            wrap_s: tile.wrap[0],
+            wrap_t: tile.wrap[1],
+            masks: tile.masks,
+            image: load.image,
+            image_part: load.part,
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct ImageFormat {
     width: usize,
     texel_bits: usize,
@@ -1008,6 +1133,9 @@ impl Default for TempMaterial {
             image: ImageFormat::default(),
             image_part: None,
             palette: [0; 256],
+            combiner: CombinerState::default(),
+            tiles: [Tile::default(); TILES],
+            loads: Vec::new(),
         }
     }
 }
@@ -1037,6 +1165,8 @@ impl Fast3DState {
 
 #[derive(Debug, Clone, Default)]
 struct TempMesh {
+    combined: Option<CombinedKey>,
+    second_texture: Option<SecondTexture>,
     positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
@@ -1186,7 +1316,9 @@ impl ModelBuilder {
             Vertex {
                 length, address, ..
             } => {
-                self.switch_texture_status(banks, st, false, area);
+                if self.processing_texture {
+                    self.switch_texture_status(banks, st, false, area);
+                }
                 load_vertices(banks, st, 0, length as usize / 0x10, address, area)?;
             }
             IndexedVertex {
@@ -1194,7 +1326,9 @@ impl ModelBuilder {
                 first,
                 address,
             } => {
-                self.switch_texture_status(banks, st, false, area);
+                if self.processing_texture {
+                    self.switch_texture_status(banks, st, false, area);
+                }
                 load_vertices(banks, st, first as usize, count as usize, address, area)?;
             }
             GeometryMode { keep, set } => {
@@ -1260,9 +1394,19 @@ impl ModelBuilder {
                     *slot = u16::from_be_bytes([*hi, *lo]);
                 }
             }
-            SetTileSize { .. } => {
+            SetTileSize {
+                uls,
+                ult,
+                tile,
+                lrs,
+                lrt,
+            } => {
                 self.switch_texture_status(banks, st, true, area);
-                if let (Some((w, h)), SetTileSize { uls, ult, .. }) = (cmd.tile_size(), cmd.kind) {
+                if let Some(tile) = st.material.tiles.get_mut(tile as usize) {
+                    tile.size = [(uls, lrs), (ult, lrt)]
+                        .map(|(start, end)| (end >> 2).saturating_sub(start >> 2) + 1);
+                }
+                if let Some((w, h)) = cmd.tile_size() {
                     let [x, y] = match st.material.image_part {
                         Some(_) => [uls, ult].map(|start| start >> 2),
                         None => [0; 2],
@@ -1271,7 +1415,14 @@ impl ModelBuilder {
                     st.material.h = h.saturating_sub(y);
                 }
             }
-            SetTile { format, params, .. } => {
+            SetTile {
+                format,
+                line_tmem,
+                params,
+            } => {
+                if let Some(tile) = st.material.tiles.get_mut(raw[4] as usize) {
+                    tile.set(format, line_tmem, params);
+                }
                 if params != 0x0700_0000 {
                     if raw[4] == 0 {
                         st.material.format = format;
@@ -1291,7 +1442,24 @@ impl ModelBuilder {
                 fog.color = [rgba[0], rgba[1], rgba[2]];
                 fog.rom_locations.push(loc);
             }
-            SetCombine { .. } => {
+            SetOtherModeH {
+                shift,
+                length,
+                data,
+            } => st.material.combiner.set_other_mode_h(shift, length, data),
+            SetOtherModeL { shift, data, .. } => {
+                st.material.combiner.set_other_mode_l(shift, data);
+            }
+            RdpSetOtherMode { w0, w1 } => st.material.combiner.set_other_modes(w0, w1),
+            SetEnvColor { rgba } => st.material.combiner.environment = rgba,
+            SetPrimColor {
+                lod_fraction, rgba, ..
+            } => {
+                st.material.combiner.primitive = rgba;
+                st.material.combiner.primitive_lod = lod_fraction;
+            }
+            SetCombine { mux } => {
+                st.material.combiner.mux = Some(mux);
                 if u64::from_be_bytes(*raw) == SOLID_COMBINE {
                     st.material.seg_off = 0;
                     self.switch_texture_status(banks, st, true, area);
@@ -1310,11 +1478,19 @@ impl ModelBuilder {
                 };
                 st.material.image_part = None;
             }
-            LoadTile { uls, ult, lrs, .. } => {
+            LoadBlock { tile, .. } => st.material.record_load(tile),
+            LoadTile {
+                uls,
+                ult,
+                lrs,
+                tile,
+                ..
+            } => {
                 self.switch_texture_status(banks, st, true, area);
                 let has_whole_rows =
                     uls == 0 && usize::from(lrs >> 2) + 1 == st.material.image.width;
                 st.material.image_part = (!has_whole_rows || ult != 0).then_some([uls, ult]);
+                st.material.record_load(tile);
             }
             _ => {}
         }
@@ -1347,6 +1523,9 @@ impl ModelBuilder {
                 .ok_or_else(|| invalid(format!("triangle vertex index {i} out of range")))?;
         }
         let m = &st.material;
+        let is_combined = self
+            .current_material
+            .is_some_and(|i| self.meshes[i].combined.is_some());
         for v in verts {
             let pos = [v.x as f32, v.y as f32, v.z as f32];
             let [left, top] = m
@@ -1357,7 +1536,7 @@ impl ModelBuilder {
                 v.u as f32 * m.tex_scale[0] - left,
                 v.v as f32 * m.tex_scale[1] - top,
             ];
-            let color = if m.geometry_mode & G_LIGHTING != 0 {
+            let [r, g, b, _] = if m.geometry_mode & G_LIGHTING != 0 {
                 light_color(m.color)
             } else {
                 [
@@ -1367,7 +1546,12 @@ impl ModelBuilder {
                     1.0,
                 ]
             };
-            self.add_temp_vertex(pos, uv, color);
+            let alpha = if is_combined && m.geometry_mode & G_FOG == 0 {
+                v.a as f32 / 255.0
+            } else {
+                1.0
+            };
+            self.add_temp_vertex(pos, uv, [r, g, b, alpha]);
         }
         let layer = self.layer;
         if let Some(i) = self.current_material {
@@ -1390,12 +1574,10 @@ impl ModelBuilder {
         }
         let i = match self.current_material {
             Some(i) => i,
-            None => self.add_texture(ModelTexture::solid(
-                0xFFFF_FFFF,
-                0,
-                TextureWrap::Repeat,
-                TextureWrap::Repeat,
-            )),
+            None => self.add_mesh(
+                ModelTexture::solid(0xFFFF_FFFF, 0, TextureWrap::Repeat, TextureWrap::Repeat),
+                TempMesh::default(),
+            ),
         };
         let m = &mut self.meshes[i];
         m.positions.push(p);
@@ -1403,23 +1585,27 @@ impl ModelBuilder {
         m.colors.push(color);
     }
 
-    fn add_texture(&mut self, texture: ModelTexture) -> usize {
+    fn add_mesh(&mut self, texture: ModelTexture, mesh: TempMesh) -> usize {
         let i = self.textures.len();
         self.current_material = Some(i);
         self.textures.push(texture);
-        self.meshes.push(TempMesh::default());
+        self.meshes.push(mesh);
         i
     }
 
-    fn has_texture(&mut self, address: u32, image_part: Option<[u16; 2]>) -> bool {
-        let is_same = |t: &ModelTexture| t.address == address && t.image_part == image_part;
-        match self.textures.iter().position(is_same) {
-            Some(i) => {
-                self.current_material = Some(i);
-                true
-            }
-            None => false,
+    fn has_mesh(
+        &mut self,
+        address: u32,
+        image_part: Option<[u16; 2]>,
+        combined: Option<CombinedKey>,
+    ) -> bool {
+        let found = self.textures.iter().zip(&self.meshes).position(|(t, m)| {
+            t.address == address && t.image_part == image_part && m.combined == combined
+        });
+        if found.is_some() {
+            self.current_material = found;
         }
+        found.is_some()
     }
 
     fn switch_texture_status(
@@ -1429,19 +1615,42 @@ impl ModelBuilder {
         status: bool,
         area: Option<u8>,
     ) {
-        if self.processing_texture == status {
+        if status {
+            self.processing_texture = true;
             return;
         }
         let m = &st.material;
-        if !status && !self.has_texture(m.seg_off, m.image_part) {
-            let texture = if m.seg_off != 0 && m.w != 0 && m.h != 0 {
-                decode_material(banks, m, area)
-            } else {
-                ModelTexture::solid(m.color, m.seg_off, m.wrap_s, m.wrap_t)
-            };
-            self.add_texture(texture);
+        let combined = m.combined(self.layer);
+        let current = self.current_material.and_then(|i| self.meshes[i].combined);
+        if !self.processing_texture && combined == current {
+            return;
         }
-        self.processing_texture = status;
+        self.processing_texture = false;
+        let tiles = combined.and_then(|c| c.tiles);
+        let (address, part) = match tiles {
+            Some([(_, load), _]) => (load.address, load.part),
+            None => (m.seg_off, m.image_part),
+        };
+        if self.has_mesh(address, part, combined) {
+            return;
+        }
+        let texture = match tiles {
+            Some([first, _]) => decode_material(banks, &m.with_tile(first), area),
+            None if m.seg_off != 0 && m.w != 0 && m.h != 0 => decode_material(banks, m, area),
+            None => ModelTexture::solid(m.color, m.seg_off, m.wrap_s, m.wrap_t),
+        };
+        let second_texture = tiles.map(|[_, second]| SecondTexture {
+            texture: decode_material(banks, &m.with_tile(second), area),
+            shifts: second.0.shifts,
+        });
+        self.add_mesh(
+            texture,
+            TempMesh {
+                combined,
+                second_texture,
+                ..TempMesh::default()
+            },
+        );
     }
 
     pub fn build(self) -> Fast3DModel {
@@ -1557,6 +1766,8 @@ fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
     let mut seen: HashMap<[u32; 9], u32> = HashMap::new();
     let mut mesh = Mesh {
         texture,
+        second_texture: temp.second_texture,
+        combined: temp.combined.map(|c| c.material),
         positions: Vec::new(),
         tex_coords: Vec::new(),
         colors: Vec::new(),
@@ -1629,6 +1840,7 @@ pub fn build_geo_model(
         builder.scale = d.scale_factor();
         builder.transform = d.transform;
         builder.layer = d.layer;
+        state.material.combiner.start_layer_list();
         let dl = parse_display_list(banks, d.address, layout.area);
         let material = d
             .material

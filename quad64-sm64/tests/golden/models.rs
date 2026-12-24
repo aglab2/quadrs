@@ -1,8 +1,8 @@
 use crate::format::{Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
 use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{
-    GeoLayoutNode, GeoSource, LevelModel, Mesh, ModelSource, RomDescriptor, SegmentBanks,
-    parse_level_geo_layouts, parse_level_models,
+    CombinerTerms, GeoLayoutNode, GeoSource, LevelModel, Mesh, ModelSource, RomDescriptor,
+    SegmentBanks, parse_level_geo_layouts, parse_level_models,
 };
 
 const DETAILED_LEVEL: u16 = 0x09;
@@ -94,6 +94,27 @@ fn geometry(mesh: &Mesh) -> Vec<u8> {
         .collect()
 }
 
+fn terms([a, b, c, d]: CombinerTerms) -> String {
+    format!("({a:?} - {b:?}) * {c:?} + {d:?}")
+}
+
+fn combined_row(id: String, mesh: &Mesh) -> Option<String> {
+    let material = mesh.combined.as_ref()?;
+    let second = mesh.second_texture.as_ref();
+    let cycles = material.combiner.cycles;
+    Some(row! {
+        "id": id,
+        "colors": cycles.map(|c| terms(c.color)),
+        "alphas": cycles.map(|c| terms(c.alpha)),
+        "environment": hex(&material.environment),
+        "primitive": hex(&material.primitive),
+        "primitive_lod": material.primitive_lod,
+        "alpha_mode": format!("{:?}", material.alpha),
+        "second_texture": second.map(|s| hex8(s.texture.address)),
+        "second_texture_sha1": second.map(|s| sha1_hex(&s.texture.rgba)),
+    })
+}
+
 fn model_row(id: String, lm: &LevelModel) -> String {
     let commands: Vec<String> = lm
         .display_lists
@@ -124,7 +145,7 @@ fn model_row(id: String, lm: &LevelModel) -> String {
 pub fn models(rom: &[u8]) -> Sections {
     let rom = RomDescriptor::from_bytes(rom.to_vec())?;
     let mut banks = SegmentBanks::for_rom(&rom)?;
-    let (mut models, mut meshes) = (Rows::new(), Rows::new());
+    let (mut models, mut meshes, mut combined) = (Rows::new(), Rows::new(), Rows::new());
     for id in RETAIL_LEVELS {
         banks.clear_level();
         for (n, lm) in parse_level_models(&rom.data, &mut banks, id)?
@@ -133,6 +154,7 @@ pub fn models(rom: &[u8]) -> Sections {
         {
             let key = format!("{id:02X}:{n:03}");
             for (i, m) in lm.model.meshes.iter().enumerate() {
+                combined.extend(combined_row(format!("{key}:{i:03}"), m));
                 let t = &m.texture;
                 let wrap = [t.wrap_s, t.wrap_t].map(|w| format!("{:04X}", w.gl_enum()));
                 meshes.push(row! {
@@ -149,5 +171,9 @@ pub fn models(rom: &[u8]) -> Sections {
             models.push(model_row(key, lm));
         }
     }
-    Ok(vec![("models", models), ("meshes", meshes)])
+    Ok(vec![
+        ("models", models),
+        ("meshes", meshes),
+        ("combined_meshes", combined),
+    ])
 }

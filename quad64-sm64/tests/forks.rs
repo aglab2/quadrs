@@ -1,8 +1,8 @@
 use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
-    BehaviorNames, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
-    GeoSource, LevelFormat, LevelInfo, LevelObject, LoadedLevel, Microcode, MusicLayout,
-    ObjectKind, RomFormat, RomSession, TextureCategory,
+    AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
+    Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LevelFormat, LevelInfo, LevelObject,
+    LoadedLevel, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession, TextureCategory,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -654,4 +654,51 @@ forks! {
         placed_behaviors_without_names: 353,
         levels_with_matching_collision: &[0x09, 0x12],
     };
+}
+
+#[test]
+fn combiners_that_fade_into_a_color_or_a_second_texture_are_read() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../_testing/EFTJDE.z64");
+    if !std::path::Path::new(path).exists() {
+        eprintln!("skipping: no {path}");
+        return;
+    }
+    const SKY: [u8; 4] = [0x86, 0xC1, 0xCB, 0xFF];
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(0x09).unwrap();
+    let level = session.level().unwrap();
+    let meshes = |area| &level.area_model(area).unwrap().model.meshes;
+    let with_first_cycle = |area, color: CombinerTerms| {
+        meshes(area)
+            .iter()
+            .filter(|m| {
+                m.combined
+                    .is_some_and(|c| c.combiner.cycles[0].color == color)
+            })
+            .collect::<Vec<_>>()
+    };
+    use CombinerInput as I;
+
+    let floor = with_first_cycle(1, [I::Zero, I::Zero, I::Zero, I::Environment]);
+    assert_eq!(floor.len(), 1);
+    assert_eq!(floor[0].combined.unwrap().environment, SKY);
+
+    let cliffs = with_first_cycle(
+        1,
+        [I::Texel0, I::Environment, I::ShadeAlpha, I::Environment],
+    );
+    assert_eq!(cliffs.len(), 4);
+    for cliff in cliffs {
+        let material = cliff.combined.unwrap();
+        assert_eq!(material.environment, SKY);
+        assert_eq!(material.alpha, AlphaMode::Opaque);
+        let has_alpha = |alpha: f32| cliff.colors.iter().any(|c| c[3] == alpha);
+        assert!(has_alpha(0.0) && has_alpha(1.0));
+    }
+
+    let blended = with_first_cycle(2, [I::Texel0, I::Texel1, I::ShadeAlpha, I::Texel1]);
+    assert_eq!(blended.len(), 1);
+    assert_eq!(blended[0].texture.address, 0x0701_A1C0);
+    let second = blended[0].second_texture.as_ref().unwrap();
+    assert_eq!(second.texture.address, 0x0701_99B8);
 }

@@ -1,6 +1,7 @@
 pub mod assembly;
 pub mod behavior;
 pub mod collision;
+mod combiner;
 pub mod combos;
 pub mod compression;
 mod courses;
@@ -32,6 +33,9 @@ pub use behavior::{
     BehaviorScript, behavior_field_offset, parse_behavior_script,
 };
 pub use collision::{CollisionMap, CollisionTriangles};
+pub use combiner::{
+    AlphaMode, CombinedMaterial, Combiner, CombinerCycle, CombinerInput, CombinerTerms,
+};
 pub use combos::{
     BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
     UNDEFINED_BEHAVIOR, behavior_names_file_name, object_combos_file_name, undefined_combo_name,
@@ -54,8 +58,8 @@ pub use fast3d::{
     DISPLAY_LIST_MODEL_LAYER, DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd,
     Fast3DModel, Fast3DNode, Fast3DState, Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS,
     MAX_DISPLAY_LIST_DEPTH, Mesh, Microcode, ModelBuilder, ModelDisplayList, ModelSource,
-    ModelTexture, TextureReference, TextureWrap, build_display_list_model, build_geo_model,
-    parse_display_list, parse_level_models,
+    ModelTexture, SecondTexture, TextureReference, TextureWrap, build_display_list_model,
+    build_geo_model, parse_display_list, parse_level_models,
 };
 pub use geolayout::{
     GeoCommand, GeoCommandKind, GeoDisplayList, GeoFormat, GeoHandler, GeoLayout, GeoLayoutNode,

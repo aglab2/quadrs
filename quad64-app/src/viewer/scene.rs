@@ -1,7 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use quad64_sm64::{
-    CollisionMap, Fast3DModel, LoadedLevel, Mesh, ModelSource, ModelTexture, TextureWrap,
+    AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, LoadedLevel, Mesh, ModelSource,
+    ModelTexture, TextureWrap,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,12 +25,53 @@ pub struct SceneTexture {
     pub wrap: [TextureWrap; 2],
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct SceneMaterial {
+    pub cycles: [[u32; 4]; 4],
+    pub environment: [f32; 4],
+    pub primitive: [f32; 4],
+    pub second_uv_scale: [f32; 2],
+    pub primitive_lod: f32,
+    pub mode: u32,
+}
+
+impl SceneMaterial {
+    const OPAQUE: u32 = 1;
+    const CUTOUT: u32 = 2;
+    const TRANSLUCENT: u32 = 3;
+
+    fn new(material: &CombinedMaterial, second_uv_scale: [f32; 2]) -> Self {
+        let color = |c: [u8; 4]| c.map(|v| f32::from(v) / 255.0);
+        let [first, second] = material.combiner.cycles;
+        Self {
+            cycles: [first.color, first.alpha, second.color, second.alpha]
+                .map(|terms| terms.map(|input| input as u32)),
+            environment: color(material.environment),
+            primitive: color(material.primitive),
+            second_uv_scale,
+            primitive_lod: f32::from(material.primitive_lod) / 256.0,
+            mode: match material.alpha {
+                AlphaMode::Opaque => Self::OPAQUE,
+                AlphaMode::Cutout => Self::CUTOUT,
+                AlphaMode::Translucent => Self::TRANSLUCENT,
+            },
+        }
+    }
+
+    pub fn is_translucent(&self) -> bool {
+        self.mode == Self::TRANSLUCENT
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneMesh {
     pub vertices: Vec<Vertex>,
     pub triangles: Vec<u32>,
     pub edges: Vec<u32>,
     pub texture: Option<SceneTexture>,
+    pub second_texture: Option<SceneTexture>,
+    pub material: SceneMaterial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,6 +157,13 @@ impl SceneMesh {
         let shown = shown_size(&mesh.texture);
         let stored = [mesh.texture.width, mesh.texture.height];
         let uv_scale = [0, 1].map(|i| stored[i] as f32 / shown[i].max(1) as f32);
+        let second_uv_scale = mesh.second_texture.as_ref().map_or([1.0; 2], |second| {
+            let second_shown = shown_size(&second.texture);
+            [0, 1].map(|i| {
+                let shift = 2f32.powi(-i32::from(second.shifts[i]));
+                shown[i] as f32 / second_shown[i].max(1) as f32 * shift
+            })
+        });
         let vertices = mesh
             .positions
             .iter()
@@ -131,6 +180,15 @@ impl SceneMesh {
             edges: edges(&mesh.indices),
             triangles: mesh.indices.clone(),
             texture: texture(&mesh.texture),
+            second_texture: mesh
+                .second_texture
+                .as_ref()
+                .and_then(|second| texture(&second.texture)),
+            material: mesh
+                .combined
+                .as_ref()
+                .map(|m| SceneMaterial::new(m, second_uv_scale))
+                .unwrap_or_default(),
         }
     }
 }
@@ -164,7 +222,7 @@ impl SceneModel {
                 .collect(),
             edges: edges(&triangles),
             triangles,
-            texture: None,
+            ..SceneMesh::default()
         };
         let count = map.vertices.len();
         let mut vertices = Vec::new();
@@ -205,7 +263,7 @@ impl SceneModel {
                 edges: edges(&triangles),
                 vertices,
                 triangles,
-                texture: None,
+                ..SceneMesh::default()
             }],
             outline: Some(outline),
         }
@@ -300,6 +358,8 @@ mod tests {
                 wrap_s: wrap,
                 wrap_t: TextureWrap::Repeat,
             },
+            second_texture: None,
+            combined: None,
             positions: vec![[0.0; 3]],
             tex_coords: vec![[2.5, 1.0]],
             colors: vec![[1.0; 4]],

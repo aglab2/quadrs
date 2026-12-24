@@ -43,7 +43,8 @@ struct GpuMesh {
     triangle_indices: u32,
     edges: wgpu::Buffer,
     edge_indices: u32,
-    texture: wgpu::BindGroup,
+    material: wgpu::BindGroup,
+    is_translucent: bool,
 }
 
 struct GpuModel {
@@ -260,6 +261,32 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
@@ -292,7 +319,7 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         texture: Option<&SceneTexture>,
-    ) -> wgpu::BindGroup {
+    ) -> (wgpu::TextureView, wgpu::Sampler) {
         let limit = device.limits().max_texture_dimension_2d;
         let texture = texture.filter(|t| t.width <= limit && t.height <= limit);
         let (width, height, rgba, wrap) = texture
@@ -328,21 +355,40 @@ impl Renderer {
                 ..Default::default()
             })
         });
+        (gpu.create_view(&Default::default()), sampler.clone())
+    }
+
+    fn material(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &SceneMesh,
+    ) -> wgpu::BindGroup {
+        let first = self.texture(device, queue, mesh.texture.as_ref());
+        let second = match &mesh.second_texture {
+            Some(texture) => self.texture(device, queue, Some(texture)),
+            None => first.clone(),
+        };
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("viewer material"),
+            contents: bytemuck::bytes_of(&mesh.material),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let resources = [
+            wgpu::BindingResource::TextureView(&first.0),
+            wgpu::BindingResource::Sampler(&first.1),
+            wgpu::BindingResource::TextureView(&second.0),
+            wgpu::BindingResource::Sampler(&second.1),
+            uniform.as_entire_binding(),
+        ];
+        let entries: Vec<_> = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viewer surface"),
+            label: Some("viewer material"),
             layout: &self.texture_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &gpu.create_view(&Default::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
+            entries: &entries,
         })
     }
 
@@ -364,7 +410,8 @@ impl Renderer {
             triangle_indices: mesh.triangles.len() as u32,
             edges: indices(&mesh.edges),
             edge_indices: mesh.edges.len() as u32,
-            texture: self.texture(device, queue, mesh.texture.as_ref()),
+            material: self.material(device, queue, mesh),
+            is_translucent: mesh.material.is_translucent(),
         }
     }
 
@@ -475,15 +522,19 @@ impl Renderer {
                 (false, true) => &self.pipelines.culled,
                 (false, false) => &self.pipelines.solid,
             });
-            for (i, draw) in frame.draws.iter().enumerate() {
-                let i = i as u32;
-                for mesh in models.get(draw.model).map_or(&[][..], |m| &m.meshes) {
+            let passes = [false, true].into_iter().flat_map(|translucent| {
+                let draws = (0..).zip(&frame.draws);
+                draws.map(move |(i, draw)| (translucent, i, draw))
+            });
+            for (translucent, i, draw) in passes {
+                let meshes = models.get(draw.model).map_or(&[][..], |m| &m.meshes);
+                for mesh in meshes.iter().filter(|m| m.is_translucent == translucent) {
                     let (indices, count) = if frame.wireframe {
                         (&mesh.edges, mesh.edge_indices)
                     } else {
                         (&mesh.triangles, mesh.triangle_indices)
                     };
-                    pass.set_bind_group(1, &mesh.texture, &[]);
+                    pass.set_bind_group(1, &mesh.material, &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..count, 0, i..i + 1);
