@@ -3,11 +3,8 @@ use crate::behavior::BehaviorCommandKind;
 use crate::collision::CollisionTriangles;
 use crate::commands::CommandTable;
 use crate::decomp::ForkFormat;
-use crate::descriptions::{
-    UNKNOWN, decomp_level_text, describe_decomp_geo_command, describe_fork_geo_command,
-    group_command_bytes_losslessly,
-};
-use crate::geolayout::{GeoCommand, GeoCommandKind};
+use crate::descriptions::{UNKNOWN, decomp_level_text, group_command_bytes_losslessly};
+use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
@@ -43,7 +40,6 @@ impl HackerSm64 {
     fn commands(&self, kind: ScriptKind) -> Option<&CommandTable> {
         match kind {
             ScriptKind::LevelScript => Some(&self.format.level),
-            ScriptKind::GeoLayout => Some(&self.format.geo.commands),
             ScriptKind::Behavior => Some(&self.format.behavior.commands),
             _ => None,
         }
@@ -56,8 +52,12 @@ impl Dialect for HackerSm64 {
     }
 
     fn standard_opcode(&self, kind: ScriptKind, opcode: u8) -> Option<u8> {
-        self.commands(kind)
-            .map_or(Some(opcode), |c| c.standard_opcode(opcode))
+        match kind {
+            ScriptKind::GeoLayout => self.format.geo.vanilla_opcode(opcode),
+            _ => self
+                .commands(kind)
+                .map_or(Some(opcode), |c| c.standard_opcode(opcode)),
+        }
     }
 
     fn unknown_command_text(&self, kind: ScriptKind, opcode: u8) -> String {
@@ -81,20 +81,8 @@ impl Dialect for HackerSm64 {
         decomp_level_text(bytes)
     }
 
-    fn geo_command_length(&self, bytes: &[u8]) -> usize {
-        self.format.geo.command_length(bytes)
-    }
-
-    fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand> {
-        GeoCommand::parse_decomp(bytes, &self.format.geo)
-    }
-
-    fn describe_geo_command(&self, command: &GeoCommand) -> String {
-        match self.format.geo.to_standard(command.raw()) {
-            Some(standard) => describe_fork_geo_command(command, standard[0])
-                .unwrap_or_else(|| describe_decomp_geo_command(&standard)),
-            None => self.unknown_command_text(ScriptKind::GeoLayout, command.opcode()),
-        }
+    fn geo_format(&self) -> &GeoFormat {
+        &self.format.geo
     }
 
     fn geo_branch_ends(

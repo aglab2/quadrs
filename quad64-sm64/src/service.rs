@@ -421,7 +421,7 @@ impl ScriptDump {
     pub fn from_geo_layout(layout: &GeoLayout, dialect: &dyn Dialect) -> Self {
         let kind = ScriptKind::GeoLayout;
         let entries = layout.flatten().into_iter().map(|n| {
-            let description = dialect.describe_geo_command(&n.command);
+            let description = dialect.geo_format().describe(&n.command);
             let address = (n.seg_address, n.rom_address);
             DumpEntry::new(
                 kind,

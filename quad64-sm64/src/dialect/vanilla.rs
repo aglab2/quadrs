@@ -1,8 +1,8 @@
 use super::{Dialect, DisplayListKey, SkyTilePosition};
 use crate::behavior::{BehaviorCommandKind, behavior_command_length, decode_behavior_command};
 use crate::collision::CollisionTriangles;
-use crate::descriptions::{describe_geo_command, format_command_bytes};
-use crate::geolayout::{GeoCommand, GeoCommandKind, geo_command_length};
+use crate::descriptions::format_command_bytes;
+use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{SpecialPreset, collision_surfaces, collision_triangle_len};
 use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
@@ -34,16 +34,8 @@ impl Dialect for Vanilla {
         None
     }
 
-    fn geo_command_length(&self, bytes: &[u8]) -> usize {
-        geo_command_length(bytes[0])
-    }
-
-    fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand> {
-        GeoCommand::parse(bytes)
-    }
-
-    fn describe_geo_command(&self, command: &GeoCommand) -> String {
-        describe_geo_command(command.raw())
+    fn geo_format(&self) -> &GeoFormat {
+        GeoFormat::vanilla()
     }
 
     fn geo_branch_ends(

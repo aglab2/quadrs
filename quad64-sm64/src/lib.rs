@@ -44,9 +44,7 @@ pub use compression::rnc::{Rnc1, Rnc2, decode_rnc1, decode_rnc2};
 pub use compression::yay0::{Yay0, decode_yay0};
 pub use compression::{COMPRESSORS, Compressor, compressor_names, find_compressor};
 pub use decomp::{DecompLayout, EngineSegment, ForkFormat};
-pub use descriptions::{
-    LevelScriptDescriber, describe_fast3d_command, describe_geo_command, format_command_bytes,
-};
+pub use descriptions::{LevelScriptDescriber, describe_fast3d_command, format_command_bytes};
 pub use dialect::{Dialect, HackerSm64, Vanilla};
 pub use dump_objects::{DumpObject, DumpObjectSort, compare_names};
 pub use editing::PresetChoice;
@@ -58,9 +56,9 @@ pub use fast3d::{
     parse_display_list, parse_level_models,
 };
 pub use geolayout::{
-    BillboardFormat, GeoCommand, GeoCommandKind, GeoDisplayList, GeoFormat, GeoLayout,
-    GeoLayoutNode, GeoSource, LevelGeoLayout, geo_command_length, parse_geo_layout,
-    parse_geo_layout_partial, parse_level_geo_layouts,
+    GeoCommand, GeoCommandKind, GeoDisplayList, GeoFormat, GeoHandler, GeoLayout, GeoLayoutNode,
+    GeoParser, GeoSource, LevelGeoLayout, parse_geo_layout, parse_geo_layout_partial,
+    parse_level_geo_layouts,
 };
 pub use level::{
     Area, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject, Object3D, ObjectData,

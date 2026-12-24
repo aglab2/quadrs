@@ -1,7 +1,7 @@
 use quad64_sm64::{
-    BillboardFormat, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
-    GeoSource, LEVEL_IDS, LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat, RomSession,
-    TextureCategory, levelscript::standard_level_commands,
+    CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LEVEL_IDS,
+    LevelObject, LoadedLevel, Microcode, ObjectKind, RomFormat, RomSession, TextureCategory,
+    levelscript::standard_level_commands,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ const GEO_COMMANDS_WITHOUT_ADVANCE: [&str; 4] = ["branch_and_link", "end", "bran
 const UNNAMED_GEO_COMMANDS: [u8; 3] = [0x09, 0x0F, 0x1C];
 
 struct Format {
-    billboard: BillboardFormat,
+    billboard_length: usize,
     has_packed_addresses: bool,
     has_handler_names: bool,
 }
@@ -39,7 +39,7 @@ struct Fork {
 
 const fn format(has_packed_addresses: bool) -> Format {
     Format {
-        billboard: BillboardFormat::Short,
+        billboard_length: 0x08,
         has_packed_addresses,
         has_handler_names: true,
     }
@@ -71,14 +71,14 @@ fn source_handlers(rom: &str, file: &str, table: &str, prefix: &str) -> Vec<Stri
 
 fn check_format(fork: &Fork, format: &ForkFormat) {
     let want = &fork.format;
-    assert_eq!(format.geo.billboard, want.billboard);
+    assert_eq!(format.geo.command_length(&[0x14, 0]), want.billboard_length);
     let geo = source_handlers(
         fork.rom,
         "geo_layout.c",
         "GeoLayoutJumpTable",
         "geo_layout_cmd_",
     );
-    assert!(format.geo.commands.names().eq(&geo));
+    assert!(format.geo.commands.iter().map(|c| &c.name).eq(&geo));
     assert_eq!(
         format.behavior.has_packed_addresses,
         want.has_packed_addresses
@@ -122,13 +122,13 @@ fn without_static_names(rom: &[u8]) -> Vec<u8> {
 
 fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
     let ForkFormat { geo, behavior, .. } = format;
-    let geo_names: Vec<&str> = geo.commands.names().collect();
-    for (opcode, name) in geo_names.iter().enumerate() {
-        let is_known = geo.commands.standard_opcode(opcode as u8).is_some();
-        assert!(is_known, "{}: {name}", fork.rom);
+    for command in &geo.commands {
+        assert!(command.parser.is_some(), "{}: {}", fork.rom, command.name);
     }
-    let unread: Vec<&str> = std::iter::zip(&geo_names, &geo.advances)
-        .filter_map(|(name, advances)| advances.is_empty().then_some(*name))
+    let unread: Vec<&str> = geo
+        .commands
+        .iter()
+        .filter_map(|c| c.advances.is_empty().then_some(c.name.as_str()))
         .collect();
     assert_eq!(unread, GEO_COMMANDS_WITHOUT_ADVANCE, "{}", fork.rom);
 
@@ -357,7 +357,7 @@ forks! {
     hackersm64_parses: Fork {
         rom: "HackerSM64/build/us_n64/sm64.z64",
         format: Format {
-            billboard: BillboardFormat::Long,
+            billboard_length: 0x10,
             has_packed_addresses: true,
             has_handler_names: true,
         },

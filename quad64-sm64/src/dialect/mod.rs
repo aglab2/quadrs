@@ -7,7 +7,7 @@ pub use vanilla::Vanilla;
 use crate::behavior::BehaviorCommandKind;
 use crate::collision::CollisionTriangles;
 use crate::descriptions::UNKNOWN;
-use crate::geolayout::{GeoCommand, GeoCommandKind};
+use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::SpecialPreset;
 use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
@@ -28,8 +28,11 @@ pub struct SkyTilePosition {
 
 pub trait Dialect: Debug + Sync {
     fn model_id(&self, model: u16) -> u16;
-    fn standard_opcode(&self, _kind: ScriptKind, opcode: u8) -> Option<u8> {
-        Some(opcode)
+    fn standard_opcode(&self, kind: ScriptKind, opcode: u8) -> Option<u8> {
+        match kind {
+            ScriptKind::GeoLayout => self.geo_format().vanilla_opcode(opcode),
+            _ => Some(opcode),
+        }
     }
     fn unknown_command_text(&self, _kind: ScriptKind, _opcode: u8) -> String {
         UNKNOWN.into()
@@ -39,9 +42,7 @@ pub trait Dialect: Debug + Sync {
     fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand>;
     fn level_command_text(&self, bytes: &[u8]) -> Option<String>;
 
-    fn geo_command_length(&self, bytes: &[u8]) -> usize;
-    fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand>;
-    fn describe_geo_command(&self, command: &GeoCommand) -> String;
+    fn geo_format(&self) -> &GeoFormat;
     fn geo_branch_ends(
         &self,
         store_return: u8,

@@ -1,6 +1,6 @@
 use crate::dialect::Dialect;
 use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
-use crate::geolayout::{COIN, CULL, GeoCommand, GeoCommandKind, NODE_CULL, compact_layout};
+use crate::geolayout::{GeoCommand, GeoCommandKind, compact_layout};
 use crate::levelscript::{
     LEVEL_CONFIG, OBJECT_IN_NONSTOP_MODE, OBJECT_OUTSIDE_NONSTOP_MODE, PUPPYLIGHT_ENVIRONMENT,
     PUPPYLIGHT_NODE,
@@ -369,18 +369,8 @@ pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
     })
 }
 
-pub fn describe_geo_command(command: &[u8]) -> String {
-    geo_text(command).unwrap_or_else(|| UNKNOWN.into())
-}
-
-pub(crate) fn describe_fork_geo_command(
-    command: &GeoCommand,
-    standard_opcode: u8,
-) -> Option<String> {
+pub(crate) fn custom_geo_text(command: &GeoCommand) -> Option<String> {
     use GeoCommandKind as K;
-    if standard_opcode <= COIN {
-        return None;
-    }
     let text = match &command.kind {
         K::LevelTransform { .. } => {
             let transform = command.kind.transform();
@@ -396,6 +386,13 @@ pub(crate) fn describe_fork_geo_command(
             translation: [x, y, z],
             ..
         } => format!("Translate by ({x},{y},{z})"),
+        K::Coin { layer, front, back } => {
+            format!("Draw coin with display lists 0x{front:08X} and 0x{back:08X} in layer {layer}")
+        }
+        K::CullingBox { x, y, z } => format!(
+            "Cull outside the box ({},{},{}) to ({},{},{})",
+            x[0], y[0], z[0], x[1], y[1], z[1]
+        ),
         K::BatchSet { .. } => "Draw batches".into(),
         K::BatchDisplayList {
             layer,
@@ -418,13 +415,11 @@ pub(crate) fn describe_fork_geo_command(
     })
 }
 
-pub fn describe_decomp_geo_command(command: &[u8]) -> String {
-    decomp_geo_text(command)
-        .or_else(|| geo_text(command))
-        .unwrap_or_else(|| UNKNOWN.into())
+pub(crate) fn hackersm64_geo_text(command: &[u8]) -> Option<String> {
+    changed_geo_text(command).or_else(|| geo_text(command))
 }
 
-fn decomp_geo_text(c: &[u8]) -> Option<String> {
+fn changed_geo_text(c: &[u8]) -> Option<String> {
     let opcode = byte(c, 0)?;
     let vec3 = |o| {
         Some(format!(
@@ -467,19 +462,6 @@ fn decomp_geo_text(c: &[u8]) -> Option<String> {
             "Billboard model offset by {}",
             vec3(if c.len() < 0x10 { 2 } else { 4 })?
         ),
-        COIN => format!(
-            "Draw coin with display lists 0x{:08X} and 0x{:08X} in layer {}",
-            word(c, 4)?,
-            word(c, 8)?,
-            byte(c, 1)?
-        ),
-        NODE_CULL | CULL => format!(
-            "Cull outside the box {} to ({},{},{})",
-            format_args!("({},{},{})", short(c, 4)?, short(c, 8)?, short(c, 12)?),
-            short(c, 6)?,
-            short(c, 10)?,
-            short(c, 14)?
-        ),
         0x1B => format!("Copy view {}", half(c, 2)?),
         0x1C => format!(
             "Draw held object offset by {}, calls ASM function 0x{:08X}",
@@ -501,7 +483,7 @@ fn decomp_geo_text(c: &[u8]) -> Option<String> {
     })
 }
 
-fn geo_text(c: &[u8]) -> Option<String> {
+pub(crate) fn geo_text(c: &[u8]) -> Option<String> {
     let fixed = |s: &str| Some(s.to_string());
     let doubled = |o| half(c, o).map(|v| v.wrapping_mul(2) as i16);
     match byte(c, 0)? {
@@ -984,8 +966,8 @@ mod tests {
                     }),
                 )
                 .describe(&bytes);
-                describe_decomp_geo_command(&bytes);
-                describe_geo_command(&bytes);
+                hackersm64_geo_text(&bytes);
+                geo_text(&bytes);
                 describe_fast3d_command(&bytes);
                 for kind in [
                     ScriptKind::LevelScript,
