@@ -2241,8 +2241,8 @@ mod tests {
     #[test]
     fn partial_textures_are_cut_out_of_the_image() {
         let mut data = vec![0; 8 * 8 * 2];
-        for (i, texel) in data.chunks_exact_mut(2).enumerate() {
-            texel.copy_from_slice(&(((i as u16) << 1) | 1).to_be_bytes());
+        for (i, texel) in data.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *texel = (((i as u16) << 1) | 1).to_be_bytes();
         }
         let banks = banks_with(0x07, 0, data);
         let material = TempMaterial {
