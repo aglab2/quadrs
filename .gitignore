@@ -4,6 +4,6 @@
 /*.v64
 /*.n64
 /*.z64
-/ROMs
-/HackerSM64
+/ROMs/*
+!/ROMs/golden
 /decomp-variants

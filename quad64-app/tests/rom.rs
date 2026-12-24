@@ -4,6 +4,7 @@ use common::{Harness, fixture};
 use quad64_app::panels::top_bar::summary_text;
 use quad64_app::{AppState, AreaSummary, MenuAction};
 use quad64_sm64::{RomFormat, RomRegion};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn golden(name: &str) -> String {
@@ -15,45 +16,37 @@ fn golden(name: &str) -> String {
 }
 
 fn expected_summaries() -> Vec<AreaSummary> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ROMs/golden/us.json");
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let records = |section: &str| golden[section].as_array().unwrap().clone();
+    let key = |record: &Value| {
+        let mut parts = record["id"].as_str().unwrap().split(':');
+        let mut hex = || u16::from_str_radix(parts.next().unwrap(), 16).unwrap();
+        (hex(), hex() as u8)
+    };
     let mut warps: BTreeMap<(u16, u8), usize> = BTreeMap::new();
-    for line in golden("warps").lines() {
-        let key = line.split('\t').next().unwrap();
-        let parts: Vec<&str> = key.split(':').collect();
-        if let [level, area, item] = parts[..]
-            && item.len() == 3
-            && matches!(&item[..1], "W" | "P" | "I")
-        {
-            let k = (
-                u16::from_str_radix(level, 16).unwrap(),
-                u8::from_str_radix(area, 16).unwrap(),
-            );
-            *warps.entry(k).or_default() += 1;
-        }
+    for warp in records("warps") {
+        *warps.entry(key(&warp)).or_default() += 1;
     }
-    golden("objects")
-        .lines()
-        .filter_map(|line| {
-            let cols: Vec<&str> = line.split('\t').collect();
-            let (level, index) = cols[0].split_once(':')?;
-            if level == "MP" || index.contains(':') || cols.len() != 6 {
-                return None;
-            }
-            let level_id = u16::from_str_radix(level, 16).unwrap();
-            let area_id = u8::from_str_radix(cols[1], 16).unwrap();
-            Some(AreaSummary {
+    records("areas")
+        .iter()
+        .map(|area| {
+            let (level_id, area_id) = key(area);
+            let count = |field: &str| area[field].as_u64().unwrap() as usize;
+            AreaSummary {
                 level_id,
                 area_id,
-                regular_objects: cols[3].parse().unwrap(),
-                macro_objects: cols[4].parse().unwrap(),
-                special_objects: cols[5].parse().unwrap(),
+                regular_objects: count("regular"),
+                macro_objects: count("macro"),
+                special_objects: count("special"),
                 warps: warps.get(&(level_id, area_id)).copied().unwrap_or(0),
-            })
+            }
         })
         .collect()
 }
 
 #[test]
-fn app_state_area_summaries_match_csharp_goldens() {
+fn app_state_area_summaries_match_goldens() {
     let Some(rom) = fixture() else { return };
     let mut state = AppState::new();
     assert!(state.open_rom(&rom));

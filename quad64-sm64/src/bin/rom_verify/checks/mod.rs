@@ -22,14 +22,12 @@ mod identity;
 mod levelscript;
 mod mio0;
 mod mutation;
-mod objects;
 mod regression;
 mod rominfo;
 mod segments;
 mod service;
 mod texture;
 mod textures;
-mod warps;
 
 type Check = (&'static str, fn(&mut Ctx));
 
@@ -39,8 +37,6 @@ pub const CHECKS: &[Check] = &[
     ("levelscript", levelscript::run),
     ("texture", texture::run),
     ("segments", segments::run),
-    ("warps", warps::run),
-    ("objects", objects::run),
     ("behavior", behavior::run),
     ("geolayout", geolayout::run),
     ("mutation", mutation::run),

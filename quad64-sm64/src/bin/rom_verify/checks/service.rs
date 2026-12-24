@@ -1,12 +1,12 @@
 //! Service seam: RomSession end-to-end (open -> metadata -> load level/area -> list objects/warps ->
 //! script dumps -> textures -> edit -> save/save-as -> reopen) vs golden data from the ORIGINAL C# code
-//! (objects, warps, levelscript, geolayout, fast3d, behavior, texture, mutation .tsv) and public ROM facts.
+//! (levelscript, geolayout, fast3d, behavior, texture, mutation .tsv) and public ROM facts.
 
 use super::mutation::{mutate_placed, mutate_regular};
 use crate::ctx::{Ctx, sha1_hex};
 use quad64_sm64::{
     GeoSource, LevelObject, LevelWarp, ModelSource, RomFormat, RomKind, RomRegion, RomSession,
-    ScriptDump, ServiceError, TextureFormat, WarpEntry,
+    ScriptDump, ServiceError, TextureFormat,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,14 +26,6 @@ fn lines_sha1(rows: &[String]) -> String {
     sha1_hex(text.as_bytes())
 }
 
-fn addr(a: Option<u32>) -> String {
-    a.map_or("N/A".into(), |a| format!("{a:08X}"))
-}
-
-fn warp_addr(a: Option<u32>) -> String {
-    a.map_or("N/A".into(), |a| format!("0x{a:X}"))
-}
-
 fn rom_addr(a: Option<u32>) -> String {
     format!("{:08X}", a.unwrap_or(0xFFFF_FFFF))
 }
@@ -43,75 +35,6 @@ fn esc(s: &str) -> String {
         .replace('\t', "\\t")
         .replace('\r', "\\r")
         .replace('\n', "\\n")
-}
-
-fn object_row(o: &LevelObject) -> Vec<String> {
-    let d = o.data();
-    match o {
-        LevelObject::Regular(o) => {
-            let mut row = vec![
-                addr(o.address),
-                format!("{:02X}", d.model_id),
-                format!("{:08X}", d.behavior),
-            ];
-            row.extend(d.behavior_params.iter().map(|b| format!("{b:02X}")));
-            row.push(u8::from(d.all_acts).to_string());
-            row.push(format!("{:02X}", d.act_mask()));
-            row.extend(d.position.iter().chain(&d.rotation).map(i16::to_string));
-            row
-        }
-        LevelObject::Macro(o) => {
-            let mut row = vec![addr(o.address), format!("{:04X}", o.preset_id)];
-            row.extend(placed_tail(d));
-            row
-        }
-        LevelObject::Special(o) => {
-            let mut row = vec![
-                addr(o.address),
-                format!("{:04X}", o.preset_id),
-                o.length.to_string(),
-            ];
-            row.extend(placed_tail(d));
-            row
-        }
-    }
-}
-
-fn placed_tail(d: &quad64_sm64::ObjectData) -> Vec<String> {
-    let mut row = vec![
-        format!("{:02X}", d.model_id),
-        format!("{:08X}", d.behavior),
-        format!("{:02X}", d.behavior_params[0]),
-        format!("{:02X}", d.behavior_params[1]),
-    ];
-    row.extend(d.position.iter().map(i16::to_string));
-    row.push(d.rotation[1].to_string());
-    row
-}
-
-fn warp_row(w: &LevelWarp) -> Vec<String> {
-    let mut row = match w {
-        LevelWarp::Normal(w) => vec![w.from_id, w.to_level, w.to_area, w.to_warp_id]
-            .into_iter()
-            .map(|b| format!("{b:02X}"))
-            .chain([warp_addr(w.rom_address)])
-            .collect::<Vec<_>>(),
-        LevelWarp::Painting(w) => vec![w.from_id, w.to_level, w.to_area, w.to_warp_id]
-            .into_iter()
-            .map(|b| format!("{b:02X}"))
-            .chain([warp_addr(w.rom_address)])
-            .collect(),
-        LevelWarp::Instant(w) => vec![
-            format!("{:02X}", w.trigger_id),
-            format!("{:02X}", w.to_area),
-            w.teleport[0].to_string(),
-            w.teleport[1].to_string(),
-            w.teleport[2].to_string(),
-            warp_addr(w.rom_address),
-        ],
-    };
-    row.push(w.to_string());
-    row
 }
 
 fn mutate_warp(w: &mut LevelWarp) {
@@ -161,8 +84,6 @@ fn compare(r: &mut Ctx, name: &str, want: &Rows, got: &Rows) {
 }
 
 struct Goldens {
-    objects: Rows,
-    warps: Rows,
     levelscript: Rows,
     geolayout: Rows,
     fast3d: Rows,
@@ -173,8 +94,6 @@ struct Goldens {
 
 fn goldens(r: &mut Ctx) -> Option<Goldens> {
     Some(Goldens {
-        objects: r.golden("objects")?,
-        warps: r.golden("warps")?,
         levelscript: r.golden("levelscript")?,
         geolayout: r.golden("geolayout")?,
         fast3d: r.golden("fast3d")?,
@@ -185,94 +104,20 @@ fn goldens(r: &mut Ctx) -> Option<Goldens> {
 }
 
 fn read_views(r: &mut Ctx, s: &mut RomSession, g: &Goldens) {
-    let (mut objects, mut warps, mut ls, mut geo, mut f3d) = (
-        Rows::new(),
-        Rows::new(),
-        Rows::new(),
-        Rows::new(),
-        Rows::new(),
-    );
+    let (mut ls, mut geo, mut f3d) = (Rows::new(), Rows::new(), Rows::new());
     let mut errors = Vec::new();
     for info in s.list_levels() {
         let id = info.level_id;
-        let (area_ids, current) = match s.load_level(id) {
-            Ok(l) => (l.area_ids(), l.current_area_id()),
+        let area_ids = match s.load_level(id) {
+            Ok(l) => l.area_ids(),
             Err(e) => {
                 errors.push(format!("{}: {e}", info.name));
                 continue;
             }
         };
-        objects.insert(
-            format!("{id:02X}"),
-            vec![area_ids.len().to_string(), format!("{current:02X}")],
-        );
-        for (ai, &area_id) in area_ids.iter().enumerate() {
+        for area_id in area_ids {
             if let Err(e) = s.load_area(area_id) {
                 errors.push(format!("{}: area {area_id}: {e}", info.name));
-            }
-            let entries = match s.list_objects(area_id) {
-                Ok(e) => e,
-                Err(e) => {
-                    errors.push(format!("{}: {e}", info.name));
-                    continue;
-                }
-            };
-            let count = |k| {
-                entries
-                    .iter()
-                    .filter(|e| e.id.kind == k)
-                    .count()
-                    .to_string()
-            };
-            let geo_layout = s
-                .level()
-                .ok()
-                .and_then(|l| l.area(area_id))
-                .map_or(0, |a| a.geo_layout);
-            objects.insert(
-                format!("{id:02X}:{ai}"),
-                vec![
-                    format!("{area_id:02X}"),
-                    format!("{geo_layout:08X}"),
-                    count(quad64_sm64::ObjectKind::Regular),
-                    count(quad64_sm64::ObjectKind::Macro),
-                    count(quad64_sm64::ObjectKind::Special),
-                ],
-            );
-            for e in &entries {
-                let tag = match e.id.kind {
-                    quad64_sm64::ObjectKind::Regular => "O",
-                    quad64_sm64::ObjectKind::Macro => "M",
-                    quad64_sm64::ObjectKind::Special => "S",
-                };
-                objects.insert(
-                    format!("{id:02X}:{ai}:{tag}:{}", e.id.index),
-                    object_row(&e.object),
-                );
-            }
-        }
-        let warp_areas: Vec<u8> = s
-            .level()
-            .map(|l| l.warps.iter().map(|w| w.area_id).collect())
-            .unwrap_or_default();
-        for area_id in warp_areas {
-            let list: Vec<WarpEntry> = match s.list_warps(area_id) {
-                Ok(l) => l,
-                Err(e) => {
-                    errors.push(format!("{}: warps: {e}", info.name));
-                    continue;
-                }
-            };
-            for e in list {
-                let tag = match e.id.kind {
-                    quad64_sm64::WarpKind::Normal => 'W',
-                    quad64_sm64::WarpKind::Painting => 'P',
-                    quad64_sm64::WarpKind::Instant => 'I',
-                };
-                warps.insert(
-                    format!("{id:02X}:{area_id:02X}:{tag}{:02}", e.id.index),
-                    warp_row(&e.warp),
-                );
             }
         }
         match s.dump_levelscript() {
@@ -382,31 +227,6 @@ fn read_views(r: &mut Ctx, s: &mut RomSession, g: &Goldens) {
         "every level loads through RomSession and every view is produced",
         errors.is_empty(),
         || errors.join("; "),
-    );
-    let objects_keys = |k: &str| !k.contains(":P") && !k.starts_with("MP:");
-    let objects_want: Rows = g
-        .objects
-        .iter()
-        .filter(|(k, _)| objects_keys(k))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    compare(
-        r,
-        "list_objects: areas and regular/macro/special objects of every level match original",
-        &objects_want,
-        &objects,
-    );
-    let warps_want: Rows = g
-        .warps
-        .iter()
-        .filter(|(k, _)| k.matches(':').count() == 2)
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    compare(
-        r,
-        "list_warps: normal/painting/instant warps of every level match original",
-        &warps_want,
-        &warps,
     );
     compare(
         r,
