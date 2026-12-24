@@ -158,6 +158,7 @@ impl AppState {
         self.rename = None;
         self.viewport.drag = None;
         self.viewport.pad = None;
+        self.viewport.walls.clear();
     }
 
     fn load_level(&mut self, level_id: u16) -> bool {

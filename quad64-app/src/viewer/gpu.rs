@@ -1,16 +1,19 @@
 use crate::viewer::scene::{Scene, SceneMesh, SceneTexture, Vertex};
+use crate::viewer::walls::{ShownWalls, WallVertex};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::util::DeviceExt;
 use eframe::{egui, wgpu};
-use glam::Mat4;
-use quad64_sm64::TextureWrap;
+use glam::{Mat4, Vec3};
+use quad64_sm64::{TextureWrap, WallKind};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const CORNFLOWER_BLUE: [f64; 3] = [100.0 / 255.0, 149.0 / 255.0, 237.0 / 255.0];
 pub const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+const LEAK_STENCIL: u32 = 1;
+const WALL_CHUNK: usize = 900_000;
 const SAMPLES: u32 = 4;
 
 #[repr(C)]
@@ -18,6 +21,14 @@ const SAMPLES: u32 = 4;
 pub struct LineVertex {
     pub position: [f32; 3],
     pub color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CameraUniform {
+    view_proj: Mat4,
+    eye: [f32; 3],
+    depth_offset: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,8 +41,11 @@ pub struct Draw {
 pub struct Frame {
     pub scene: Arc<Scene>,
     pub view_proj: Mat4,
+    pub eye: Vec3,
+    pub depth_offset: f32,
     pub draws: Vec<Draw>,
     pub lines: Vec<LineVertex>,
+    pub walls: Option<ShownWalls>,
     pub clear: [f64; 3],
     pub wireframe: bool,
     pub cull_back_faces: bool,
@@ -65,6 +79,8 @@ struct Pipelines {
     wire: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    walls: wgpu::RenderPipeline,
+    leaks: wgpu::RenderPipeline,
 }
 
 pub struct Renderer {
@@ -74,6 +90,7 @@ pub struct Renderer {
     texture_layout: wgpu::BindGroupLayout,
     samplers: HashMap<[TextureWrap; 2], wgpu::Sampler>,
     scene: Option<(u64, Vec<GpuModel>)>,
+    walls: Option<(u64, Vec<Vec<wgpu::Buffer>>)>,
     target: Option<Target>,
 }
 
@@ -122,7 +139,51 @@ fn pipelines(
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &line_attributes,
     })];
-    let build = |label, layout, vertex, buffers: &[_], fragment, topology, cull_mode, blend| {
+    let wall_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x3];
+    let wall_buffers = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<WallVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wall_attributes,
+    })];
+    let solid_depth = wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: Default::default(),
+        bias: Default::default(),
+    };
+    let wall_depth = wgpu::DepthStencilState {
+        depth_write_enabled: Some(false),
+        bias: wgpu::DepthBiasState {
+            constant: -4,
+            slope_scale: -2.0,
+            clamp: 0.0,
+        },
+        ..solid_depth.clone()
+    };
+    let once = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::NotEqual,
+        pass_op: wgpu::StencilOperation::Replace,
+        ..Default::default()
+    };
+    let leak_depth = wgpu::DepthStencilState {
+        stencil: wgpu::StencilState {
+            front: once,
+            back: once,
+            read_mask: 0xFF,
+            write_mask: 0xFF,
+        },
+        ..wall_depth.clone()
+    };
+    let build = |label,
+                 layout,
+                 vertex,
+                 buffers: &[_],
+                 fragment,
+                 topology,
+                 cull_mode,
+                 blend,
+                 depth: &wgpu::DepthStencilState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -137,13 +198,7 @@ fn pipelines(
                 cull_mode,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            depth_stencil: Some(depth.clone()),
             multisample: wgpu::MultisampleState {
                 count: SAMPLES,
                 ..Default::default()
@@ -174,6 +229,20 @@ fn pipelines(
             topology,
             cull,
             alpha,
+            &solid_depth,
+        )
+    };
+    let wall = |label, depth| {
+        build(
+            label,
+            &plain,
+            "wall_vertex",
+            &wall_buffers,
+            "line_fragment",
+            TriangleList,
+            None,
+            alpha,
+            depth,
         )
     };
     Pipelines {
@@ -189,6 +258,7 @@ fn pipelines(
             LineList,
             None,
             None,
+            &solid_depth,
         ),
         lines: build(
             "viewer lines",
@@ -199,7 +269,10 @@ fn pipelines(
             LineList,
             None,
             None,
+            &solid_depth,
         ),
+        walls: wall("viewer invisible walls", &wall_depth),
+        leaks: wall("viewer leaky walls", &leak_depth),
     }
 }
 
@@ -264,7 +337,7 @@ impl Renderer {
         });
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewer camera"),
-            size: size_of::<Mat4>() as u64,
+            size: size_of::<CameraUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -283,6 +356,7 @@ impl Renderer {
             texture_layout,
             samplers: HashMap::new(),
             scene: None,
+            walls: None,
             target: None,
         }
     }
@@ -393,6 +467,32 @@ impl Renderer {
         self.scene = Some((scene.id, models));
     }
 
+    fn upload_walls(&mut self, device: &wgpu::Device, shown: Option<&ShownWalls>) {
+        let Some(mesh) = shown.map(|s| &s.mesh) else {
+            self.walls = None;
+            return;
+        };
+        if self.walls.as_ref().is_some_and(|(id, _)| *id == mesh.id) {
+            return;
+        }
+        let buffers = mesh
+            .layers
+            .iter()
+            .map(|layer| {
+                let chunks = layer.vertices.chunks(WALL_CHUNK);
+                let upload = |chunk| {
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("viewer invisible walls"),
+                        contents: bytemuck::cast_slice::<WallVertex, u8>(chunk),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    })
+                };
+                chunks.map(upload).collect()
+            })
+            .collect();
+        self.walls = Some((mesh.id, buffers));
+    }
+
     fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
         let limit = device.limits().max_texture_dimension_2d;
         let size = size.map(|s| s.clamp(1, limit));
@@ -426,8 +526,14 @@ impl Renderer {
         size: [u32; 2],
     ) {
         self.upload(device, queue, &frame.scene);
+        self.upload_walls(device, frame.walls.as_ref());
         self.resize(device, size);
-        queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&frame.view_proj));
+        let camera = CameraUniform {
+            view_proj: frame.view_proj,
+            eye: frame.eye.into(),
+            depth_offset: frame.depth_offset,
+        };
+        queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         let vertex_buffer = |label, contents: &[u8]| {
             (!contents.is_empty()).then(|| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -461,7 +567,10 @@ impl Renderer {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Discard,
                 }),
-                stencil_ops: None,
+                stencil_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0),
+                    store: wgpu::StoreOp::Discard,
+                }),
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -505,6 +614,23 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.lines);
             pass.set_vertex_buffer(0, lines.slice(..));
             pass.draw(0..frame.lines.len() as u32, 0..1);
+        }
+        if let (Some(shown), Some((_, buffers))) = (&frame.walls, &self.walls) {
+            pass.set_stencil_reference(LEAK_STENCIL);
+            for index in &shown.layers {
+                let layer = &shown.mesh.layers[*index];
+                pass.set_pipeline(match layer.kind {
+                    WallKind::LeakyWall => &self.pipelines.leaks,
+                    _ => &self.pipelines.walls,
+                });
+                for (buffer, chunk) in buffers[*index]
+                    .iter()
+                    .zip(layer.vertices.chunks(WALL_CHUNK))
+                {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..chunk.len() as u32, 0..1);
+                }
+            }
         }
     }
 

@@ -38,6 +38,10 @@ retail game) can be viewed but not edited. Use an extended ROM for that.
 | 0 - 7 | Switch area |
 | Ctrl+O, Ctrl+S | Open and save the ROM |
 
+"Invisible walls" below the view marks where Mario is stopped by something that cannot be seen: ceilings exposed
+above the edge of a floor, places without a floor, and edges where a wall lets Mario in. The search is a port of the
+one in Hack64-CV and follows the collision code found in the ROM.
+
 ## Build and test
 
 Rust 1.95 or newer is required.

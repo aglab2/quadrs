@@ -24,6 +24,7 @@ unique in its section. Levels, areas and models are in hex: `09:01:macro:007` is
 | `texture_codecs`, `texture_lists`, `textures`, `other_textures`, `skies`, `texture_edits` | `textures.rs` |
 | `dump_*`, `synthetic_dumps` | `dumps.rs` |
 | `object_encodings`, `bulk_edits`, `single_edits`, `variant*`, `fake_mio0_level`, `choices`, `collision`, `replacements` | `edits.rs` |
+| `invisible_walls` | `walls.rs` |
 
 The files are in `quad64-sm64/tests/golden/`. `round_trips.rs` holds the tests that need no expected values.
 
@@ -35,6 +36,10 @@ change, regenerate it and review the diff; every changed line needs an explanati
 QUAD64_BLESS=1 cargo test --release -p quad64-sm64 --test golden
 git diff ROMs/golden/us.json
 ```
+
+`invisible_walls` was compared with the output of Hack64-CV, whose search `invisible_walls/` is a port of: every column
+of every wall was the same on the retail ROM, on ROM hacks with extended boundaries and on a ROM with Frame's wall fix.
+Records are for the level alone and for the level with the solid objects of act 1.
 
 ## Adding data
 

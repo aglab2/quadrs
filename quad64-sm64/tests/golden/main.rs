@@ -13,6 +13,7 @@ mod placement;
 mod round_trips;
 mod scripts;
 mod textures;
+mod walls;
 
 use format::{Sections, render, sha1_hex};
 use serde_json::Value;
@@ -161,4 +162,5 @@ groups!(
     edits::bulk_edits,
     edits::rom_variants,
     edits::choices,
+    walls::invisible_walls,
 );

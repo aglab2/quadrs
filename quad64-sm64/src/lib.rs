@@ -12,6 +12,7 @@ pub mod editing;
 pub mod fast3d;
 pub mod geolayout;
 mod handlers;
+pub mod invisible_walls;
 pub mod level;
 pub mod levelscript;
 mod listing;
@@ -61,6 +62,9 @@ pub use geolayout::{
     GeoCommand, GeoCommandKind, GeoDisplayList, GeoFormat, GeoHandler, GeoLayout, GeoLayoutNode,
     GeoParser, GeoSource, LevelGeoLayout, parse_geo_layout, parse_geo_layout_partial,
     parse_level_geo_layouts,
+};
+pub use invisible_walls::{
+    CollisionEngine, InvisibleWall, SurfaceChoice, WallFinder, WallKind, WallRoutine, WallScene,
 };
 pub use level::{
     Area, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject, Object3D, ObjectData,

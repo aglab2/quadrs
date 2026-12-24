@@ -5,14 +5,16 @@ use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::view::{Drag, pick, projector};
+use quad64_app::viewer::walls::{ShownWalls, WALL_KINDS, WallMesh, wall_color};
 use quad64_app::viewer::{
     Camera, CameraMode, Frame, LookDirection, OrbitTarget, Renderer, Scene, frame_for,
 };
 use quad64_app::{ItemRef, MenuAction, Selection, Settings};
-use quad64_sm64::{ObjectKind, ObjectRef, RomSession};
+use quad64_sm64::{ObjectKind, ObjectRef, RomSession, WallFinder, WallKind};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 const SIZE: [u32; 2] = [640, 480];
 const CELLS: [usize; 2] = [80, 60];
@@ -433,6 +435,131 @@ fn the_placeholder_floor_and_every_render_option_draw() {
         "1920x1080 frame: {per_frame:?}, {} draws",
         frame.draws.len()
     );
+}
+
+const DRAWN_WALLS: [(WallKind, u16); 3] = [
+    (WallKind::ExposedCeiling, 0x05),
+    (WallKind::OutOfBounds, 0x09),
+    (WallKind::LeakyWall, 0x09),
+];
+
+#[test]
+fn invisible_walls_are_drawn_over_the_level() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let Some(rom) = fixture() else { return };
+    let mut session = RomSession::open(rom).unwrap();
+    let settings = Settings::default();
+    let selection = Selection::default();
+    let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
+    for (kind, level) in DRAWN_WALLS {
+        session.load_level(level).unwrap();
+        let area = session.current_area_id().unwrap();
+        let found = session.wall_scene(area, Some(1)).unwrap();
+        let walls = WallFinder::default()
+            .find(&found, &AtomicBool::new(false))
+            .unwrap();
+        let mesh = Arc::new(WallMesh::new(&walls, found.engine.scale(), true));
+        let layer = mesh
+            .layers
+            .iter()
+            .position(|l| l.kind == kind && !l.mild)
+            .unwrap();
+        let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+        let best = mesh.layers[layer]
+            .vertices
+            .chunks(6)
+            .step_by((mesh.layers[layer].vertices.len() / 6 / 24).max(1))
+            .map(|face| {
+                let target = face.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 6.0;
+                let lift = Vec3::from(face[0].lift).normalize_or(Vec3::new(0.7, 0.0, 0.7));
+                let eye = target + lift * 900.0 + Vec3::Y * 300.0;
+                let mut view = projector(&Camera::default(), &settings, size);
+                view.view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
+                let mut frame =
+                    frame_for(Some(&session), scene.clone(), &selection, &settings, &view);
+                let without = gpu.image(&frame);
+                frame.walls = Some(ShownWalls {
+                    mesh: mesh.clone(),
+                    layers: vec![layer],
+                });
+                let with = gpu.image(&frame);
+                let [r, g, b] = wall_color(kind).map(|c| f32::from(c) * 0.6);
+                let blended = without
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(with.as_chunks::<4>().0)
+                    .filter(|(a, b_)| {
+                        a != b_
+                            && [r, g, b].iter().enumerate().all(|(i, c)| {
+                                (f32::from(a[i]) * 0.4 + c - f32::from(b_[i])).abs() <= 2.0
+                            })
+                    })
+                    .count();
+                (blended, with)
+            })
+            .max_by_key(|(blended, _)| *blended)
+            .unwrap();
+        eprintln!("{kind:?}: {} pixels blended once", best.0);
+        if let Some(dir) = std::env::var_os("QUAD64_PICTURES") {
+            let path = PathBuf::from(dir).join(format!("{kind:?}.rgba"));
+            std::fs::write(path, &best.1).unwrap();
+        }
+        assert!(best.0 > 200, "{kind:?}: {}", best.0);
+    }
+}
+
+fn wait_for_walls(h: &mut Harness) -> Arc<WallMesh> {
+    let start = std::time::Instant::now();
+    loop {
+        h.frame(Vec::new());
+        let walls = &h.state.viewport.walls;
+        if let Some(mesh) = walls.mesh().filter(|_| !walls.is_searching()) {
+            return mesh.clone();
+        }
+        assert!(start.elapsed().as_secs() < 60, "still searching");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn invisible_walls_follow_the_level_and_its_objects() {
+    let Some(mut h) = loaded() else { return };
+    h.frame(Vec::new());
+    assert!(h.state.viewport.walls.shown().is_none());
+    h.click("Invisible walls");
+    let total = |m: &WallMesh| {
+        WALL_KINDS
+            .iter()
+            .map(|k| m.count(*k, false) + m.count(*k, true))
+            .sum::<usize>()
+    };
+    let with_objects = wait_for_walls(&mut h);
+    assert!(total(&with_objects) > 0);
+    let all = h.state.viewport.walls.shown().unwrap().layers.len();
+
+    let mild = with_objects.count(WallKind::LeakyWall, true);
+    h.click(&format!("Include mild ones ({mild})"));
+    assert!(h.state.viewport.walls.shown().unwrap().layers.len() > all);
+
+    h.click("Object collision");
+    let level_only = wait_for_walls(&mut h);
+    assert_ne!(level_only.id, with_objects.id);
+    assert_ne!(total(&level_only), total(&with_objects));
+
+    h.click("Object collision");
+    let again = wait_for_walls(&mut h);
+    assert_eq!(again.layers, with_objects.layers);
+
+    h.state.apply(MenuAction::LoadLevel(0x18));
+    h.frame(Vec::new());
+    assert!(h.state.viewport.walls.mesh().is_none());
+    let other = wait_for_walls(&mut h);
+    assert_ne!(other.layers, again.layers);
+
+    h.click("Invisible walls");
+    h.frame(Vec::new());
+    assert!(h.state.viewport.walls.shown().is_none());
 }
 
 fn view(h: &mut Harness) -> (egui::Rect, Projector) {

@@ -1,5 +1,7 @@
 struct Camera {
     view_proj: mat4x4<f32>,
+    eye: vec3<f32>,
+    depth_offset: f32,
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -61,6 +63,25 @@ fn outline_vertex(in: MeshIn) -> LineOut {
     out.clip = camera.view_proj * model * vec4<f32>(in.position, 1.0);
     out.clip.z -= 0.00002 * out.clip.w;
     out.color = in.color;
+    return out;
+}
+
+@vertex
+fn wall_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) lift: vec3<f32>,
+) -> LineOut {
+    var out: LineOut;
+    out.clip = camera.view_proj * vec4<f32>(position, 1.0);
+    let height = length(lift);
+    if height > 0.0 {
+        let eye_height = dot(lift / height, camera.eye - position);
+        let behind = eye_height - height;
+        let remaining = select(behind, max(behind, 0.5 * height), eye_height > 0.0);
+        out.clip.z += camera.depth_offset * height / remaining;
+    }
+    out.color = color;
     return out;
 }
 
