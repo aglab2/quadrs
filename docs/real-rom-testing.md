@@ -47,8 +47,29 @@ git diff ROMs/golden/us.json
 
 `QUAD64_FIXTURES=<dir>` makes the regression suite edit, save and reopen every ROM in a directory, whatever its region.
 
-`cargo test --release -p quad64-sm64 --test forks` opens `_testing/GreenStars/build/us_n64/sm64.z64`, a HackerSM64 2.0.9
-fork with rotated areas, oversized tiles and short billboards. It is skipped without the ROM.
+`cargo test --release -p quad64-sm64 --test forks` opens the HackerSM64 forks in `_testing`. Each one is skipped
+when its ROM has not been built:
+
+| ROM | Geo commands | Behavior commands | Microcode | Macro / special presets |
+| --- | --- | --- | --- | --- |
+| `HackerSM64/build/us_n64/sm64.z64` | `Standard`, long billboards | `Packed` | F3DEX2 | yes / yes |
+| `LDD/build/us_n64/sm64.z64` | `Standard` | `Original` | F3DEX3 | yes / yes |
+| `GreenStars/build/us_n64/sm64.z64` | `Standard` | `WideOrLong` | F3DEX2 | yes / yes |
+| `PJ74/build/us_n64/sm64.z64` | `Standard` | `Original` | F3DEX2 | yes / yes |
+| `GolfCourse/build/us_n64/sm64.z64` | `Standard` | `Packed` | F3DEX2 | no / yes |
+| `SM74/build/us_n64/sm64.z64` | `Batches` | `Packed` | F3DEX3 | no / no |
+| `StarRoadN64/build/us_n64/sm64.z64` | `Batches` | `PackedWithoutBitClear` | F3DEX3 | no / no |
+| `MA2/build/us_n64/ma2.z64` | `LevelBatches` | `Packed` | F3DEX3 | no / no |
+
+`DecompLayout::detect` finds these formats in the ROM itself. For every fork the test checks that all levels load
+without unknown display list commands or model errors, that all behaviors of placed objects parse, that the levels
+listed for the fork have a model as large as their collision, and that an edited object survives a save.
+
+`totals` holds the number of areas, warps and objects. They were compared with the `AREA`, `*WARP*` and `OBJECT*`
+macros in `levels/*/script.c`; the only differences are entries that the source disables with `#if` and object lists
+that no script links to. Update `totals` when a fork's levels change.
+
+The app test `decomp` opens every level of every ROM in `_testing/*/build/us_n64` in the UI.
 
 ## Decomp ROMs (`cargo run --release -p quad64-sm64 --bin rom_verify`)
 

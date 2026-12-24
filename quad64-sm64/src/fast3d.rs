@@ -1,4 +1,4 @@
-use crate::geolayout::{GeoLayout, parse_geo_layout_partial};
+use crate::geolayout::{GeoLayout, LevelContext, parse_geo_layout_partial};
 use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
 use crate::texture::{TextureFormat, decode_texture, format_to_string};
@@ -14,15 +14,21 @@ pub const DISPLAY_LIST_MODEL_LAYER: u8 = 1;
 const PER_AREA_BANK_MAGIC: u32 = 0x4BC9_189A;
 const SOLID_COMBINE: u64 = 0xFCFF_FFFF_FFFE_793C;
 const EMPTY_MATRIX: u64 = 0x0101_0101_0101_0101;
+const UV_UNITS_PER_TILE_UNIT: f32 = 8.0;
 const G_LIGHTING: u32 = 0x20000;
 const G_TEXTURE_GEN: u32 = 0x40000;
 
 const FAST3D_VERTEX_LIMIT: usize = 16;
 const F3DEX2_VERTEX_LIMIT: usize = 32;
+const F3DEX3_VERTEX_LIMIT: usize = 64;
 const F3DEX2_LIGHT_COLOR: u8 = 0x0A;
 const F3DEX2_LIGHT: u8 = 0x0A;
 const F3DEX2_LIGHT_1_COLOR_OFFSET: u16 = 0;
 const F3DEX2_LIGHT_1_OFFSET: u16 = 0x30;
+const F3DEX3_LIGHT_1_OFFSET: u16 = 0x10;
+const F3DEX3_SNAKE: u8 = 0x08;
+const SNAKE_LEFT: u8 = 1;
+const SNAKE_LAST: u8 = 0x80;
 const FAST3D_LIGHT_1: u8 = 0x86;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +36,7 @@ pub enum Microcode {
     #[default]
     Fast3D,
     F3dex2,
+    F3dex3,
 }
 
 impl Microcode {
@@ -37,6 +44,15 @@ impl Microcode {
         match self {
             Self::Fast3D => FAST3D_VERTEX_LIMIT,
             Self::F3dex2 => F3DEX2_VERTEX_LIMIT,
+            Self::F3dex3 => F3DEX3_VERTEX_LIMIT,
+        }
+    }
+
+    fn light_1_offset(self) -> Option<u16> {
+        match self {
+            Self::Fast3D => None,
+            Self::F3dex2 => Some(F3DEX2_LIGHT_1_OFFSET),
+            Self::F3dex3 => Some(F3DEX3_LIGHT_1_OFFSET),
         }
     }
 }
@@ -159,6 +175,13 @@ pub enum Fast3DCommandKind {
         texels: u16,
         dxt: u16,
     },
+    LoadTile {
+        uls: u16,
+        ult: u16,
+        tile: u8,
+        lrs: u16,
+        lrt: u16,
+    },
     SetTile {
         format: u8,
         line_tmem: u16,
@@ -209,6 +232,13 @@ pub enum Fast3DCommandKind {
     IndexedTriangles {
         first: [u8; 3],
         second: Option<[u8; 3]>,
+    },
+    TriangleSnake {
+        first: [u8; 3],
+        turns: [u8; 4],
+    },
+    ContinueSnake {
+        turns: [u8; 8],
     },
     GeometryMode {
         keep: u32,
@@ -482,8 +512,40 @@ impl Fast3DCommandKind {
                 }
             }
             0xF1 => RdpHalf2 { data: w1 },
+            0xF4 => LoadTile {
+                uls: ((w0 >> 12) & 0xFFF) as u16,
+                ult: (w0 & 0xFFF) as u16,
+                tile: b[4],
+                lrs: ((w1 >> 12) & 0xFFF) as u16,
+                lrt: (w1 & 0xFFF) as u16,
+            },
             0x00 | 0xE4..=0xFF => Self::decode(b),
             opcode => Unknown { opcode },
+        }
+    }
+
+    pub fn decode_f3dex3(b: &[u8; 8]) -> Self {
+        match b[0] {
+            F3DEX3_SNAKE => Self::TriangleSnake {
+                first: [b[2], b[1], b[3]],
+                turns: [b[4], b[5], b[6], b[7]],
+            },
+            opcode @ 0x09..=0x0B => Self::Special {
+                opcode,
+                w0: be32(b, 0),
+                w1: be32(b, 4),
+            },
+            _ => Self::decode_f3dex2(b),
+        }
+    }
+
+    pub fn snake_continues(&self) -> bool {
+        match self {
+            Self::TriangleSnake { first, turns } => {
+                first[2] & SNAKE_LAST == 0 && turns.iter().all(|t| t & SNAKE_LAST == 0)
+            }
+            Self::ContinueSnake { turns } => turns.iter().all(|t| t & SNAKE_LAST == 0),
+            _ => false,
         }
     }
 
@@ -513,7 +575,21 @@ impl Fast3DCommand {
                 kind: Fast3DCommandKind::decode_f3dex2(&raw),
                 raw,
             },
+            Microcode::F3dex3 => Self {
+                kind: Fast3DCommandKind::decode_f3dex3(&raw),
+                raw,
+            },
         }
+    }
+
+    pub fn parse_after(raw: [u8; 8], microcode: Microcode, previous: Option<&Self>) -> Self {
+        if previous.is_some_and(|p| p.kind.snake_continues()) {
+            return Self {
+                kind: Fast3DCommandKind::ContinueSnake { turns: raw },
+                raw,
+            };
+        }
+        Self::parse_with(raw, microcode)
     }
 
     pub fn opcode(&self) -> u8 {
@@ -723,7 +799,11 @@ impl Parser<'_> {
             let o = off as usize;
             let mut raw = [0u8; 8];
             raw.copy_from_slice(&data[o..o + 8]);
-            let command = Fast3DCommand::parse_with(raw, self.banks.microcode());
+            let command = Fast3DCommand::parse_after(
+                raw,
+                self.banks.microcode(),
+                nodes.last().map(|n: &Fast3DNode| &n.command),
+            );
             let mut node = Fast3DNode {
                 seg_address: ((seg as u32) << 24) | off,
                 rom_address: self.banks.resolve_parts(seg, off, self.area).ok(),
@@ -801,6 +881,7 @@ pub struct ModelTexture {
     pub width: u32,
     pub height: u32,
     pub tile: [u32; 2],
+    pub image_part: Option<[u16; 2]>,
     pub rgba: Vec<u8>,
     pub wrap_s: TextureWrap,
     pub wrap_t: TextureWrap,
@@ -819,6 +900,7 @@ impl ModelTexture {
             width: 1,
             height: 1,
             tile: [1, 1],
+            image_part: None,
             rgba: vec![r, g, b, a],
             wrap_s,
             wrap_t,
@@ -899,7 +981,15 @@ struct TempMaterial {
     wrap_s: TextureWrap,
     wrap_t: TextureWrap,
     masks: [u8; 2],
+    image: ImageFormat,
+    image_part: Option<[u16; 2]>,
     palette: [u16; 256],
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ImageFormat {
+    width: usize,
+    texel_bits: usize,
 }
 
 impl Default for TempMaterial {
@@ -915,15 +1005,28 @@ impl Default for TempMaterial {
             wrap_s: TextureWrap::Repeat,
             wrap_t: TextureWrap::Repeat,
             masks: [0; 2],
+            image: ImageFormat::default(),
+            image_part: None,
             palette: [0; 256],
         }
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Fast3DState {
     material: TempMaterial,
-    vertices: [RawVertex; F3DEX2_VERTEX_LIMIT],
+    vertices: [RawVertex; F3DEX3_VERTEX_LIMIT],
+    snake: [u8; 3],
+}
+
+impl Default for Fast3DState {
+    fn default() -> Self {
+        Self {
+            material: TempMaterial::default(),
+            vertices: [RawVertex::default(); F3DEX3_VERTEX_LIMIT],
+            snake: [0; 3],
+        }
+    }
 }
 
 impl Fast3DState {
@@ -1019,6 +1122,24 @@ impl ModelBuilder {
         Ok(())
     }
 
+    fn add_with_material(
+        &mut self,
+        banks: &SegmentBanks,
+        state: &mut Fast3DState,
+        material: &DisplayList,
+        dl: &DisplayList,
+    ) -> Result<()> {
+        let previous = state.material.clone();
+        state.material.seg_off = 0;
+        self.processing_texture = true;
+        let result = self
+            .add_display_list(banks, state, material)
+            .and_then(|()| self.add_display_list(banks, state, dl));
+        state.material = previous;
+        self.processing_texture = true;
+        result
+    }
+
     fn command(
         &mut self,
         banks: &SegmentBanks,
@@ -1035,7 +1156,7 @@ impl ModelBuilder {
                 let is_light_1 = match cmd.kind {
                     MoveMem { index, .. } => index == FAST3D_LIGHT_1,
                     MoveMemOffset { index, offset, .. } => {
-                        index == F3DEX2_LIGHT && offset == F3DEX2_LIGHT_1_OFFSET
+                        index == F3DEX2_LIGHT && Some(offset) == banks.microcode().light_1_offset()
                     }
                     _ => false,
                 };
@@ -1058,7 +1179,7 @@ impl ModelBuilder {
                 offset: F3DEX2_LIGHT_1_COLOR_OFFSET,
                 index: F3DEX2_LIGHT_COLOR,
                 data,
-            } if banks.microcode() == Microcode::F3dex2 => {
+            } if banks.microcode() != Microcode::Fast3D => {
                 self.switch_texture_status(banks, st, true, area);
                 st.material.color = (data >> 8) | 0xFF00_0000;
             }
@@ -1113,6 +1234,16 @@ impl ModelBuilder {
                     self.triangle(st, indices, limit)?;
                 }
             }
+            TriangleSnake { first, turns } => {
+                self.switch_texture_status(banks, st, false, area);
+                let [i1, i2, i3] = first;
+                st.snake = [i2, i1, 0];
+                self.snake(banks, st, &[i3 | SNAKE_LEFT])?;
+                if i3 & SNAKE_LAST == 0 {
+                    self.snake(banks, st, &turns)?;
+                }
+            }
+            ContinueSnake { turns } => self.snake(banks, st, &turns)?,
             LoadTlut { colors, .. } => {
                 let (seg, off) = split_segmented(st.material.seg_off);
                 let data = banks
@@ -1131,9 +1262,13 @@ impl ModelBuilder {
             }
             SetTileSize { .. } => {
                 self.switch_texture_status(banks, st, true, area);
-                if let Some((w, h)) = cmd.tile_size() {
-                    st.material.w = w;
-                    st.material.h = h;
+                if let (Some((w, h)), SetTileSize { uls, ult, .. }) = (cmd.tile_size(), cmd.kind) {
+                    let [x, y] = match st.material.image_part {
+                        Some(_) => [uls, ult].map(|start| start >> 2),
+                        None => [0; 2],
+                    };
+                    st.material.w = w.saturating_sub(x);
+                    st.material.h = h.saturating_sub(y);
                 }
             }
             SetTile { format, params, .. } => {
@@ -1162,11 +1297,43 @@ impl ModelBuilder {
                     self.switch_texture_status(banks, st, true, area);
                 }
             }
-            SetTextureImage { address, .. } => {
+            SetTextureImage {
+                format,
+                width,
+                address,
+            } => {
                 self.switch_texture_status(banks, st, true, area);
                 st.material.seg_off = address;
+                st.material.image = ImageFormat {
+                    width: width as usize + 1,
+                    texel_bits: 4 << ((format >> 3) & 3),
+                };
+                st.material.image_part = None;
+            }
+            LoadTile { uls, ult, lrs, .. } => {
+                self.switch_texture_status(banks, st, true, area);
+                let has_whole_rows =
+                    uls == 0 && usize::from(lrs >> 2) + 1 == st.material.image.width;
+                st.material.image_part = (!has_whole_rows || ult != 0).then_some([uls, ult]);
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn snake(&mut self, banks: &SegmentBanks, st: &mut Fast3DState, turns: &[u8]) -> Result<()> {
+        for &turn in turns {
+            let [a, b, c] = st.snake;
+            st.snake = if turn & SNAKE_LEFT != 0 {
+                [turn, b, a]
+            } else {
+                [turn, a, c]
+            };
+            let indices = st.snake.map(|i| (i & !SNAKE_LAST) as usize / 2);
+            self.triangle(st, indices, banks.microcode().vertex_limit())?;
+            if turn & SNAKE_LAST != 0 {
+                break;
+            }
         }
         Ok(())
     }
@@ -1182,7 +1349,14 @@ impl ModelBuilder {
         let m = &st.material;
         for v in verts {
             let pos = [v.x as f32, v.y as f32, v.z as f32];
-            let uv = [v.u as f32 * m.tex_scale[0], v.v as f32 * m.tex_scale[1]];
+            let [left, top] = m
+                .image_part
+                .unwrap_or_default()
+                .map(|start| start as f32 * UV_UNITS_PER_TILE_UNIT);
+            let uv = [
+                v.u as f32 * m.tex_scale[0] - left,
+                v.v as f32 * m.tex_scale[1] - top,
+            ];
             let color = if m.geometry_mode & G_LIGHTING != 0 {
                 light_color(m.color)
             } else {
@@ -1237,8 +1411,9 @@ impl ModelBuilder {
         i
     }
 
-    fn has_texture(&mut self, address: u32) -> bool {
-        match self.textures.iter().position(|t| t.address == address) {
+    fn has_texture(&mut self, address: u32, image_part: Option<[u16; 2]>) -> bool {
+        let is_same = |t: &ModelTexture| t.address == address && t.image_part == image_part;
+        match self.textures.iter().position(is_same) {
             Some(i) => {
                 self.current_material = Some(i);
                 true
@@ -1258,7 +1433,7 @@ impl ModelBuilder {
             return;
         }
         let m = &st.material;
-        if !status && !self.has_texture(m.seg_off) {
+        if !status && !self.has_texture(m.seg_off, m.image_part) {
             let texture = if m.seg_off != 0 && m.w != 0 && m.h != 0 {
                 decode_material(banks, m, area)
             } else {
@@ -1291,13 +1466,35 @@ fn stored_size(tile: u16, mask: u8) -> usize {
     }
 }
 
+fn image_part(
+    data: &[u8],
+    image: usize,
+    m: &TempMaterial,
+    part: [u16; 2],
+    [width, height]: [usize; 2],
+) -> Vec<u8> {
+    let ImageFormat {
+        width: image_width,
+        texel_bits,
+    } = m.image;
+    let [x, y] = part.map(|start| usize::from(start >> 2));
+    let row_length = (width * (4 << ((m.format >> 3) & 3))).div_ceil(8);
+    (0..height)
+        .flat_map(|row| {
+            let start = image + ((y + row) * image_width + x) * texel_bits / 8;
+            sub_array_safe(data, start, row_length)
+        })
+        .collect()
+}
+
 fn decode_material(banks: &SegmentBanks, m: &TempMaterial, area: Option<u8>) -> ModelTexture {
     let (w, h) = (stored_size(m.w, m.masks[0]), stored_size(m.h, m.masks[1]));
     let size = w * h * 4;
     let (seg, off) = split_segmented(m.seg_off);
-    let data = match banks.data(seg, area) {
-        Some(d) => sub_array_safe(d, off as usize, size),
-        None => vec![0; size],
+    let data = match (banks.data(seg, area), m.image_part) {
+        (Some(d), Some(part)) => image_part(d, off as usize, m, part, [w, h]),
+        (Some(d), None) => sub_array_safe(d, off as usize, size),
+        (None, _) => vec![0; size],
     };
     let rgba = decode_texture(TextureFormat::from_byte(m.format), &data, w, h, &m.palette)
         .unwrap_or_else(|_| vec![0; size]);
@@ -1307,6 +1504,7 @@ fn decode_material(banks: &SegmentBanks, m: &TempMaterial, area: Option<u8>) -> 
         width: w as u32,
         height: h as u32,
         tile: [m.w as u32, m.h as u32],
+        image_part: m.image_part,
         rgba,
         wrap_s: m.wrap_s,
         wrap_t: m.wrap_t,
@@ -1435,14 +1633,26 @@ pub fn build_geo_model(
         builder.transform = d.transform;
         builder.layer = d.layer;
         let dl = parse_display_list(banks, d.address, layout.area);
-        let res = builder.add_display_list(banks, state, &dl);
-        lists.push(ModelDisplayList {
+        let material = d
+            .material
+            .or_else(|| banks.layer_material(d.layer, &dl))
+            .map(|address| parse_display_list(banks, address, layout.area));
+        let entry = |display_list| ModelDisplayList {
             layer: d.layer,
             offset: d.offset,
             scale: d.scale,
             transform: d.transform,
-            display_list: dl,
-        });
+            display_list,
+        };
+        let res = match material {
+            Some(material) => {
+                let res = builder.add_with_material(banks, state, &material, &dl);
+                lists.push(entry(material));
+                res
+            }
+            None => builder.add_display_list(banks, state, &dl),
+        };
+        lists.push(entry(dl));
         if let Err(e) = res {
             err = Some(e);
             break;
@@ -1481,6 +1691,7 @@ pub fn parse_level_models(
     let mut scratch = banks.clone();
     let (segment, offset) = split_segmented(banks.script_entry());
     let script = parse_level_script_with(rom, &mut scratch, level_id, segment, offset)?;
+    banks.set_level_context(LevelContext::find(&scratch, &script));
     let mut replay = Replay {
         rom,
         banks,
@@ -1997,5 +2208,66 @@ mod tests {
         );
         assert_eq!(cmd("DF000000 00000000").kind, K::EndDisplayList);
         assert!(!cmd("B8000000 00000000").kind.is_known());
+    }
+
+    fn f3dex3(hex: &str) -> Fast3DCommandKind {
+        Fast3DCommandKind::decode_f3dex3(&bytes(hex).try_into().unwrap())
+    }
+
+    #[test]
+    fn f3dex3_snakes_reuse_the_previous_edge() {
+        let snake = f3dex3("08020004 06098B00");
+        assert_eq!(
+            snake,
+            Fast3DCommandKind::TriangleSnake {
+                first: [0, 2, 4],
+                turns: [6, 9, 0x8B, 0],
+            }
+        );
+        assert!(!snake.snake_continues());
+        assert!(f3dex3("08020004 06080A0C").snake_continues());
+
+        let Fast3DCommandKind::TriangleSnake { first, turns } = snake else {
+            unreachable!();
+        };
+        let banks = SegmentBanks::new();
+        let mut builder = ModelBuilder::new();
+        let mut state = Fast3DState::new();
+        state.snake = [first[1], first[0], 0];
+        let mut triangles = Vec::new();
+        for turn in [first[2] | SNAKE_LEFT].into_iter().chain(turns) {
+            let ended = turn & SNAKE_LAST != 0;
+            builder.snake(&banks, &mut state, &[turn]).unwrap();
+            triangles.push(state.snake.map(|i| (i & !SNAKE_LAST) / 2));
+            if ended {
+                break;
+            }
+        }
+        assert_eq!(triangles, [[2, 0, 1], [3, 2, 1], [4, 2, 3], [5, 2, 4]]);
+        assert_eq!(builder.triangle_count, 4);
+    }
+
+    #[test]
+    fn partial_textures_are_cut_out_of_the_image() {
+        let mut data = vec![0; 8 * 8 * 2];
+        for (i, texel) in data.chunks_exact_mut(2).enumerate() {
+            texel.copy_from_slice(&(((i as u16) << 1) | 1).to_be_bytes());
+        }
+        let banks = banks_with(0x07, 0, data);
+        let material = TempMaterial {
+            w: 2,
+            h: 2,
+            format: 0x10,
+            seg_off: 0x0700_0000,
+            image: ImageFormat {
+                width: 8,
+                texel_bits: 16,
+            },
+            image_part: Some([3 << 2, 2 << 2]),
+            ..TempMaterial::default()
+        };
+        let texture = decode_material(&banks, &material, None);
+        let blue: Vec<u8> = texture.rgba.chunks(4).map(|p| p[2] >> 3).collect();
+        assert_eq!(blue, [19, 20, 27, 28]);
     }
 }

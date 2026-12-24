@@ -1,11 +1,13 @@
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos};
 use crate::descriptions::{
-    LevelScriptDescriber, describe_f3dex2_command, describe_fast3d_command, format_command_bytes,
-    group_command_bytes_losslessly,
+    LevelScriptDescriber, describe_f3dex2_command, describe_f3dex3_command,
+    describe_fast3d_command, format_command_bytes, group_command_bytes_losslessly,
 };
 use crate::dialect::Dialect;
-use crate::fast3d::{DisplayList, LevelModel, Microcode, ModelSource, parse_level_models};
+use crate::fast3d::{
+    DisplayList, Fast3DCommandKind, LevelModel, Microcode, ModelSource, parse_level_models,
+};
 use crate::geolayout::{GeoLayout, GeoSource};
 use crate::level::{
     Area, Level, MacroObject, Object3D, ObjectData, SpecialObject, parse_level_from,
@@ -446,6 +448,14 @@ impl ScriptDump {
                     describe_f3dex2_command(&n.command),
                     group_command_bytes_losslessly(kind, bytes),
                     f3dex2_indent_change(n.command.opcode()),
+                ),
+                Microcode::F3dex3 => (
+                    describe_f3dex3_command(&n.command),
+                    group_command_bytes_losslessly(kind, bytes),
+                    match n.command.kind {
+                        Fast3DCommandKind::ContinueSnake { .. } => 0,
+                        _ => f3dex2_indent_change(n.command.opcode()),
+                    },
                 ),
             };
             DumpEntry {

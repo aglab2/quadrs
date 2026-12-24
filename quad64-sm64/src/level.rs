@@ -24,7 +24,7 @@ const COLLISION_WATER_BOXES: u16 = 0x0044;
 pub struct PresetTables {
     pub macro_table: u32,
     pub macro_count: usize,
-    pub special_table: u32,
+    pub special_table: Option<u32>,
 }
 
 impl PresetTables {
@@ -39,7 +39,7 @@ impl PresetTables {
         Self {
             macro_table,
             macro_count: MACRO_PRESET_COUNT,
-            special_table,
+            special_table: Some(special_table),
         }
     }
 }
@@ -371,11 +371,14 @@ impl SpecialPreset {
 pub fn special_preset_entry(
     rom: &[u8],
     dialect: &dyn Dialect,
-    special_table: u32,
+    special_table: Option<u32>,
     preset_id: u8,
 ) -> Result<SpecialPreset> {
     let stride = dialect.special_preset_size();
-    let mut o = special_table as usize;
+    let Some(table) = special_table else {
+        return Ok(SpecialPreset::default());
+    };
+    let mut o = table as usize;
     loop {
         let got = *rom
             .get(o)
@@ -411,7 +414,10 @@ pub(crate) fn decomp_collision_surfaces(
             && be16_at(data, *end).is_ok_and(|next| {
                 matches!(
                     next,
-                    COLLISION_END | COLLISION_SPECIAL_OBJECTS | COLLISION_WATER_BOXES
+                    COLLISION_TRIANGLES_END
+                        | COLLISION_END
+                        | COLLISION_SPECIAL_OBJECTS
+                        | COLLISION_WATER_BOXES
                 )
             })
     };
@@ -567,7 +573,9 @@ impl Builder<'_> {
                     data,
                 });
             }
-            CommandKind::MacroObjects { address } => self.macro_objects(&v, *address)?,
+            CommandKind::MacroObjects { address } if self.tables.macro_count > 0 => {
+                self.macro_objects(&v, *address)?
+            }
             CommandKind::Terrain { address } => self.special_objects(&v, *address)?,
             _ => {}
         }
@@ -630,6 +638,7 @@ impl Builder<'_> {
                 .push([be16(raw, 0), be16(raw, 2), be16(raw, 4)].map(|c| c as i16));
             off_u += 6;
         }
+        let has_special_objects = self.tables.special_table.is_some();
         let dialect = v.banks.dialect();
         let (surfaces, end) = dialect.collision_surfaces(&data, off_u, num_verts)?;
         map.surfaces.extend(surfaces);
@@ -638,7 +647,8 @@ impl Builder<'_> {
         loop {
             match be16_at(&data, off_u)? {
                 COLLISION_END => break,
-                COLLISION_SPECIAL_OBJECTS => {
+                COLLISION_TRIANGLES_END => off_u += 2,
+                COLLISION_SPECIAL_OBJECTS if has_special_objects => {
                     let num_obj = be16_at(&data, off_u + 2)?;
                     off_u += 4;
                     for _ in 0..num_obj {
@@ -701,7 +711,7 @@ impl Builder<'_> {
                         off_u += length as usize;
                     }
                 }
-                COLLISION_WATER_BOXES => {
+                COLLISION_SPECIAL_OBJECTS | COLLISION_WATER_BOXES => {
                     let n = be16_at(&data, off_u + 2)? as usize;
                     off_u += 4 + n * 0xC;
                 }
@@ -950,5 +960,22 @@ mod tests {
             assert_eq!(counts, [5, 3, 7]);
             assert_eq!(surfaces[2].indices[6], [6, 7, 8]);
         }
+    }
+
+    #[test]
+    fn roms_without_special_objects_store_water_boxes_in_their_place() {
+        let mut rom = fixture();
+        put(
+            &mut rom,
+            0x40_0100 + 0x16,
+            "0043 0001 0000 FF00 FF01 0100 0101 0020 0042",
+        );
+        let tables = PresetTables {
+            special_table: None,
+            ..PresetTables::for_region(RomRegion::Europe)
+        };
+        let mut banks = SegmentBanks::for_rom_bytes(&rom, RomRegion::Europe).unwrap();
+        let level = parse_level_from(&rom, tables, &mut banks, 9).unwrap();
+        assert!(level.areas[0].special_objects.is_empty());
     }
 }

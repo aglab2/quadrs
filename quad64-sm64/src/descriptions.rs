@@ -1,11 +1,12 @@
 use crate::dialect::Dialect;
 use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
-use crate::geolayout::compact_layout;
+use crate::geolayout::{GeoCommand, GeoCommandKind, GeoCommandSet, compact_layout};
 use crate::service::ScriptKind;
 use crate::texture::format_to_string;
 use std::fmt::Write as _;
 
 const UNKNOWN: &str = "Unknown command";
+const LAST_SHARED_GEO_COMMAND: u8 = 0x21;
 const NORMAL_LIGHT: u8 = 0x86;
 const NORMAL_DARK: u8 = 0x88;
 
@@ -311,7 +312,7 @@ pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
         ),
         0x22 => format!(
             "Define Model ID 0x{:02X}; Load Geometry layout from 0x{:08X}",
-            half(c, 2)?,
+            half(c, 2)? & 0x0FFF,
             word(c, 4)?
         ),
         0x28 => format!(
@@ -334,7 +335,18 @@ pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
             word(c, 8)?,
             half(c, 2)?
         ),
-        0x3F => format!(
+        0x23 if c.len() == 8 => format!("Use the level settings at 0x{:08X}", word(c, 4)?),
+        0x23 | 0x3A if c.len() == 0x1C => {
+            let mode = if c[0] == 0x23 { "in" } else { "outside of" };
+            format!(
+                "Place Object at pos ({},{},{}) (only {mode} nonstop mode)",
+                short(c, 4)?,
+                short(c, 6)?,
+                short(c, 8)?
+            )
+        }
+        0x3F | 0x40 if c.len() != 4 => "Set up dynamic lighting".into(),
+        0x3F | 0x41 => format!(
             "Set echo (console = {}, emulator = {})",
             byte(c, 2)?,
             byte(c, 3)?
@@ -345,6 +357,51 @@ pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
 
 pub fn describe_geo_command(command: &[u8]) -> String {
     geo_text(command).unwrap_or_else(|| UNKNOWN.into())
+}
+
+pub(crate) fn describe_fork_geo_command(
+    command: &GeoCommand,
+    set: GeoCommandSet,
+) -> Option<String> {
+    use GeoCommandKind as K;
+    if set == GeoCommandSet::Standard || command.opcode() <= LAST_SHARED_GEO_COMMAND {
+        return None;
+    }
+    let text = match &command.kind {
+        K::LevelTransform { .. } => {
+            let transform = command.kind.transform();
+            let [x, y, z] = transform.translation;
+            format!("Move a piece of the level to ({x:.1},{y:.1},{z:.1})")
+        }
+        K::TranslateRotate {
+            translation: [x, y, z],
+            rotation: [rx, ry, rz],
+            ..
+        } => format!("Translate by ({x},{y},{z}) and rotate by ({rx},{ry},{rz})"),
+        K::Translate {
+            translation: [x, y, z],
+            ..
+        } => format!("Translate by ({x},{y},{z})"),
+        K::BatchSet { .. } => "Draw batches".into(),
+        K::BatchDisplayList {
+            layer,
+            batch,
+            display_list,
+            ..
+        } => format!("Load display list 0x{display_list:08X} into batch {batch} of layer {layer}"),
+        K::BatchStart { lists, .. } => format!("Use the materials at 0x{lists:08X}"),
+        K::AsmCall { param, function } => {
+            format!("Draw a batch with ASM function 0x{function:08X} (parameter = {param})")
+        }
+        _ => return None,
+    };
+    Some(match (command.attached_batches, command.display_list()) {
+        (Some(batches), _) => format!("{text}; draw the batches at 0x{batches:08X}"),
+        (None, Some((layer, address))) if command.attached_display_list.is_some() => {
+            format!("{text}; load display list 0x{address:08X} into layer {layer}")
+        }
+        _ => text,
+    })
 }
 
 pub fn describe_decomp_geo_command(command: &[u8]) -> String {
@@ -593,6 +650,54 @@ pub fn describe_f3dex2_command(command: &Fast3DCommand) -> String {
     }
 }
 
+pub fn describe_f3dex3_command(command: &Fast3DCommand) -> String {
+    use Fast3DCommandKind as K;
+    let turns = |turns: &[u8]| {
+        let end = turns.iter().position(|t| t & 0x80 != 0);
+        let used = &turns[..end.map_or(turns.len(), |i| i + 1)];
+        used.iter()
+            .map(|t| {
+                let side = if t & 1 != 0 { "left" } else { "right" };
+                format!(", {side} {}", (t & 0x7F) / 2)
+            })
+            .collect::<String>()
+    };
+    match command.kind {
+        K::TriangleSnake { first, turns: rest } => {
+            let [a, b, c] = first.map(|v| (v & 0x7F) / 2);
+            let rest = if first[2] & 0x80 != 0 {
+                String::new()
+            } else {
+                turns(&rest)
+            };
+            format!("Draw triangle snake ({a},{b},{c}){rest}")
+        }
+        K::ContinueSnake { turns: rest } => format!("Continue triangle snake{}", turns(&rest)),
+        K::MoveWord {
+            offset,
+            index: 0x0A,
+            data,
+        } => format!("Set light {} color to #{:06X}", offset / 16 + 1, data >> 8),
+        K::MoveMemOffset {
+            index: 0x0A,
+            offset,
+            address,
+            ..
+        } if offset >= 0x10 => format!("Load light {} from address 0x{address:08X}", offset / 16),
+        K::Special { opcode, .. } => match opcode {
+            0x09 => "G_ALIGHT",
+            0x0A => "G_LIGHTTORDP",
+            0x0B => "G_RELSEGMENT",
+            0xD4 => "G_FLUSH",
+            0xD5 => "G_MEMSET",
+            0xD6 => "G_DMA_IO",
+            _ => UNKNOWN,
+        }
+        .into(),
+        _ => describe_f3dex2_command(command),
+    }
+}
+
 fn fast3d_text(c: &[u8]) -> Option<String> {
     let name = match byte(c, 0)? {
         0x00 => "Do nothing",
@@ -673,6 +778,14 @@ fn fast3d_text(c: &[u8]) -> Option<String> {
             return Some(format!(
                 "Load {} texels into texture memory cache",
                 ((word(c, 4)? >> 12) & 0xFFF) + 1
+            ));
+        }
+        0xF4 => {
+            let (start, end) = (word(c, 0)?, word(c, 4)?);
+            let texels = |v: u32| ((v >> 14) & 0x3FF, (v >> 2) & 0x3FF);
+            let ((left, top), (right, bottom)) = (texels(start), texels(end));
+            return Some(format!(
+                "Load the part ({left},{top}) to ({right},{bottom}) of the texture into texture memory cache"
             ));
         }
         0xF5 => "G_SETTILE",
@@ -819,6 +932,8 @@ pub(crate) fn group_command_bytes_losslessly(kind: ScriptKind, command: &[u8]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::behavior::BehaviorFormat;
+    use crate::decomp::ForkFormat;
     use crate::dialect::{HackerSm64, Vanilla};
     use crate::geolayout::BillboardFormat;
 
@@ -848,7 +963,11 @@ mod tests {
                 LevelScriptDescriber::new(
                     9,
                     &HackerSm64 {
-                        billboard: BillboardFormat::Long,
+                        format: ForkFormat {
+                            billboard: BillboardFormat::Long,
+                            geo: GeoCommandSet::LevelBatches,
+                            behavior: BehaviorFormat::Packed,
+                        },
                     },
                 )
                 .describe(&bytes);

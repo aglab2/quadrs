@@ -37,6 +37,11 @@ pub const LEVEL_IDS: [(&str, u16); 31] = [
     ("[SlC] Peach's Secret Slide", 0x1B),
 ];
 
+const OBJECT: u8 = 0x24;
+const OBJECT_IN_NONSTOP_MODE: u8 = 0x23;
+const OBJECT_OUTSIDE_NONSTOP_MODE: u8 = 0x3A;
+const MODEL_ID_MASK: u16 = 0x0FFF;
+const AREA_WITH_RENDER_OFFSET: usize = 0x14;
 pub(crate) const WIDE_OBJECT: usize = 0x1C;
 pub(crate) const WIDE_INSTANT_WARP: usize = 0x10;
 pub(crate) const WIDE_MODEL_FROM_DL: usize = 0x0C;
@@ -264,7 +269,7 @@ impl CommandKind {
             EndArea => 0x20,
             LoadModelFromDl { .. } => 0x21,
             LoadModelFromGeo { .. } => 0x22,
-            Object { .. } => 0x24,
+            Object { .. } => OBJECT,
             Mario { .. } => 0x25,
             Warp(_) => 0x26,
             PaintingWarp(_) => 0x27,
@@ -300,6 +305,15 @@ impl CommandKind {
                 preset: r.u16(2),
                 reverb: [r.u8(4), r.u8(5)],
                 sequence: r.u16(6),
+            },
+            OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE if cmd.len() >= WIDE_OBJECT => {
+                let mut object = cmd.to_vec();
+                object[0] = OBJECT;
+                Self::decode(&object)
+            }
+            0x22 if cmd.len() >= 8 => Self::LoadModelFromGeo {
+                model: r.u16(2) & MODEL_ID_MASK,
+                geo_layout: r.u32(4),
             },
             _ => Self::decode(cmd),
         }
@@ -402,7 +416,7 @@ impl CommandKind {
                 model: r.u16(2),
                 geo_layout: r.u32(4),
             },
-            0x24 => Object {
+            OBJECT => Object {
                 acts: r.u8(2),
                 model: if cmd.len() >= WIDE_OBJECT {
                     r.u32(24) as u16
@@ -467,7 +481,11 @@ impl CommandKind {
 
     fn overlay(&self, out: &mut [u8]) {
         use CommandKind::*;
-        out[0] = self.opcode();
+        if !matches!(self, Object { .. })
+            || !matches!(out[0], OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE)
+        {
+            out[0] = self.opcode();
+        }
         let mut w = Writer(out);
         let load = |w: &mut Writer, l: &SegmentLoad| {
             w.u8(3, l.segment);
@@ -534,7 +552,8 @@ impl CommandKind {
                 model,
                 geo_layout: address,
             } => {
-                w.u16(2, *model);
+                let flags = u16::from_be_bytes([w.0[2], w.0[3]]) & !MODEL_ID_MASK;
+                w.u16(2, *model | flags);
                 w.u32(4, *address);
             }
             Object {
@@ -749,6 +768,11 @@ impl LevelScriptCommand {
 
     pub fn opcode(&self) -> u8 {
         self.kind.opcode()
+    }
+
+    pub(crate) fn render_offset(&self) -> Option<[i32; 3]> {
+        let r = Reader(&self.raw);
+        (self.raw.len() >= AREA_WITH_RENDER_OFFSET).then(|| [8, 12, 16].map(|at| r.u32(at) as i32))
     }
 
     pub fn len(&self) -> usize {
@@ -1345,5 +1369,31 @@ mod tests {
                 sequence: 9
             }
         ));
+    }
+
+    #[test]
+    fn fork_objects_and_model_flags_survive_edits() {
+        for opcode in [0x23, 0x3A] {
+            let mut raw = vec![opcode, 0x1C, 0x3F, 0, 0, 1, 0, 2, 0, 3];
+            raw.extend([
+                0, 4, 0, 5, 0, 6, 1, 2, 3, 4, 0x13, 0, 1, 0, 0, 0, 0x12, 0x34,
+            ]);
+            let mut command = LevelScriptCommand::parse_decomp(&raw).unwrap();
+            assert_eq!(command.to_bytes(), raw);
+            let CommandKind::Object { model, .. } = &mut command.kind else {
+                panic!("{:?}", command.kind);
+            };
+            *model = 0x0055;
+            raw[0x1A..].copy_from_slice(&[0, 0x55]);
+            assert_eq!(command.to_bytes(), raw);
+        }
+        let mut geo =
+            LevelScriptCommand::parse_decomp(&[0x22, 8, 0x41, 0x23, 0x0C, 0, 0, 0]).unwrap();
+        let CommandKind::LoadModelFromGeo { model, .. } = &mut geo.kind else {
+            panic!("{:?}", geo.kind);
+        };
+        assert_eq!(*model, 0x123);
+        *model = 0x124;
+        assert_eq!(geo.to_bytes(), [0x22, 8, 0x41, 0x24, 0x0C, 0, 0, 0]);
     }
 }

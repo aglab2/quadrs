@@ -57,6 +57,10 @@ pub enum BehaviorCommandKind {
     SpawnWaterDroplet {
         params: u32,
     },
+    CallIndexed {
+        index: u16,
+    },
+    RandomizeObject,
     BitClear {
         field: u8,
         value: u16,
@@ -389,36 +393,70 @@ pub fn decode_behavior_command(bytes: &[u8]) -> Result<BehaviorCommandKind> {
     })
 }
 
-pub fn decomp_behavior_command_length(opcode: u8) -> usize {
-    match opcode {
-        0x0C | 0x13 | 0x37 => 0x04,
-        0x12 | 0x14..=0x18 | 0x31 | 0x33 => 0x08,
-        _ => behavior_command_length(opcode),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BehaviorFormat {
+    Original,
+    WideOrLong,
+    Packed,
+    PackedWithoutBitClear,
+}
+
+impl BehaviorFormat {
+    fn is_packed(self) -> bool {
+        matches!(self, Self::Packed | Self::PackedWithoutBitClear)
+    }
+
+    fn original_opcode(self, opcode: u8) -> u8 {
+        match opcode {
+            0x13..=0x18 if matches!(self, Self::WideOrLong | Self::Packed) => opcode - 1,
+            _ => opcode,
+        }
     }
 }
 
-pub fn decode_decomp_behavior_command(bytes: &[u8]) -> Result<BehaviorCommandKind> {
+pub fn decomp_behavior_command_length(opcode: u8, format: BehaviorFormat) -> usize {
+    match opcode {
+        0x0C | 0x37 if format.is_packed() => 0x04,
+        0x12 if format != BehaviorFormat::Original => 0x08,
+        0x36 if format == BehaviorFormat::PackedWithoutBitClear => 0x04,
+        0x31 | 0x33 | 0x37 => 0x08,
+        _ => match format.original_opcode(opcode) {
+            0x13..=0x17 => 0x08,
+            original => behavior_command_length(original),
+        },
+    }
+}
+
+pub fn decode_decomp_behavior_command(
+    bytes: &[u8],
+    format: BehaviorFormat,
+) -> Result<BehaviorCommandKind> {
     use BehaviorCommandKind as K;
     let a = Args(bytes);
-    let kernel_address = || a.u32(0).map(|w| 0x8000_0000 | (w & 0x00FF_FFFF));
+    let address = || {
+        if format.is_packed() {
+            a.u32(0).map(|w| 0x8000_0000 | (w & 0x00FF_FFFF))
+        } else {
+            a.u32(4)
+        }
+    };
     Ok(match a.u8(0)? {
         0x01 => K::Delay { frames: a.u16(2)? },
         0x0C => K::CallNative {
-            function: kernel_address()?,
+            function: address()?,
         },
-        0x12 => K::OrLong {
+        0x12 if format != BehaviorFormat::Original => K::OrLong {
             field: a.u8(1)?,
             value: a.u32(4)?,
         },
-        opcode @ 0x13..=0x18 => {
-            let mut vanilla = bytes.to_vec();
-            vanilla[0] = opcode - 1;
-            decode_behavior_command(&vanilla)?
+        0x36 if format == BehaviorFormat::PackedWithoutBitClear => K::RandomizeObject,
+        0x37 => K::SpawnWaterDroplet { params: address()? },
+        0x38 => K::CallIndexed { index: a.u16(2)? },
+        opcode => {
+            let mut original = bytes.to_vec();
+            original[0] = format.original_opcode(opcode);
+            decode_behavior_command(&original)?
         }
-        0x37 => K::SpawnWaterDroplet {
-            params: kernel_address()?,
-        },
-        _ => decode_behavior_command(bytes)?,
     })
 }
 
@@ -463,6 +501,8 @@ impl BehaviorCommandKind {
             K::SpawnWaterDroplet { params } => {
                 format!("Spawn water droplet with parameters at 0x{params:08X}")
             }
+            K::CallIndexed { index } => format!("Call the action function of the object with argument {index}"),
+            K::RandomizeObject => "Randomize the object".into(),
             K::BitClear { field, value } => {
                 format!("(Clear bits) obj->_0x{} &= (0x{value:04X} ^ 0xFFFF)", f(field))
             }
@@ -721,8 +761,9 @@ mod tests {
     fn decomp_opcodes_are_shifted() {
         use BehaviorCommandKind as K;
         let decode = |raw: &[u8]| {
-            assert_eq!(decomp_behavior_command_length(raw[0]), raw.len());
-            decode_decomp_behavior_command(raw).unwrap()
+            let format = BehaviorFormat::Packed;
+            assert_eq!(decomp_behavior_command_length(raw[0], format), raw.len());
+            decode_decomp_behavior_command(raw, format).unwrap()
         };
         assert_eq!(
             decode(&[0x0C, 0x30, 1, 2]),
@@ -749,6 +790,48 @@ mod tests {
         assert_eq!(
             decode(&[0x33, 1, 0, 0, 0, 0, 0, 4]),
             K::ParentBitClear { field: 1, value: 4 }
+        );
+    }
+
+    #[test]
+    fn forks_disagree_about_opcodes() {
+        use BehaviorCommandKind as K;
+        use BehaviorFormat::*;
+        let native = K::CallNative {
+            function: 0x8030_0102,
+        };
+        for (format, raw) in [
+            (Original, &[0x0C, 0, 0, 0, 0x80, 0x30, 1, 2][..]),
+            (WideOrLong, &[0x0C, 0, 0, 0, 0x80, 0x30, 1, 2]),
+            (Packed, &[0x0C, 0x30, 1, 2]),
+            (PackedWithoutBitClear, &[0x0C, 0x30, 1, 2]),
+        ] {
+            assert_eq!(decomp_behavior_command_length(raw[0], format), raw.len());
+            assert_eq!(decode_decomp_behavior_command(raw, format).unwrap(), native);
+        }
+        for (format, first_random) in [
+            (Original, 0x13),
+            (WideOrLong, 0x14),
+            (Packed, 0x14),
+            (PackedWithoutBitClear, 0x13),
+        ] {
+            for opcode in first_random..first_random + 5 {
+                assert_eq!(
+                    decomp_behavior_command_length(opcode, format),
+                    8,
+                    "{format:?} {opcode:02X}"
+                );
+            }
+        }
+        assert_eq!(decomp_behavior_command_length(0x12, Original), 4);
+        assert_eq!(decomp_behavior_command_length(0x12, WideOrLong), 8);
+        assert_eq!(
+            decode_decomp_behavior_command(&[0x36, 0, 0, 0], PackedWithoutBitClear).unwrap(),
+            K::RandomizeObject
+        );
+        assert_eq!(
+            decode_decomp_behavior_command(&[0x38, 0, 0, 7], Packed).unwrap(),
+            K::CallIndexed { index: 7 }
         );
     }
 }

@@ -222,3 +222,16 @@ pub fn temp_dir(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+pub fn fork_roms() -> Vec<PathBuf> {
+    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../_testing"));
+    let builds = std::fs::read_dir(root).into_iter().flatten();
+    let mut roms: Vec<PathBuf> = builds
+        .filter_map(|e| std::fs::read_dir(e.ok()?.path().join("build/us_n64")).ok())
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "z64"))
+        .collect();
+    roms.sort();
+    roms
+}

@@ -295,6 +295,7 @@ mod tests {
                 width: 2,
                 height: 1,
                 tile: [5, 1],
+                image_part: None,
                 rgba: vec![1, 1, 1, 1, 2, 2, 2, 2],
                 wrap_s: wrap,
                 wrap_t: TextureWrap::Repeat,

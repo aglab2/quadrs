@@ -1,12 +1,17 @@
 use super::{Dialect, DisplayListKey, SkyTilePosition};
 use crate::behavior::{
-    BehaviorCommandKind, decode_decomp_behavior_command, decomp_behavior_command_length,
+    BehaviorCommandKind, BehaviorFormat, decode_decomp_behavior_command,
+    decomp_behavior_command_length,
 };
 use crate::collision::CollisionTriangles;
+use crate::decomp::ForkFormat;
 use crate::descriptions::{
-    decomp_level_text, describe_decomp_geo_command, group_command_bytes_losslessly,
+    decomp_level_text, describe_decomp_geo_command, describe_fork_geo_command,
+    group_command_bytes_losslessly,
 };
-use crate::geolayout::{BillboardFormat, GeoCommand, GeoCommandKind, decomp_geo_command_length};
+use crate::geolayout::{
+    BillboardFormat, GeoCommand, GeoCommandKind, GeoCommandSet, decomp_geo_command_length,
+};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
@@ -14,13 +19,47 @@ use crate::segments::SegmentBanks;
 use crate::service::ScriptKind;
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
+use std::sync::LazyLock;
 
 const END_CAKE_LEVEL: u16 = 0x19;
 const SKYBOX_TABLE_COLUMNS: usize = 10;
 
 #[derive(Debug, Clone, Copy)]
 pub struct HackerSm64 {
-    pub billboard: BillboardFormat,
+    pub format: ForkFormat,
+}
+
+const BILLBOARDS: [BillboardFormat; 2] = [BillboardFormat::Short, BillboardFormat::Long];
+const GEO_SETS: [GeoCommandSet; 3] = [
+    GeoCommandSet::Standard,
+    GeoCommandSet::Batches,
+    GeoCommandSet::LevelBatches,
+];
+const BEHAVIORS: [BehaviorFormat; 4] = [
+    BehaviorFormat::Original,
+    BehaviorFormat::WideOrLong,
+    BehaviorFormat::Packed,
+    BehaviorFormat::PackedWithoutBitClear,
+];
+const FORMAT_COUNT: usize = BILLBOARDS.len() * GEO_SETS.len() * BEHAVIORS.len();
+
+static DIALECTS: LazyLock<[HackerSm64; FORMAT_COUNT]> = LazyLock::new(|| {
+    std::array::from_fn(|i| HackerSm64 {
+        format: ForkFormat {
+            billboard: BILLBOARDS[i % 2],
+            geo: GEO_SETS[i / 2 % 3],
+            behavior: BEHAVIORS[i / 6],
+        },
+    })
+});
+
+impl HackerSm64 {
+    pub fn with_format(format: ForkFormat) -> &'static Self {
+        DIALECTS
+            .iter()
+            .find(|d| d.format == format)
+            .expect("every format has a dialect")
+    }
 }
 
 impl Dialect for HackerSm64 {
@@ -43,15 +82,16 @@ impl Dialect for HackerSm64 {
     }
 
     fn geo_command_length(&self, bytes: &[u8]) -> usize {
-        decomp_geo_command_length(bytes, self.billboard)
+        decomp_geo_command_length(bytes, self.format.billboard, self.format.geo)
     }
 
     fn parse_geo_command(&self, bytes: &[u8]) -> Result<GeoCommand> {
-        GeoCommand::parse_decomp(bytes)
+        GeoCommand::parse_decomp(bytes, self.format.geo)
     }
 
     fn describe_geo_command(&self, command: &GeoCommand) -> String {
-        describe_decomp_geo_command(command.raw())
+        describe_fork_geo_command(command, self.format.geo)
+            .unwrap_or_else(|| describe_decomp_geo_command(command.raw()))
     }
 
     fn geo_branch_ends(
@@ -72,11 +112,11 @@ impl Dialect for HackerSm64 {
     }
 
     fn behavior_command_length(&self, opcode: u8) -> usize {
-        decomp_behavior_command_length(opcode)
+        decomp_behavior_command_length(opcode, self.format.behavior)
     }
 
     fn parse_behavior_command(&self, bytes: &[u8]) -> Result<BehaviorCommandKind> {
-        decode_decomp_behavior_command(bytes)
+        decode_decomp_behavior_command(bytes, self.format.behavior)
     }
 
     fn behavior_ends(&self, kind: &BehaviorCommandKind) -> bool {

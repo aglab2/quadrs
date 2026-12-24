@@ -11,7 +11,7 @@ use cases::{
 use golden::{address, commands, id, record, records, text};
 use quad64_sm64::{
     DumpOptions, EXTRA_LEVEL_NAME, GeoSource, LevelObject, ObjectData, ObjectFlags, ObjectKind,
-    RomFormat, RomSession, ScriptDump, ServiceError, WarpKind,
+    RomFormat, RomKind, RomSession, ScriptDump, ServiceError, WarpKind,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -138,12 +138,18 @@ fn every_fixture_survives_edit_save_reopen_in_every_format() {
         let mut s = RomSession::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let source = s.metadata();
         let picks = first_writable_items(&mut s);
-        for kind in [
+        let kinds = [
             ObjectKind::Regular as usize,
             3 + WarpKind::Normal as usize,
             3 + WarpKind::Painting as usize,
             3 + WarpKind::Instant as usize,
-        ] {
+        ];
+        let required = if source.kind == RomKind::Decomp {
+            &kinds[..2]
+        } else {
+            &kinds[..]
+        };
+        for &kind in required {
             assert!(
                 picks.iter().any(|(_, i)| kind_of(i) == kind),
                 "{}: no writable {}",

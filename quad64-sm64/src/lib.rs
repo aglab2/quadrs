@@ -12,6 +12,7 @@ pub mod fast3d;
 pub mod geolayout;
 pub mod level;
 pub mod levelscript;
+pub mod materials;
 pub mod mutation;
 pub mod rom;
 pub mod segments;
@@ -22,7 +23,7 @@ pub mod warps;
 
 pub use assembly::{JalCall, find_jals_in_function};
 pub use behavior::{
-    BehaviorCommand, BehaviorCommandKind, BehaviorScript, behavior_command_length,
+    BehaviorCommand, BehaviorCommandKind, BehaviorFormat, BehaviorScript, behavior_command_length,
     behavior_field_offset, decode_behavior_command, parse_behavior_script,
 };
 pub use collision::{CollisionMap, CollisionTriangles};
@@ -38,7 +39,7 @@ pub use compression::mio0::{
 pub use compression::rnc::{Rnc1, Rnc2, decode_rnc1, decode_rnc2};
 pub use compression::yay0::{Yay0, decode_yay0};
 pub use compression::{COMPRESSORS, Compressor, compressor_names, find_compressor};
-pub use decomp::DecompLayout;
+pub use decomp::{DecompLayout, EngineSegment, ForkFormat};
 pub use descriptions::{
     LevelScriptDescriber, describe_fast3d_command, describe_geo_command, format_command_bytes,
 };
@@ -53,9 +54,9 @@ pub use fast3d::{
     parse_display_list, parse_level_models,
 };
 pub use geolayout::{
-    BillboardFormat, GeoCommand, GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode,
-    GeoSource, LevelGeoLayout, decomp_geo_command_length, geo_command_length, parse_geo_layout,
-    parse_geo_layout_partial, parse_level_geo_layouts,
+    BillboardFormat, GeoCommand, GeoCommandKind, GeoCommandSet, GeoDisplayList, GeoLayout,
+    GeoLayoutNode, GeoSource, LevelGeoLayout, decomp_geo_command_length, geo_command_length,
+    parse_geo_layout, parse_geo_layout_partial, parse_level_geo_layouts,
 };
 pub use level::{
     Area, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject, Object3D, ObjectData,

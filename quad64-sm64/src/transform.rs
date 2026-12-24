@@ -29,8 +29,15 @@ impl Transform {
     }
 
     pub fn rotate_translate(degrees: [i16; 3], translation: [i16; 3]) -> Self {
-        let [(sx, cx), (sy, cy), (sz, cz)] = degrees
-            .map(|d| (f64::from(((i32::from(d) << 15) / 180) as i16) * PI / 32768.0).sin_cos());
+        Self::from_angles(
+            degrees.map(|d| ((i32::from(d) << 15) / 180) as i16),
+            translation.map(f32::from),
+        )
+    }
+
+    pub fn from_angles(angles: [i16; 3], translation: [f32; 3]) -> Self {
+        let [(sx, cx), (sy, cy), (sz, cz)] =
+            angles.map(|a| (f64::from(a) * PI / 32768.0).sin_cos());
         let linear = [
             [sy * sz * sx + cy * cz, sy * cz * sx - cy * sz, cx * sy],
             [cx * sz, cx * cz, -sx],
@@ -38,7 +45,7 @@ impl Transform {
         ];
         Self {
             linear: linear.map(|row| row.map(|c| c as f32)),
-            translation: translation.map(f32::from),
+            translation,
         }
     }
 

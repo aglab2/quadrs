@@ -1,19 +1,25 @@
 mod common;
 
-use common::{Harness, decomp_fixture};
+use common::{Harness, decomp_fixture, fork_roms};
 use quad64_app::MenuAction;
 use quad64_app::viewer::Scene;
 use quad64_sm64::LEVEL_IDS;
+use std::path::Path;
 
 const END_SCREEN: u16 = 0x19;
 
-#[test]
-fn every_level_of_a_decomp_rom_opens_in_the_ui() {
-    let Some(rom) = decomp_fixture() else { return };
+fn open_every_level(rom: &Path) {
     let mut h = Harness::new();
-    assert!(h.state.open_rom(&rom));
+    assert!(h.state.open_rom(rom), "{}", rom.display());
     assert_eq!(h.state.error, None);
-    assert!(h.shows("HackerSM64 | North America | Big Endian"));
+    let shown = h.visible();
+    assert!(
+        shown
+            .iter()
+            .any(|(text, _)| text.ends_with(" | North America | Big Endian")),
+        "{}",
+        rom.display()
+    );
     let mut opened = 0;
     for (_, level) in LEVEL_IDS {
         h.state.apply(MenuAction::LoadLevel(level));
@@ -31,9 +37,11 @@ fn every_level_of_a_decomp_rom_opens_in_the_ui() {
         let scene = Scene::from_level(loaded);
         for area in loaded.area_ids() {
             let visual = scene.areas[&area].visual.unwrap();
+            let draws_nothing = loaded.area_model(area).unwrap().display_lists.is_empty();
             assert!(
-                level == END_SCREEN || scene.models[visual].triangle_count() > 0,
-                "{level:02X}:{area:02X}"
+                level == END_SCREEN || draws_nothing || scene.models[visual].triangle_count() > 0,
+                "{} {level:02X}:{area:02X}",
+                rom.display()
             );
         }
         for area in loaded.area_ids() {
@@ -44,6 +52,20 @@ fn every_level_of_a_decomp_rom_opens_in_the_ui() {
     }
     assert!(opened >= 30, "{opened}");
     assert!(!h.state.service.is_dirty());
+}
+
+#[test]
+fn every_level_of_a_decomp_rom_opens_in_the_ui() {
+    if let Some(rom) = decomp_fixture() {
+        open_every_level(&rom);
+    }
+}
+
+#[test]
+fn every_level_of_the_forks_opens_in_the_ui() {
+    for rom in fork_roms() {
+        open_every_level(&rom);
+    }
 }
 
 #[test]

@@ -1,10 +1,14 @@
 use crate::assembly::find_jals_in_function;
 use crate::compression::find_compressor;
-use crate::decomp::DecompLayout;
+#[cfg(test)]
+use crate::decomp::ForkFormat;
+use crate::decomp::{DecompLayout, EngineSegment};
 use crate::dialect::{Dialect, HackerSm64, Vanilla};
-use crate::fast3d::Microcode;
-use crate::geolayout::BillboardFormat;
+use crate::fast3d::{DisplayList, Microcode};
+use crate::geolayout::{GeoCommandSet, LevelContext};
 use crate::level::PresetTables;
+#[cfg(test)]
+use crate::materials::MaterialTables;
 use crate::rom::{RomDescriptor, RomRegion};
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeMap;
@@ -12,6 +16,7 @@ use std::sync::Arc;
 
 pub const SEG02_DEFAULT_LOCATION: (u32, u32) = (0x108A40, 0x114750);
 pub const MIO0_MAGIC: [u8; 4] = *b"MIO0";
+const ENGINE_SEGMENT: u8 = 0x80;
 const BLOCK_HEADER_SIZE: usize = 0x10;
 pub const LEVEL_SCRIPT_START: u32 = 0x1500_0000;
 
@@ -33,7 +38,8 @@ pub struct Segment02Info {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SegmentBanks {
-    decomp: Option<DecompLayout>,
+    decomp: Option<Arc<DecompLayout>>,
+    level_context: LevelContext,
     global: BTreeMap<u8, SegmentBank>,
     per_area: BTreeMap<u8, BTreeMap<u8, SegmentBank>>,
 }
@@ -108,10 +114,11 @@ impl SegmentBanks {
 
     pub fn for_rom_bytes(rom: &[u8], region: RomRegion) -> Result<Self> {
         let mut banks = Self::new();
-        if let Some(layout) = DecompLayout::detect(rom)? {
-            banks.decomp = Some(layout);
+        if let Some(layout) = DecompLayout::detect(rom)?.map(Arc::new) {
+            banks.decomp = Some(layout.clone());
             banks.load_raw(rom, 0x15, layout.scripts.0, layout.scripts.1, None)?;
             banks.load_compressed(rom, 0x02, layout.segment_02.0, layout.segment_02.1)?;
+            banks.load_engine(rom, &layout.engine)?;
             return Ok(banks);
         }
         let (start, end) = seg15_location(rom, region)?;
@@ -126,38 +133,65 @@ impl SegmentBanks {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_decomp_for_tests(&mut self, billboard: BillboardFormat) {
-        self.decomp = Some(DecompLayout {
+    pub(crate) fn set_decomp_for_tests(&mut self, format: ForkFormat) {
+        self.decomp = Some(Arc::new(DecompLayout {
             scripts: (0, 0),
             script_entry: 0,
             segment_02: (0, 0),
             presets: PresetTables::for_region(RomRegion::NorthAmerica),
             microcode: Microcode::F3dex2,
-            billboard,
-        });
+            format,
+            engine: Vec::new(),
+            materials: MaterialTables::default(),
+        }));
     }
 
     pub fn decomp(&self) -> Option<&DecompLayout> {
-        self.decomp.as_ref()
+        self.decomp.as_deref()
     }
 
     pub fn dialect(&self) -> &'static dyn Dialect {
-        match self.decomp {
-            Some(DecompLayout {
-                billboard: BillboardFormat::Short,
-                ..
-            }) => &HackerSm64 {
-                billboard: BillboardFormat::Short,
-            },
-            Some(_) => &HackerSm64 {
-                billboard: BillboardFormat::Long,
-            },
+        match &self.decomp {
+            Some(layout) => HackerSm64::with_format(layout.format),
             None => &Vanilla,
         }
     }
 
+    pub(crate) fn geo_command_set(&self) -> GeoCommandSet {
+        self.decomp()
+            .map_or(GeoCommandSet::Standard, |d| d.format.geo)
+    }
+
+    pub(crate) fn set_level_context(&mut self, context: LevelContext) {
+        self.level_context = context;
+    }
+
+    pub(crate) fn level_batches(&self) -> Option<u32> {
+        self.level_context.batches
+    }
+
+    pub(crate) fn render_offset(&self, area: u8) -> [i32; 3] {
+        self.level_context
+            .render_offsets
+            .get(&area)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn batch_material(&self, layer: u8, batch: u16) -> Option<u32> {
+        self.decomp()?.materials.batch(layer, batch)
+    }
+
+    pub(crate) fn coin_material(&self) -> Option<u32> {
+        self.decomp()?.materials.alpha.first().copied()
+    }
+
+    pub(crate) fn layer_material(&self, layer: u8, list: &DisplayList) -> Option<u32> {
+        self.decomp()?.materials.for_layer(self, layer, list)
+    }
+
     pub fn microcode(&self) -> Microcode {
-        self.decomp.map_or(Microcode::Fast3D, |d| d.microcode)
+        self.decomp().map_or(Microcode::Fast3D, |d| d.microcode)
     }
 
     pub fn model_id(&self, model: u16) -> u16 {
@@ -165,12 +199,12 @@ impl SegmentBanks {
     }
 
     pub fn preset_tables(&self, region: RomRegion) -> PresetTables {
-        self.decomp
+        self.decomp()
             .map_or_else(|| PresetTables::for_region(region), |d| d.presets)
     }
 
     pub fn script_entry(&self) -> u32 {
-        self.decomp.map_or(LEVEL_SCRIPT_START, |d| d.script_entry)
+        self.decomp().map_or(LEVEL_SCRIPT_START, |d| d.script_entry)
     }
 
     pub fn insert(&mut self, segment: u8, bank: SegmentBank, area: Option<u8>) {
@@ -182,6 +216,32 @@ impl SegmentBanks {
                 self.global.insert(segment, bank);
             }
         }
+    }
+
+    fn load_engine(&mut self, rom: &[u8], parts: &[EngineSegment]) -> Result<()> {
+        let mut data = Vec::new();
+        for part in parts {
+            let bytes = rom.get(part.rom.0 as usize..part.rom.1 as usize).ok_or(
+                Quad64CoreError::OutOfBounds {
+                    offset: part.rom.0 as usize,
+                    len: (part.rom.1 - part.rom.0) as usize,
+                },
+            )?;
+            let start = split_segmented(part.ram).1 as usize;
+            if data.len() < start + bytes.len() {
+                data.resize(start + bytes.len(), 0);
+            }
+            data[start..start + bytes.len()].copy_from_slice(bytes);
+        }
+        if !data.is_empty() {
+            let bank = SegmentBank {
+                rom_start: 0,
+                is_compressed: true,
+                data: Arc::new(data),
+            };
+            self.insert(ENGINE_SEGMENT, bank, None);
+        }
+        Ok(())
     }
 
     pub fn load_raw(
@@ -248,8 +308,10 @@ impl SegmentBanks {
     }
 
     pub fn clear_level(&mut self) {
-        self.global.retain(|seg, _| matches!(seg, 0x02 | 0x15));
+        self.global
+            .retain(|seg, _| matches!(*seg, 0x02 | 0x15 | ENGINE_SEGMENT));
         self.per_area.clear();
+        self.level_context = LevelContext::default();
     }
 
     pub fn bank(&self, segment: u8, area: Option<u8>) -> Option<&SegmentBank> {

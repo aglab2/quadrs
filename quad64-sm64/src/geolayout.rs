@@ -1,9 +1,10 @@
 use crate::dialect::DisplayListKey;
-use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
+use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const MAX_GEO_DEPTH: usize = 256;
@@ -108,6 +109,26 @@ pub enum GeoCommandKind {
         front: u32,
         back: u32,
     },
+    LevelTransform {
+        opcode: u8,
+        layer: u8,
+        translation: [i32; 3],
+        angles: [i16; 3],
+    },
+    BatchDisplayList {
+        opcode: u8,
+        layer: u8,
+        batch: u16,
+        display_list: u32,
+    },
+    BatchSet {
+        opcode: u8,
+        layer: u8,
+    },
+    BatchStart {
+        opcode: u8,
+        lists: u32,
+    },
     Unknown {
         opcode: u8,
         data: Vec<u8>,
@@ -139,6 +160,159 @@ pub enum BillboardFormat {
     Long,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GeoCommandSet {
+    Standard,
+    Batches,
+    LevelBatches,
+}
+
+const FIRST_BATCH_COMMAND: u8 = 0x22;
+const BATCH_COMMANDS_IN_LEVEL_SET: u8 = 0x2A;
+const LEVEL_UNITS: f32 = 0.000_124_931_34;
+const RENDER_OFFSET_SCALE: f32 = 10.0;
+const NO_BATCHES: u32 = 0x8000_0000;
+const BATCH_COMMAND_SIZE: u32 = 8;
+const LAYER_BATCHES_SIZE: u32 = 8;
+const BATCH_MATERIAL_SIZE: u32 = 12;
+
+impl GeoCommandSet {
+    fn fork_command(self, opcode: u8) -> Option<ForkCommand> {
+        use ForkCommand::*;
+        let opcode = match self {
+            Self::Standard => return None,
+            Self::Batches if opcode >= FIRST_BATCH_COMMAND => {
+                opcode - FIRST_BATCH_COMMAND + BATCH_COMMANDS_IN_LEVEL_SET
+            }
+            _ => opcode,
+        };
+        Some(match opcode {
+            0x21 => Coin,
+            0x22 => LevelTranslateRotate,
+            0x23 => LevelTranslate,
+            0x25 | 0x28 => TranslateRotate,
+            0x24 | 0x26 | 0x27 => Translate,
+            0x29 => BatchSet,
+            0x2A => BatchDisplayList,
+            0x2B => BatchAsmCall,
+            0x2C => BatchAnimation,
+            0x2D => BatchStart,
+            0x2E => BatchTranslate,
+            0x2F => BatchTranslateRotate,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForkCommand {
+    Coin,
+    LevelTranslateRotate,
+    LevelTranslate,
+    TranslateRotate,
+    Translate,
+    BatchSet,
+    BatchDisplayList,
+    BatchAsmCall,
+    BatchAnimation,
+    BatchStart,
+    BatchTranslate,
+    BatchTranslateRotate,
+}
+
+impl ForkCommand {
+    fn has_batches(self) -> bool {
+        use ForkCommand::*;
+        matches!(
+            self,
+            LevelTranslateRotate
+                | LevelTranslate
+                | BatchSet
+                | BatchTranslate
+                | BatchTranslateRotate
+        )
+    }
+
+    fn base_length(self) -> usize {
+        use ForkCommand::*;
+        match self {
+            BatchSet => 0x04,
+            Translate | BatchTranslate | BatchDisplayList | BatchAsmCall => 0x08,
+            Coin | BatchAnimation | BatchStart => 0x0C,
+            TranslateRotate | BatchTranslateRotate | LevelTranslate => 0x10,
+            LevelTranslateRotate => 0x14,
+        }
+    }
+
+    fn has_attachment(self, params: u8) -> bool {
+        use ForkCommand::*;
+        let flag = params & ATTACHED_DISPLAY_LIST != 0;
+        match self {
+            LevelTranslateRotate => !flag,
+            BatchSet => true,
+            Coin | BatchDisplayList | BatchAsmCall | BatchAnimation | BatchStart => false,
+            _ => flag,
+        }
+    }
+
+    fn length(self, params: u8) -> usize {
+        self.base_length() + 4 * usize::from(self.has_attachment(params))
+    }
+
+    fn decode(self, cmd: &[u8]) -> GeoCommandKind {
+        use GeoCommandKind as K;
+        let (opcode, layer) = (cmd[0], cmd[1] & LAYER_MASK);
+        let i16_at = |o: usize| i16::from_be_bytes([cmd[o], cmd[o + 1]]);
+        let u32_at = |o: usize| u32::from_be_bytes([cmd[o], cmd[o + 1], cmd[o + 2], cmd[o + 3]]);
+        let vec3 = |o: usize| [i16_at(o), i16_at(o + 2), i16_at(o + 4)];
+        let wide3 = |o: usize| [u32_at(o), u32_at(o + 4), u32_at(o + 8)].map(|v| v as i32);
+        match self {
+            Self::Coin => K::Coin {
+                opcode,
+                layer,
+                front: u32_at(4),
+                back: u32_at(8),
+            },
+            Self::LevelTranslateRotate => K::LevelTransform {
+                opcode,
+                layer,
+                translation: wide3(8),
+                angles: vec3(2),
+            },
+            Self::LevelTranslate => K::LevelTransform {
+                opcode,
+                layer,
+                translation: wide3(4),
+                angles: [0; 3],
+            },
+            Self::TranslateRotate | Self::BatchTranslateRotate => K::TranslateRotate {
+                layer,
+                translation: vec3(4),
+                rotation: vec3(10),
+            },
+            Self::Translate | Self::BatchTranslate => K::Translate {
+                layer,
+                translation: vec3(2),
+            },
+            Self::BatchSet => K::BatchSet { opcode, layer },
+            Self::BatchDisplayList | Self::BatchAnimation => K::BatchDisplayList {
+                opcode,
+                layer,
+                batch: i16_at(2) as u16,
+                display_list: u32_at(4),
+            },
+            Self::BatchAsmCall => K::AsmCall {
+                param: i16_at(2) as u16,
+                function: u32_at(4),
+            },
+            Self::BatchStart => K::BatchStart {
+                opcode,
+                lists: u32_at(4),
+            },
+        }
+    }
+}
+
 fn is_segmented_at(bytes: &[u8], at: usize) -> bool {
     trailing_address(bytes, at).is_some_and(|a| (0x01..0x20).contains(&(a >> 24)))
 }
@@ -166,8 +340,15 @@ fn decomp_layer(bytes: &[u8]) -> u8 {
     bytes.get(1).copied().unwrap_or(0) & mask
 }
 
-pub fn decomp_geo_command_length(bytes: &[u8], billboard: BillboardFormat) -> usize {
+pub fn decomp_geo_command_length(
+    bytes: &[u8],
+    billboard: BillboardFormat,
+    set: GeoCommandSet,
+) -> usize {
     let (opcode, params) = (bytes[0], bytes.get(1).copied().unwrap_or(0));
+    if let Some(command) = set.fork_command(opcode) {
+        return command.length(params);
+    }
     let base = match opcode {
         0x0A => return if params == 0 { 0x08 } else { 0x0C },
         0x10 => match compact_layout(bytes) {
@@ -234,8 +415,13 @@ impl GeoCommandKind {
             Nop1E => 0x1E,
             Nop1F => 0x1F,
             CullingRadius { .. } => 0x20,
-            CullingBox { opcode, .. } | Coin { opcode, .. } => *opcode,
-            Unknown { opcode, .. } => *opcode,
+            CullingBox { opcode, .. }
+            | Coin { opcode, .. }
+            | LevelTransform { opcode, .. }
+            | BatchDisplayList { opcode, .. }
+            | BatchSet { opcode, .. }
+            | BatchStart { opcode, .. }
+            | Unknown { opcode, .. } => *opcode,
         }
     }
 
@@ -254,12 +440,17 @@ impl GeoCommandKind {
                 layer,
                 front: display_list,
                 ..
+            }
+            | GeoCommandKind::BatchDisplayList {
+                layer,
+                display_list,
+                ..
             } => Some((*layer, *display_list)),
             _ => None,
         }
     }
 
-    fn decode_decomp(cmd: &[u8]) -> Self {
+    fn decode_decomp(cmd: &[u8], set: GeoCommandSet) -> Self {
         use GeoCommandKind::*;
         let (opcode, params) = (cmd[0], cmd.get(1).copied().unwrap_or(0));
         let billboard = if cmd.len() < LONG_BILLBOARD_LENGTH {
@@ -267,11 +458,14 @@ impl GeoCommandKind {
         } else {
             BillboardFormat::Long
         };
-        if cmd.len() < decomp_geo_command_length(cmd, billboard) {
+        if cmd.len() < decomp_geo_command_length(cmd, billboard, set) {
             return Unknown {
                 opcode,
                 data: cmd[1..].to_vec(),
             };
+        }
+        if let Some(command) = set.fork_command(opcode) {
+            return command.decode(cmd);
         }
         let layer = decomp_layer(cmd);
         let i16_at = |o: usize| i16::from_be_bytes([cmd[o], cmd[o + 1]]);
@@ -344,6 +538,11 @@ impl GeoCommandKind {
             Self::Translate { translation, .. }
             | Self::Billboard { translation, .. }
             | Self::DisplayListWithOffset { translation, .. } => Transform::translate(*translation),
+            Self::LevelTransform {
+                translation,
+                angles,
+                ..
+            } => Transform::from_angles(*angles, translation.map(|v| v as f32 * LEVEL_UNITS)),
             Self::Scale { scale, .. } => Transform::scale(*scale as f32 / DEFAULT_SCALE as f32),
             _ => Transform::default(),
         }
@@ -452,6 +651,8 @@ pub struct GeoCommand {
     pub kind: GeoCommandKind,
     #[serde(default)]
     pub attached_display_list: Option<u32>,
+    #[serde(default)]
+    pub attached_batches: Option<u32>,
     raw: Vec<u8>,
 }
 
@@ -465,13 +666,25 @@ impl GeoCommand {
         Ok(Self {
             kind: GeoCommandKind::decode(bytes),
             attached_display_list: None,
+            attached_batches: None,
             raw: bytes.to_vec(),
         })
     }
 
-    pub fn parse_decomp(bytes: &[u8]) -> Result<Self> {
+    pub fn parse_decomp(bytes: &[u8], set: GeoCommandSet) -> Result<Self> {
         let mut command = Self::parse(bytes)?;
-        command.kind = GeoCommandKind::decode_decomp(bytes);
+        command.kind = GeoCommandKind::decode_decomp(bytes, set);
+        if let Some(fork) = set.fork_command(bytes[0]) {
+            let attached = Some(fork)
+                .filter(|f| bytes.get(1).is_some_and(|p| f.has_attachment(*p)))
+                .and_then(|f| trailing_address(bytes, f.base_length()));
+            if fork.has_batches() {
+                command.attached_batches = attached.filter(|a| *a != NO_BATCHES);
+            } else {
+                command.attached_display_list = attached;
+            }
+            return Ok(command);
+        }
         let has_display_list = matches!(bytes[0], 0x10 | 0x11 | 0x12 | 0x14 | 0x1D)
             && bytes.len() > 4
             && bytes[1] & ATTACHED_DISPLAY_LIST != 0;
@@ -514,6 +727,8 @@ pub struct GeoDisplayList {
     pub transform: Option<Transform>,
     pub first_use: bool,
     pub command_address: u32,
+    #[serde(default)]
+    pub material: Option<u32>,
 }
 
 impl GeoDisplayList {
@@ -637,6 +852,42 @@ impl GeoWalker<'_> {
     }
 
     fn record(&mut self, layer: u8, address: u32, command_address: u32) {
+        self.record_with(layer, address, command_address, None);
+    }
+
+    fn record_batches(&mut self, layer: u8, mut commands: u32, command_address: u32) -> Result<()> {
+        let word = |banks: &SegmentBanks, address: u32| {
+            banks
+                .read(address, 4, None)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let lists = self.banks.level_batches();
+        loop {
+            let id = (word(self.banks, commands)? >> 16) as i16;
+            if id == 0 {
+                return Ok(());
+            }
+            let batch = (-1 - i32::from(id)) as u32;
+            let display_list = word(self.banks, commands + 4)?;
+            let material = lists.and_then(|lists| {
+                let of_layer = lists + u32::from(layer) * LAYER_BATCHES_SIZE;
+                let count = word(self.banks, of_layer).ok()?;
+                let materials = word(self.banks, of_layer + 4).ok()?;
+                (batch < count)
+                    .then(|| word(self.banks, materials + batch * BATCH_MATERIAL_SIZE).ok())?
+            });
+            self.record_with(layer, display_list, command_address, material);
+            commands += BATCH_COMMAND_SIZE;
+        }
+    }
+
+    fn record_with(
+        &mut self,
+        layer: u8,
+        address: u32,
+        command_address: u32,
+        material: Option<u32>,
+    ) {
         let first_use = self.first_use(address);
         self.display_lists.push(GeoDisplayList {
             address,
@@ -646,6 +897,7 @@ impl GeoWalker<'_> {
             transform: self.node_transform,
             first_use,
             command_address,
+            material,
         });
     }
 
@@ -691,6 +943,14 @@ impl GeoWalker<'_> {
             self.node_transform = dialect
                 .geo_transform(&command.kind)
                 .map(|local| parent.then_local(&local));
+            if let (GeoCommandKind::LevelTransform { .. }, Some(transform), Some(area)) =
+                (&command.kind, &mut self.node_transform, self.area)
+            {
+                let origin = self.banks.render_offset(area);
+                for (axis, offset) in transform.translation.iter_mut().zip(origin) {
+                    *axis -= offset as f32 * RENDER_OFFSET_SCALE;
+                }
+            }
             let seg_address = (seg as u32) << 24 | *off;
             let rom_address = self.banks.resolve_parts(seg, *off, self.area).ok();
             let mut children = Vec::new();
@@ -749,16 +1009,30 @@ impl GeoWalker<'_> {
                 GeoCommandKind::DisplayList {
                     layer,
                     display_list,
-                }
-                | GeoCommandKind::Coin {
-                    layer,
-                    front: display_list,
-                    ..
                 } => {
                     if display_list >> 24 <= 0x20 {
                         self.builder_offset = self.total_offset();
                         self.record(*layer, *display_list, seg_address);
                     }
+                }
+                GeoCommandKind::Coin {
+                    layer,
+                    front: display_list,
+                    ..
+                } => {
+                    self.builder_offset = self.total_offset();
+                    let material = self.banks.coin_material();
+                    self.record_with(*layer, *display_list, seg_address, material);
+                }
+                GeoCommandKind::BatchDisplayList {
+                    layer,
+                    batch,
+                    display_list,
+                    ..
+                } => {
+                    self.builder_offset = self.total_offset();
+                    let material = self.banks.batch_material(*layer, *batch);
+                    self.record_with(*layer, *display_list, seg_address, material);
                 }
                 GeoCommandKind::Background { .. } => {
                     self.banks.resolve_parts(seg, *off, self.area)?;
@@ -786,6 +1060,10 @@ impl GeoWalker<'_> {
                 self.builder_offset = self.total_offset();
                 self.record(decomp_layer(bytes), address, seg_address);
             }
+            if let Some(address) = command.attached_batches {
+                self.builder_offset = self.total_offset();
+                self.record_batches(decomp_layer(bytes), address, seg_address)?;
+            }
             out.push(GeoLayoutNode {
                 seg_address,
                 rom_address,
@@ -797,6 +1075,39 @@ impl GeoWalker<'_> {
             }
             *off = off.wrapping_add(len as u32);
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LevelContext {
+    pub batches: Option<u32>,
+    pub render_offsets: BTreeMap<u8, [i32; 3]>,
+}
+
+impl LevelContext {
+    pub(crate) fn find(loaded: &SegmentBanks, script: &LevelScript) -> Self {
+        let mut context = Self::default();
+        if loaded.geo_command_set() != GeoCommandSet::LevelBatches {
+            return context;
+        }
+        for node in script.flatten() {
+            let CommandKind::Area { area, geo_layout } = node.command.kind else {
+                continue;
+            };
+            if let Some(offset) = node.command.render_offset() {
+                context.render_offsets.insert(area, offset);
+            }
+            let (layout, _) = parse_geo_layout_partial(loaded, geo_layout, Some(area));
+            let start = layout
+                .flatten()
+                .into_iter()
+                .find_map(|n| match n.command.kind {
+                    GeoCommandKind::BatchStart { lists, .. } => Some(lists),
+                    _ => None,
+                });
+            context.batches = context.batches.or(start);
+        }
+        context
     }
 }
 
@@ -821,6 +1132,7 @@ pub fn parse_level_geo_layouts(
     let mut scratch = banks.clone();
     let (segment, offset) = split_segmented(banks.script_entry());
     let script = parse_level_script_with(rom, &mut scratch, level_id, segment, offset)?;
+    banks.set_level_context(LevelContext::find(&scratch, &script));
     let mut replay = Replay {
         rom,
         banks,
@@ -932,6 +1244,8 @@ impl Replay<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::behavior::BehaviorFormat;
+    use crate::decomp::ForkFormat;
     use crate::segments::SegmentBank;
 
     fn bytes(hex: &str) -> Vec<u8> {
@@ -1100,16 +1414,20 @@ mod tests {
         assert!(layout.nodes.is_empty());
     }
 
-    fn decomp_banks(billboard: BillboardFormat, script: &str) -> SegmentBanks {
+    fn decomp_banks(geo: GeoCommandSet, script: &str) -> SegmentBanks {
         let mut banks = banks_with(0x0E, 0, bytes(script));
-        banks.set_decomp_for_tests(billboard);
+        banks.set_decomp_for_tests(ForkFormat {
+            billboard: BillboardFormat::Short,
+            geo,
+            behavior: BehaviorFormat::Original,
+        });
         banks
     }
 
     #[test]
     fn decomp_nodes_transform_their_children() {
         let banks = decomp_banks(
-            BillboardFormat::Short,
+            GeoCommandSet::Standard,
             "0B000000 04000000
              1281005A 00000000 07000000
              11000064 00000000
@@ -1137,7 +1455,7 @@ mod tests {
     #[test]
     fn decomp_forks_have_short_billboards_large_layers_and_coins() {
         let banks = decomp_banks(
-            BillboardFormat::Short,
+            GeoCommandSet::Standard,
             "14000000 00000000 04000000
              10910000 00010002 0003005A 00000000 07000000
              05000000
@@ -1179,11 +1497,33 @@ mod tests {
             (&[0x0A, 0, 0, 45, 0, 1, 0, 2], 8, None),
         ];
         for (raw, len, display_list) in cases {
-            assert_eq!(decomp_geo_command_length(raw, BillboardFormat::Long), len);
             assert_eq!(
-                GeoCommand::parse_decomp(raw).unwrap().display_list(),
+                decomp_geo_command_length(raw, BillboardFormat::Long, GeoCommandSet::Standard),
+                len
+            );
+            assert_eq!(
+                GeoCommand::parse_decomp(raw, GeoCommandSet::Standard)
+                    .unwrap()
+                    .display_list(),
                 display_list
             );
+        }
+    }
+
+    #[test]
+    fn batch_forks_have_their_own_lengths() {
+        for set in [GeoCommandSet::Batches, GeoCommandSet::LevelBatches] {
+            for opcode in 0..=0x2F {
+                for params in [0, ATTACHED_DISPLAY_LIST] {
+                    let mut raw = vec![opcode, params];
+                    raw.resize(0x20, 0);
+                    let length = decomp_geo_command_length(&raw, BillboardFormat::Short, set);
+                    assert!(length.is_multiple_of(4), "{set:?} {opcode:02X}");
+                    if let Ok(command) = GeoCommand::parse_decomp(&raw[..length], set) {
+                        assert_eq!(command.opcode(), opcode);
+                    }
+                }
+            }
         }
     }
 }
