@@ -1,3 +1,4 @@
+use crate::commands::CommandTable;
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
@@ -38,8 +39,83 @@ pub const LEVEL_IDS: [(&str, u16); 31] = [
 ];
 
 const OBJECT: u8 = 0x24;
-const OBJECT_IN_NONSTOP_MODE: u8 = 0x23;
-const OBJECT_OUTSIDE_NONSTOP_MODE: u8 = 0x3A;
+pub(crate) const PUPPYLIGHT_ENVIRONMENT: u8 = 0x40;
+pub(crate) const PUPPYLIGHT_NODE: u8 = 0x41;
+pub(crate) const OBJECT_IN_NONSTOP_MODE: u8 = 0x42;
+pub(crate) const OBJECT_OUTSIDE_NONSTOP_MODE: u8 = 0x43;
+pub(crate) const LEVEL_CONFIG: u8 = 0x44;
+pub(crate) const LEVEL_HANDLER_PREFIX: &str = "level_cmd_";
+pub(crate) const LEVEL_HANDLERS: [&str; 0x45] = [
+    "load_and_execute",
+    "exit_and_execute",
+    "exit",
+    "sleep",
+    "sleep2",
+    "jump",
+    "jump_and_link",
+    "return",
+    "jump_and_link_push_arg",
+    "jump_repeat",
+    "loop_begin",
+    "loop_until",
+    "jump_if",
+    "jump_and_link_if",
+    "skip_if",
+    "skip",
+    "skippable_nop",
+    "call",
+    "call_loop",
+    "set_register",
+    "push_pool_state",
+    "pop_pool_state",
+    "load_to_fixed_address",
+    "load_raw",
+    "load_yay0",
+    "load_mario_head",
+    "load_yay0_texture",
+    "init_level",
+    "clear_level",
+    "alloc_level_pool",
+    "free_level_pool",
+    "begin_area",
+    "end_area",
+    "load_model_from_dl",
+    "load_model_from_geo",
+    "23",
+    "place_object",
+    "init_mario",
+    "create_warp_node",
+    "create_painting_warp_node",
+    "create_instant_warp",
+    "load_area",
+    "unload_area",
+    "set_mario_start_pos",
+    "unload_mario_area",
+    "update_objects",
+    "set_terrain_data",
+    "set_rooms",
+    "show_dialog",
+    "set_terrain_type",
+    "nop",
+    "set_transition",
+    "set_blackout",
+    "set_gamma",
+    "set_music",
+    "set_menu_music",
+    "fadeout_music",
+    "set_macro_objects",
+    "3A",
+    "create_whirlpool",
+    "get_or_set_var",
+    "puppyvolume",
+    "change_area_skybox",
+    "set_echo",
+    "puppylight_environment",
+    "puppylight_node",
+    "place_object_ns",
+    "place_obj_not_ns",
+    "lvl_config",
+];
 const MODEL_ID_MASK: u16 = 0x0FFF;
 const AREA_WITH_RENDER_OFFSET: usize = 0x14;
 pub(crate) const WIDE_OBJECT: usize = 0x1C;
@@ -298,7 +374,25 @@ impl CommandKind {
         }
     }
 
-    fn decode_decomp(cmd: &[u8]) -> Self {
+    fn decode_decomp(cmd: &[u8], commands: &CommandTable) -> Self {
+        let mut standard = cmd.to_vec();
+        let kind = commands.standard_opcode(cmd[0]).map(|opcode| {
+            standard[0] = match opcode {
+                OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE => OBJECT,
+                _ => opcode,
+            };
+            Self::decode_standard(&standard)
+        });
+        match kind {
+            None | Some(Self::Unknown { .. }) => Self::Unknown {
+                opcode: cmd[0],
+                data: cmd[2..].to_vec(),
+            },
+            Some(kind) => kind,
+        }
+    }
+
+    fn decode_standard(cmd: &[u8]) -> Self {
         let r = Reader(cmd);
         match cmd[0] {
             0x36 if cmd.len() >= 8 => Self::SetBackgroundMusicWithReverb {
@@ -306,11 +400,6 @@ impl CommandKind {
                 reverb: [r.u8(4), r.u8(5)],
                 sequence: r.u16(6),
             },
-            OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE if cmd.len() >= WIDE_OBJECT => {
-                let mut object = cmd.to_vec();
-                object[0] = OBJECT;
-                Self::decode(&object)
-            }
             0x22 if cmd.len() >= 8 => Self::LoadModelFromGeo {
                 model: r.u16(2) & MODEL_ID_MASK,
                 geo_layout: r.u32(4),
@@ -481,11 +570,6 @@ impl CommandKind {
 
     fn overlay(&self, out: &mut [u8]) {
         use CommandKind::*;
-        if !matches!(self, Object { .. })
-            || !matches!(out[0], OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE)
-        {
-            out[0] = self.opcode();
-        }
         let mut w = Writer(out);
         let load = |w: &mut Writer, l: &SegmentLoad| {
             w.u8(3, l.segment);
@@ -733,6 +817,14 @@ impl Writer<'_> {
     }
 }
 
+pub fn level_commands<'a>(handlers: impl IntoIterator<Item = &'a str>) -> CommandTable {
+    CommandTable::new(handlers, &LEVEL_HANDLERS)
+}
+
+pub fn standard_level_commands() -> CommandTable {
+    level_commands(LEVEL_HANDLERS[..=PUPPYLIGHT_NODE as usize].iter().copied())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelScriptCommand {
     pub kind: CommandKind,
@@ -743,6 +835,7 @@ impl LevelScriptCommand {
     pub fn new(kind: CommandKind) -> Self {
         let len = kind.min_len();
         let mut raw = vec![0; len];
+        raw[0] = kind.opcode();
         raw[1] = len as u8;
         Self { kind, raw }
     }
@@ -760,9 +853,9 @@ impl LevelScriptCommand {
         })
     }
 
-    pub fn parse_decomp(bytes: &[u8]) -> Result<Self> {
+    pub fn parse_decomp(bytes: &[u8], commands: &CommandTable) -> Result<Self> {
         let mut command = Self::parse(bytes)?;
-        command.kind = CommandKind::decode_decomp(bytes);
+        command.kind = CommandKind::decode_decomp(bytes, commands);
         Ok(command)
     }
 
@@ -1333,7 +1426,7 @@ mod tests {
         let kinds: Vec<CommandKind> = [&object[..], &warp, &model, &geo, &music]
             .into_iter()
             .map(|raw| {
-                let c = LevelScriptCommand::parse_decomp(raw).unwrap();
+                let c = LevelScriptCommand::parse_decomp(raw, &standard_level_commands()).unwrap();
                 assert_eq!(c.to_bytes(), raw);
                 c.kind
             })
@@ -1373,12 +1466,16 @@ mod tests {
 
     #[test]
     fn fork_objects_and_model_flags_survive_edits() {
+        let mut handlers = LEVEL_HANDLERS;
+        handlers[0x23] = "place_object_ns";
+        handlers[0x3A] = "place_obj_not_ns";
+        let commands = level_commands(handlers);
         for opcode in [0x23, 0x3A] {
             let mut raw = vec![opcode, 0x1C, 0x3F, 0, 0, 1, 0, 2, 0, 3];
             raw.extend([
                 0, 4, 0, 5, 0, 6, 1, 2, 3, 4, 0x13, 0, 1, 0, 0, 0, 0x12, 0x34,
             ]);
-            let mut command = LevelScriptCommand::parse_decomp(&raw).unwrap();
+            let mut command = LevelScriptCommand::parse_decomp(&raw, &commands).unwrap();
             assert_eq!(command.to_bytes(), raw);
             let CommandKind::Object { model, .. } = &mut command.kind else {
                 panic!("{:?}", command.kind);
@@ -1388,12 +1485,45 @@ mod tests {
             assert_eq!(command.to_bytes(), raw);
         }
         let mut geo =
-            LevelScriptCommand::parse_decomp(&[0x22, 8, 0x41, 0x23, 0x0C, 0, 0, 0]).unwrap();
+            LevelScriptCommand::parse_decomp(&[0x22, 8, 0x41, 0x23, 0x0C, 0, 0, 0], &commands)
+                .unwrap();
         let CommandKind::LoadModelFromGeo { model, .. } = &mut geo.kind else {
             panic!("{:?}", geo.kind);
         };
         assert_eq!(*model, 0x123);
         *model = 0x124;
         assert_eq!(geo.to_bytes(), [0x22, 8, 0x41, 0x24, 0x0C, 0, 0, 0]);
+    }
+
+    #[test]
+    fn moved_commands_keep_their_opcodes() {
+        let commands = level_commands(["sleep", "made_up", "jump"]);
+        for (raw, want) in [
+            (&[0, 4, 0, 7][..], CommandKind::Sleep { frames: 7 }),
+            (
+                &[1, 4, 2, 3],
+                CommandKind::Unknown {
+                    opcode: 1,
+                    data: vec![2, 3],
+                },
+            ),
+            (
+                &[2, 8, 0, 0, 0x15, 0, 0, 0],
+                CommandKind::Jump {
+                    target: 0x1500_0000,
+                },
+            ),
+            (
+                &[3, 4, 0, 0],
+                CommandKind::Unknown {
+                    opcode: 3,
+                    data: vec![0, 0],
+                },
+            ),
+        ] {
+            let command = LevelScriptCommand::parse_decomp(raw, &commands).unwrap();
+            assert_eq!(command.kind, want);
+            assert_eq!(command.to_bytes(), raw);
+        }
     }
 }

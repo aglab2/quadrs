@@ -50,16 +50,21 @@ git diff ROMs/golden/us.json
 `cargo test --release -p quad64-sm64 --test forks` opens the HackerSM64 forks in `_testing`. Each one is skipped
 when its ROM has not been built:
 
-| ROM | Geo commands | Behavior commands | Microcode | Macro / special presets |
+| ROM | Geo commands | Native calls in behaviors | Microcode | Macro / special presets |
 | --- | --- | --- | --- | --- |
-| `HackerSM64/build/us_n64/sm64.z64` | `Standard`, long billboards | `Packed` | F3DEX2 | yes / yes |
-| `LDD/build/us_n64/sm64.z64` | `Standard` | `Original` | F3DEX3 | yes / yes |
-| `GreenStars/build/us_n64/sm64.z64` | `Standard` | `WideOrLong` | F3DEX2 | yes / yes |
-| `PJ74/build/us_n64/sm64.z64` | `Standard` | `Original` | F3DEX2 | yes / yes |
-| `GolfCourse/build/us_n64/sm64.z64` | `Standard` | `Packed` | F3DEX2 | no / yes |
-| `SM74/build/us_n64/sm64.z64` | `Batches` | `Packed` | F3DEX3 | no / no |
-| `StarRoadN64/build/us_n64/sm64.z64` | `Batches` | `PackedWithoutBitClear` | F3DEX3 | no / no |
-| `MA2/build/us_n64/ma2.z64` | `LevelBatches` | `Packed` | F3DEX3 | no / no |
+| `HackerSM64/build/us_n64/sm64.z64` | `Standard`, long billboards | packed | F3DEX2 | yes / yes |
+| `LDD/build/us_n64/sm64.z64` | `Standard` | wide | F3DEX3 | yes / yes |
+| `GreenStars/build/us_n64/sm64.z64` | `Standard` | wide | F3DEX2 | yes / yes |
+| `PJ74/build/us_n64/sm64.z64` | `Standard` | wide | F3DEX2 | yes / yes |
+| `GolfCourse/build/us_n64/sm64.z64` | `Standard` | packed | F3DEX2 | no / yes |
+| `SM74/build/us_n64/sm64.z64` | `Batches` | packed | F3DEX3 | no / no |
+| `StarRoadN64/build/us_n64/sm64.z64` | `Batches` | packed | F3DEX3 | no / no |
+| `MA2/build/us_n64/ma2.z64` | `LevelBatches` | packed | F3DEX3 | no / no |
+
+Opcodes of level and behavior commands come from the ROM: `SymbolMap` reads the symbols that HackerSM64 appends for its
+crash screen, and the jump tables are the pointers to functions named `level_cmd_*` and `bhv_cmd_*`. The test compares
+them with `LevelScriptJumpTable` and `BehaviorCmdTable` in the fork's sources. The maps of `LDD` and `PJ74` have no
+static functions, so their tables are chosen from the known ones instead.
 
 `DecompLayout::detect` finds these formats in the ROM itself. For every fork the test checks that all levels load
 without unknown display list commands or model errors, that all behaviors of placed objects parse, that the levels

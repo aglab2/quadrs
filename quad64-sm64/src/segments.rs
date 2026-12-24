@@ -39,6 +39,7 @@ pub struct Segment02Info {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SegmentBanks {
     decomp: Option<Arc<DecompLayout>>,
+    fork: Option<&'static HackerSm64>,
     level_context: LevelContext,
     global: BTreeMap<u8, SegmentBank>,
     per_area: BTreeMap<u8, BTreeMap<u8, SegmentBank>>,
@@ -115,7 +116,7 @@ impl SegmentBanks {
     pub fn for_rom_bytes(rom: &[u8], region: RomRegion) -> Result<Self> {
         let mut banks = Self::new();
         if let Some(layout) = DecompLayout::detect(rom)?.map(Arc::new) {
-            banks.decomp = Some(layout.clone());
+            banks.set_layout(layout.clone());
             banks.load_raw(rom, 0x15, layout.scripts.0, layout.scripts.1, None)?;
             banks.load_compressed(rom, 0x02, layout.segment_02.0, layout.segment_02.1)?;
             banks.load_engine(rom, &layout.engine)?;
@@ -134,7 +135,7 @@ impl SegmentBanks {
 
     #[cfg(test)]
     pub(crate) fn set_decomp_for_tests(&mut self, format: ForkFormat) {
-        self.decomp = Some(Arc::new(DecompLayout {
+        self.set_layout(Arc::new(DecompLayout {
             scripts: (0, 0),
             script_entry: 0,
             segment_02: (0, 0),
@@ -146,13 +147,18 @@ impl SegmentBanks {
         }));
     }
 
+    fn set_layout(&mut self, layout: Arc<DecompLayout>) {
+        self.fork = Some(HackerSm64::with_format(&layout.format));
+        self.decomp = Some(layout);
+    }
+
     pub fn decomp(&self) -> Option<&DecompLayout> {
         self.decomp.as_deref()
     }
 
     pub fn dialect(&self) -> &'static dyn Dialect {
-        match &self.decomp {
-            Some(layout) => HackerSm64::with_format(layout.format),
+        match self.fork {
+            Some(fork) => fork,
             None => &Vanilla,
         }
     }

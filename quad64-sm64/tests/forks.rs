@@ -1,18 +1,26 @@
 use quad64_sm64::{
-    BehaviorFormat, BillboardFormat, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat,
-    GeoCommandKind, GeoCommandSet, GeoSource, LEVEL_IDS, LevelObject, LoadedLevel, Microcode,
-    ObjectKind, RomFormat, RomSession, TextureCategory,
+    BillboardFormat, CommandKind, DecompLayout, Fast3DCommandKind, ForkFormat, GeoCommandKind,
+    GeoCommandSet, GeoSource, LEVEL_IDS, LevelObject, LoadedLevel, Microcode, ObjectKind,
+    RomFormat, RomSession, TextureCategory, levelscript::standard_level_commands,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 const ENDING: u16 = 0x19;
 const UNNAMED_LEVEL_COMMANDS: [u8; 3] = [0x23, 0x29, 0x3C];
+const SHARED_LEVEL_COMMANDS: usize = 0x3F;
 const UNNAMED_GEO_COMMANDS: [u8; 3] = [0x09, 0x0F, 0x1C];
+
+struct Format {
+    billboard: BillboardFormat,
+    geo: GeoCommandSet,
+    has_packed_addresses: bool,
+    has_handler_names: bool,
+}
 
 struct Fork {
     rom: &'static str,
-    format: ForkFormat,
+    format: Format,
     microcode: Microcode,
     has_macro_presets: bool,
     has_special_presets: bool,
@@ -20,11 +28,61 @@ struct Fork {
     levels_with_matching_collision: &'static [u16],
 }
 
-const fn format(geo: GeoCommandSet, behavior: BehaviorFormat) -> ForkFormat {
-    ForkFormat {
+const fn format(geo: GeoCommandSet, has_packed_addresses: bool) -> Format {
+    Format {
         billboard: BillboardFormat::Short,
         geo,
-        behavior,
+        has_packed_addresses,
+        has_handler_names: true,
+    }
+}
+
+const fn without_handler_names(format: Format) -> Format {
+    Format {
+        has_handler_names: false,
+        ..format
+    }
+}
+
+fn source_handlers(rom: &str, file: &str, table: &str, prefix: &str) -> Vec<String> {
+    let fork = rom.split('/').next().unwrap();
+    let path = rom_path(fork).unwrap().join("src/engine").join(file);
+    let source = std::fs::read_to_string(path).unwrap();
+    let (_, body) = source.split_once(&format!("{table}[]")).unwrap();
+    let (body, _) = body.split_once("};").unwrap();
+    body.lines()
+        .filter_map(|line| line.split_once("*/")?.1.trim().strip_prefix(prefix))
+        .map(|name| name.split(',').next().unwrap().to_string())
+        .collect()
+}
+
+fn check_format(fork: &Fork, format: &ForkFormat) {
+    let want = &fork.format;
+    assert_eq!(format.billboard, want.billboard);
+    assert_eq!(format.geo, want.geo);
+    assert_eq!(
+        format.behavior.has_packed_addresses,
+        want.has_packed_addresses
+    );
+    let behaviors = source_handlers(
+        fork.rom,
+        "behavior_script.c",
+        "BehaviorCmdTable",
+        "bhv_cmd_",
+    );
+    assert!(format.behavior.commands.names().eq(&behaviors));
+    let level = source_handlers(
+        fork.rom,
+        "level_script.c",
+        "LevelScriptJumpTable",
+        "level_cmd_",
+    );
+    if want.has_handler_names {
+        assert!(format.level.names().eq(&level));
+    } else {
+        assert_eq!(format.level, standard_level_commands());
+        let shared = SHARED_LEVEL_COMMANDS;
+        assert!(format.level.names().take(shared).eq(&level[..shared]));
     }
 }
 
@@ -121,7 +179,7 @@ fn check(fork: &Fork) {
     let layout = DecompLayout::detect(&std::fs::read(&path).unwrap())
         .unwrap()
         .unwrap();
-    assert_eq!(layout.format, fork.format);
+    check_format(fork, &layout.format);
     assert_eq!(layout.microcode, fork.microcode);
     assert_eq!(layout.presets.macro_count > 0, fork.has_macro_presets);
     assert_eq!(
@@ -185,7 +243,7 @@ macro_rules! forks {
 forks! {
     ldd_parses: Fork {
         rom: "LDD/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Standard, BehaviorFormat::Original),
+        format: without_handler_names(format(GeoCommandSet::Standard, false)),
         microcode: Microcode::F3dex3,
         has_macro_presets: true,
         has_special_presets: true,
@@ -194,7 +252,7 @@ forks! {
     };
     green_stars_parses: Fork {
         rom: "GreenStars/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Standard, BehaviorFormat::WideOrLong),
+        format: format(GeoCommandSet::Standard, false),
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
         has_special_presets: true,
@@ -203,7 +261,7 @@ forks! {
     };
     pj74_parses: Fork {
         rom: "PJ74/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Standard, BehaviorFormat::Original),
+        format: without_handler_names(format(GeoCommandSet::Standard, false)),
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
         has_special_presets: true,
@@ -212,10 +270,11 @@ forks! {
     };
     hackersm64_parses: Fork {
         rom: "HackerSM64/build/us_n64/sm64.z64",
-        format: ForkFormat {
+        format: Format {
             billboard: BillboardFormat::Long,
             geo: GeoCommandSet::Standard,
-            behavior: BehaviorFormat::Packed,
+            has_packed_addresses: true,
+            has_handler_names: true,
         },
         microcode: Microcode::F3dex2,
         has_macro_presets: true,
@@ -225,7 +284,7 @@ forks! {
     };
     golf_course_parses: Fork {
         rom: "GolfCourse/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Standard, BehaviorFormat::Packed),
+        format: format(GeoCommandSet::Standard, true),
         microcode: Microcode::F3dex2,
         has_macro_presets: false,
         has_special_presets: true,
@@ -234,7 +293,7 @@ forks! {
     };
     sm74_parses: Fork {
         rom: "SM74/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Batches, BehaviorFormat::Packed),
+        format: format(GeoCommandSet::Batches, true),
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,
@@ -243,7 +302,7 @@ forks! {
     };
     star_road_parses: Fork {
         rom: "StarRoadN64/build/us_n64/sm64.z64",
-        format: format(GeoCommandSet::Batches, BehaviorFormat::PackedWithoutBitClear),
+        format: format(GeoCommandSet::Batches, true),
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,
@@ -252,7 +311,7 @@ forks! {
     };
     ma2_parses: Fork {
         rom: "MA2/build/us_n64/ma2.z64",
-        format: format(GeoCommandSet::LevelBatches, BehaviorFormat::Packed),
+        format: format(GeoCommandSet::LevelBatches, true),
         microcode: Microcode::F3dex3,
         has_macro_presets: false,
         has_special_presets: false,

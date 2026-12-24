@@ -1,17 +1,13 @@
 use super::{Dialect, DisplayListKey, SkyTilePosition};
-use crate::behavior::{
-    BehaviorCommandKind, BehaviorFormat, decode_decomp_behavior_command,
-    decomp_behavior_command_length,
-};
+use crate::behavior::BehaviorCommandKind;
 use crate::collision::CollisionTriangles;
+use crate::commands::CommandTable;
 use crate::decomp::ForkFormat;
 use crate::descriptions::{
-    decomp_level_text, describe_decomp_geo_command, describe_fork_geo_command,
+    UNKNOWN, decomp_level_text, describe_decomp_geo_command, describe_fork_geo_command,
     group_command_bytes_losslessly,
 };
-use crate::geolayout::{
-    BillboardFormat, GeoCommand, GeoCommandKind, GeoCommandSet, decomp_geo_command_length,
-};
+use crate::geolayout::{GeoCommand, GeoCommandKind, decomp_geo_command_length};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelScriptCommand;
 use crate::rom::RomRegion;
@@ -19,52 +15,55 @@ use crate::segments::SegmentBanks;
 use crate::service::ScriptKind;
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
-use std::sync::LazyLock;
+use std::sync::{Mutex, PoisonError};
 
 const END_CAKE_LEVEL: u16 = 0x19;
 const SKYBOX_TABLE_COLUMNS: usize = 10;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HackerSm64 {
     pub format: ForkFormat,
 }
 
-const BILLBOARDS: [BillboardFormat; 2] = [BillboardFormat::Short, BillboardFormat::Long];
-const GEO_SETS: [GeoCommandSet; 3] = [
-    GeoCommandSet::Standard,
-    GeoCommandSet::Batches,
-    GeoCommandSet::LevelBatches,
-];
-const BEHAVIORS: [BehaviorFormat; 4] = [
-    BehaviorFormat::Original,
-    BehaviorFormat::WideOrLong,
-    BehaviorFormat::Packed,
-    BehaviorFormat::PackedWithoutBitClear,
-];
-const FORMAT_COUNT: usize = BILLBOARDS.len() * GEO_SETS.len() * BEHAVIORS.len();
-
-static DIALECTS: LazyLock<[HackerSm64; FORMAT_COUNT]> = LazyLock::new(|| {
-    std::array::from_fn(|i| HackerSm64 {
-        format: ForkFormat {
-            billboard: BILLBOARDS[i % 2],
-            geo: GEO_SETS[i / 2 % 3],
-            behavior: BEHAVIORS[i / 6],
-        },
-    })
-});
+static DIALECTS: Mutex<Vec<&'static HackerSm64>> = Mutex::new(Vec::new());
 
 impl HackerSm64 {
-    pub fn with_format(format: ForkFormat) -> &'static Self {
-        DIALECTS
-            .iter()
-            .find(|d| d.format == format)
-            .expect("every format has a dialect")
+    pub fn with_format(format: &ForkFormat) -> &'static Self {
+        let mut dialects = DIALECTS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = dialects.iter().find(|d| d.format == *format) {
+            return known;
+        }
+        let added = Box::leak(Box::new(Self {
+            format: format.clone(),
+        }));
+        dialects.push(added);
+        added
+    }
+
+    fn commands(&self, kind: ScriptKind) -> Option<&CommandTable> {
+        match kind {
+            ScriptKind::LevelScript => Some(&self.format.level),
+            ScriptKind::Behavior => Some(&self.format.behavior.commands),
+            _ => None,
+        }
     }
 }
 
 impl Dialect for HackerSm64 {
     fn model_id(&self, model: u16) -> u16 {
         model
+    }
+
+    fn standard_opcode(&self, kind: ScriptKind, opcode: u8) -> Option<u8> {
+        self.commands(kind)
+            .map_or(Some(opcode), |c| c.standard_opcode(opcode))
+    }
+
+    fn unknown_command_text(&self, kind: ScriptKind, opcode: u8) -> String {
+        match self.commands(kind).and_then(|c| c.name(opcode)) {
+            Some(name) => format!("{UNKNOWN} ({name})"),
+            None => UNKNOWN.into(),
+        }
     }
 
     fn unknown_compression(&self, segment: u8, start: u32) -> Result<()> {
@@ -74,7 +73,7 @@ impl Dialect for HackerSm64 {
     }
 
     fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand> {
-        LevelScriptCommand::parse_decomp(bytes)
+        LevelScriptCommand::parse_decomp(bytes, &self.format.level)
     }
 
     fn level_command_text(&self, bytes: &[u8]) -> Option<String> {
@@ -112,11 +111,11 @@ impl Dialect for HackerSm64 {
     }
 
     fn behavior_command_length(&self, opcode: u8) -> usize {
-        decomp_behavior_command_length(opcode, self.format.behavior)
+        self.format.behavior.command_length(opcode)
     }
 
     fn parse_behavior_command(&self, bytes: &[u8]) -> Result<BehaviorCommandKind> {
-        decode_decomp_behavior_command(bytes, self.format.behavior)
+        self.format.behavior.decode(bytes)
     }
 
     fn behavior_ends(&self, kind: &BehaviorCommandKind) -> bool {

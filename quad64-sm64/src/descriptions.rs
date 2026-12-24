@@ -1,11 +1,15 @@
 use crate::dialect::Dialect;
 use crate::fast3d::{Fast3DCommand, Fast3DCommandKind};
 use crate::geolayout::{GeoCommand, GeoCommandKind, GeoCommandSet, compact_layout};
+use crate::levelscript::{
+    LEVEL_CONFIG, OBJECT_IN_NONSTOP_MODE, OBJECT_OUTSIDE_NONSTOP_MODE, PUPPYLIGHT_ENVIRONMENT,
+    PUPPYLIGHT_NODE,
+};
 use crate::service::ScriptKind;
 use crate::texture::format_to_string;
 use std::fmt::Write as _;
 
-const UNKNOWN: &str = "Unknown command";
+pub(crate) const UNKNOWN: &str = "Unknown command";
 const LAST_SHARED_GEO_COMMAND: u8 = 0x21;
 const NORMAL_LIGHT: u8 = 0x86;
 const NORMAL_DARK: u8 = 0x88;
@@ -86,15 +90,21 @@ impl LevelScriptDescriber {
     }
 
     pub fn describe(&mut self, command: &[u8]) -> String {
-        let text = self
-            .dialect
-            .level_command_text(command)
-            .or_else(|| self.text(command));
-        if let (Some(0x1F), Some(area)) = (byte(command, 0), byte(command, 2)) {
+        let kind = ScriptKind::LevelScript;
+        let opcode = command.first().copied().unwrap_or_default();
+        let standard = self.dialect.standard_opcode(kind, opcode);
+        let text = standard.and_then(|standard| {
+            let mut command = command.to_vec();
+            *command.first_mut()? = standard;
+            self.dialect
+                .level_command_text(&command)
+                .or_else(|| self.text(&command))
+        });
+        if let (Some(0x1F), Some(area)) = (standard, byte(command, 2)) {
             self.current_area = area as u16;
             self.areas.push(area as u16);
         }
-        text.unwrap_or_else(|| UNKNOWN.into())
+        text.unwrap_or_else(|| self.dialect.unknown_command_text(kind, opcode))
     }
 
     fn warp(&self, c: &[u8], name: &str) -> Option<String> {
@@ -335,9 +345,13 @@ pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
             word(c, 8)?,
             half(c, 2)?
         ),
-        0x23 if c.len() == 8 => format!("Use the level settings at 0x{:08X}", word(c, 4)?),
-        0x23 | 0x3A if c.len() == 0x1C => {
-            let mode = if c[0] == 0x23 { "in" } else { "outside of" };
+        LEVEL_CONFIG => format!("Use the level settings at 0x{:08X}", word(c, 4)?),
+        OBJECT_IN_NONSTOP_MODE | OBJECT_OUTSIDE_NONSTOP_MODE => {
+            let mode = if c[0] == OBJECT_IN_NONSTOP_MODE {
+                "in"
+            } else {
+                "outside of"
+            };
             format!(
                 "Place Object at pos ({},{},{}) (only {mode} nonstop mode)",
                 short(c, 4)?,
@@ -345,8 +359,9 @@ pub(crate) fn decomp_level_text(c: &[u8]) -> Option<String> {
                 short(c, 8)?
             )
         }
-        0x3F | 0x40 if c.len() != 4 => "Set up dynamic lighting".into(),
-        0x3F | 0x41 => format!(
+        PUPPYLIGHT_ENVIRONMENT | PUPPYLIGHT_NODE => "Set up dynamic lighting".into(),
+        0x3F if c.len() != 4 => "Set up dynamic lighting".into(),
+        0x3F => format!(
             "Set echo (console = {}, emulator = {})",
             byte(c, 2)?,
             byte(c, 3)?
@@ -936,6 +951,7 @@ mod tests {
     use crate::decomp::ForkFormat;
     use crate::dialect::{HackerSm64, Vanilla};
     use crate::geolayout::BillboardFormat;
+    use crate::levelscript::standard_level_commands;
 
     #[test]
     fn floats_print_like_csharp_single() {
@@ -962,13 +978,12 @@ mod tests {
                 LevelScriptDescriber::new(9, &Vanilla).describe(&bytes);
                 LevelScriptDescriber::new(
                     9,
-                    &HackerSm64 {
-                        format: ForkFormat {
-                            billboard: BillboardFormat::Long,
-                            geo: GeoCommandSet::LevelBatches,
-                            behavior: BehaviorFormat::Packed,
-                        },
-                    },
+                    HackerSm64::with_format(&ForkFormat {
+                        billboard: BillboardFormat::Long,
+                        geo: GeoCommandSet::LevelBatches,
+                        level: standard_level_commands(),
+                        behavior: BehaviorFormat::standard(true),
+                    }),
                 )
                 .describe(&bytes);
                 describe_decomp_geo_command(&bytes);

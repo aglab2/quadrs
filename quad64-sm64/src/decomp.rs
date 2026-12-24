@@ -1,9 +1,12 @@
-use crate::behavior::BehaviorFormat;
+use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat};
+use crate::commands::CommandTable;
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{BillboardFormat, GeoCommandSet};
 use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables};
+use crate::levelscript::{LEVEL_HANDLER_PREFIX, level_commands, standard_level_commands};
 use crate::materials::{MaterialTables, find_material_tables};
+use crate::symbols::SymbolMap;
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeSet;
 
@@ -49,10 +52,11 @@ pub struct EngineSegment {
     pub rom: (u32, u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkFormat {
     pub billboard: BillboardFormat,
     pub geo: GeoCommandSet,
+    pub level: CommandTable,
     pub behavior: BehaviorFormat,
 }
 
@@ -275,7 +279,7 @@ fn geo_command_set(handlers: &[u32]) -> GeoCommandSet {
     }
 }
 
-fn find_behavior_format(rom: &[u8], handlers: Option<&[u32]>) -> BehaviorFormat {
+fn has_packed_addresses(rom: &[u8]) -> bool {
     const CALL_NATIVE: u32 = 0x0C00_0000;
     const END_LOOP: u32 = 0x0900_0000;
     let pairs = || words(rom, CODE_START).zip(words(rom, CODE_START + 4));
@@ -289,14 +293,14 @@ fn find_behavior_format(rom: &[u8], handlers: Option<&[u32]>) -> BehaviorFormat 
                 && *b == END_LOOP
         })
         .count();
-    match (
-        wide > packed,
-        handlers.is_some_and(|t| does_nothing(t, FIRST_ORIGINAL_NOP)),
-    ) {
-        (true, true) => BehaviorFormat::Original,
-        (true, false) => BehaviorFormat::WideOrLong,
-        (false, false) => BehaviorFormat::Packed,
-        (false, true) => BehaviorFormat::PackedWithoutBitClear,
+    wide <= packed
+}
+
+fn guess_behavior_format(is_packed: bool, handlers: Option<&[u32]>) -> BehaviorFormat {
+    if !is_packed && handlers.is_some_and(|t| does_nothing(t, FIRST_ORIGINAL_NOP)) {
+        BehaviorFormat::without_or_long(is_packed)
+    } else {
+        BehaviorFormat::standard(is_packed)
     }
 }
 
@@ -371,6 +375,10 @@ impl DecompLayout {
         let tables = handler_tables(rom).collect::<Vec<_>>();
         let geo_handlers = find_geo_handlers(&tables);
         let geo = geo_command_set(geo_handlers);
+        let symbols = SymbolMap::find(rom);
+        let code = &rom[..rom.len().min(MAX_CODE_END)];
+        let named = |prefix, first| symbols.as_ref()?.jump_table(code, prefix, first);
+        let is_packed = has_packed_addresses(rom);
         Ok(Some(Self {
             scripts,
             script_entry,
@@ -380,7 +388,15 @@ impl DecompLayout {
             format: ForkFormat {
                 billboard: find_billboard_format(rom),
                 geo,
-                behavior: find_behavior_format(rom, find_behavior_handlers(&tables, geo_handlers)),
+                level: named(LEVEL_HANDLER_PREFIX, "load_and_execute")
+                    .map_or_else(standard_level_commands, level_commands),
+                behavior: match named(BEHAVIOR_HANDLER_PREFIX, "begin") {
+                    Some(handlers) => BehaviorFormat::from_handlers(is_packed, handlers),
+                    None => guess_behavior_format(
+                        is_packed,
+                        find_behavior_handlers(&tables, geo_handlers),
+                    ),
+                },
             },
             engine: find_engine_segments(rom),
             materials: find_material_tables(rom, geo),
@@ -455,7 +471,8 @@ mod tests {
                 format: ForkFormat {
                     billboard: BillboardFormat::Long,
                     geo: GeoCommandSet::Standard,
-                    behavior: BehaviorFormat::Packed,
+                    level: standard_level_commands(),
+                    behavior: BehaviorFormat::standard(true),
                 },
                 engine: Vec::new(),
                 materials: MaterialTables::default(),

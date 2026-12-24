@@ -1,3 +1,4 @@
+use crate::commands::CommandTable;
 use crate::segments::{SegmentBanks, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 
@@ -393,71 +394,152 @@ pub fn decode_behavior_command(bytes: &[u8]) -> Result<BehaviorCommandKind> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BehaviorFormat {
-    Original,
-    WideOrLong,
-    Packed,
-    PackedWithoutBitClear,
+pub(crate) const BEHAVIOR_HANDLER_PREFIX: &str = "bhv_cmd_";
+const OR_LONG: u8 = 0x12;
+const BIT_CLEAR: u8 = 0x13;
+const ADD_INT_RAND_RSHIFT: u8 = 0x18;
+const CALL_INDEXED: u8 = 0x38;
+const RANDOMIZE_OBJECT: u8 = 0x39;
+const NOP_3: u8 = 0x3A;
+
+pub(crate) const BEHAVIOR_HANDLERS: [&str; 0x3B] = [
+    "begin",
+    "delay",
+    "call",
+    "return",
+    "goto",
+    "begin_repeat",
+    "end_repeat",
+    "end_repeat_continue",
+    "begin_loop",
+    "end_loop",
+    "break",
+    "break_unused",
+    "call_native",
+    "add_float",
+    "set_float",
+    "add_int",
+    "set_int",
+    "or_int",
+    "or_long",
+    "bit_clear",
+    "set_int_rand_rshift",
+    "set_random_float",
+    "set_random_int",
+    "add_random_float",
+    "add_int_rand_rshift",
+    "nop_1",
+    "nop_2",
+    "set_model",
+    "spawn_child",
+    "deactivate",
+    "drop_to_floor",
+    "sum_float",
+    "sum_int",
+    "billboard",
+    "hide",
+    "set_hitbox",
+    "nop_4",
+    "delay_var",
+    "begin_repeat_unused",
+    "load_animations",
+    "animate",
+    "spawn_child_with_param",
+    "load_collision_data",
+    "set_hitbox_with_offset",
+    "spawn_obj",
+    "set_home",
+    "set_hurtbox",
+    "set_interact_type",
+    "set_obj_physics",
+    "set_interact_subtype",
+    "scale",
+    "parent_bit_clear",
+    "animate_texture",
+    "disable_rendering",
+    "set_int_unused",
+    "spawn_water_droplet",
+    "call_indexed",
+    "randomize_object",
+    "nop_3",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BehaviorFormat {
+    pub has_packed_addresses: bool,
+    pub commands: CommandTable,
 }
 
 impl BehaviorFormat {
-    fn is_packed(self) -> bool {
-        matches!(self, Self::Packed | Self::PackedWithoutBitClear)
-    }
-
-    fn original_opcode(self, opcode: u8) -> u8 {
-        match opcode {
-            0x13..=0x18 if matches!(self, Self::WideOrLong | Self::Packed) => opcode - 1,
-            _ => opcode,
+    pub fn from_handlers<'a>(
+        has_packed_addresses: bool,
+        handlers: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        Self {
+            has_packed_addresses,
+            commands: CommandTable::new(handlers, &BEHAVIOR_HANDLERS),
         }
     }
-}
 
-pub fn decomp_behavior_command_length(opcode: u8, format: BehaviorFormat) -> usize {
-    match opcode {
-        0x0C | 0x37 if format.is_packed() => 0x04,
-        0x12 if format != BehaviorFormat::Original => 0x08,
-        0x36 if format == BehaviorFormat::PackedWithoutBitClear => 0x04,
-        0x31 | 0x33 | 0x37 => 0x08,
-        _ => match format.original_opcode(opcode) {
-            0x13..=0x17 => 0x08,
-            original => behavior_command_length(original),
-        },
+    pub fn standard(has_packed_addresses: bool) -> Self {
+        let handlers = &BEHAVIOR_HANDLERS[..CALL_INDEXED as usize];
+        Self::from_handlers(has_packed_addresses, handlers.iter().copied())
     }
-}
 
-pub fn decode_decomp_behavior_command(
-    bytes: &[u8],
-    format: BehaviorFormat,
-) -> Result<BehaviorCommandKind> {
-    use BehaviorCommandKind as K;
-    let a = Args(bytes);
-    let address = || {
-        if format.is_packed() {
-            a.u32(0).map(|w| 0x8000_0000 | (w & 0x00FF_FFFF))
-        } else {
-            a.u32(4)
+    pub fn without_or_long(has_packed_addresses: bool) -> Self {
+        let (before, after) = BEHAVIOR_HANDLERS[..CALL_INDEXED as usize].split_at(OR_LONG as usize);
+        let (shifted, after) = after[1..].split_at(0x1A - OR_LONG as usize);
+        let handlers = [before, shifted, &["nop_3"], after].concat();
+        Self::from_handlers(has_packed_addresses, handlers)
+    }
+
+    pub fn command_length(&self, opcode: u8) -> usize {
+        match self.commands.standard_opcode(opcode) {
+            Some(0x0C | 0x37) if self.has_packed_addresses => 0x04,
+            Some(OR_LONG | 0x31 | 0x33 | 0x37) => 0x08,
+            Some(BIT_CLEAR | CALL_INDEXED | RANDOMIZE_OBJECT | NOP_3) | None => 0x04,
+            Some(0x14..=ADD_INT_RAND_RSHIFT) => 0x08,
+            Some(original) => behavior_command_length(original),
         }
-    };
-    Ok(match a.u8(0)? {
-        0x01 => K::Delay { frames: a.u16(2)? },
-        0x0C => K::CallNative {
-            function: address()?,
-        },
-        0x12 if format != BehaviorFormat::Original => K::OrLong {
-            field: a.u8(1)?,
-            value: a.u32(4)?,
-        },
-        0x36 if format == BehaviorFormat::PackedWithoutBitClear => K::RandomizeObject,
-        0x37 => K::SpawnWaterDroplet { params: address()? },
-        0x38 => K::CallIndexed { index: a.u16(2)? },
-        opcode => {
-            let mut original = bytes.to_vec();
-            original[0] = format.original_opcode(opcode);
-            decode_behavior_command(&original)?
-        }
-    })
+    }
+
+    pub fn decode(&self, bytes: &[u8]) -> Result<BehaviorCommandKind> {
+        use BehaviorCommandKind as K;
+        let a = Args(bytes);
+        let address = || {
+            if self.has_packed_addresses {
+                a.u32(0).map(|w| 0x8000_0000 | (w & 0x00FF_FFFF))
+            } else {
+                a.u32(4)
+            }
+        };
+        let opcode = a.u8(0)?;
+        let Some(standard) = self.commands.standard_opcode(opcode) else {
+            return Ok(K::Unknown { opcode });
+        };
+        Ok(match standard {
+            0x01 => K::Delay { frames: a.u16(2)? },
+            0x0C => K::CallNative {
+                function: address()?,
+            },
+            OR_LONG => K::OrLong {
+                field: a.u8(1)?,
+                value: a.u32(4)?,
+            },
+            0x19 | 0x1A | NOP_3 => K::Nop { opcode },
+            0x37 => K::SpawnWaterDroplet { params: address()? },
+            CALL_INDEXED => K::CallIndexed { index: a.u16(2)? },
+            RANDOMIZE_OBJECT => K::RandomizeObject,
+            _ => {
+                let mut original = bytes.to_vec();
+                original[0] = match standard {
+                    BIT_CLEAR..=ADD_INT_RAND_RSHIFT => standard - 1,
+                    _ => standard,
+                };
+                decode_behavior_command(&original)?
+            }
+        })
+    }
 }
 
 impl BehaviorCommandKind {
@@ -761,9 +843,9 @@ mod tests {
     fn decomp_opcodes_are_shifted() {
         use BehaviorCommandKind as K;
         let decode = |raw: &[u8]| {
-            let format = BehaviorFormat::Packed;
-            assert_eq!(decomp_behavior_command_length(raw[0], format), raw.len());
-            decode_decomp_behavior_command(raw, format).unwrap()
+            let format = BehaviorFormat::standard(true);
+            assert_eq!(format.command_length(raw[0]), raw.len());
+            format.decode(raw).unwrap()
         };
         assert_eq!(
             decode(&[0x0C, 0x30, 1, 2]),
@@ -796,42 +878,54 @@ mod tests {
     #[test]
     fn forks_disagree_about_opcodes() {
         use BehaviorCommandKind as K;
-        use BehaviorFormat::*;
         let native = K::CallNative {
             function: 0x8030_0102,
         };
-        for (format, raw) in [
-            (Original, &[0x0C, 0, 0, 0, 0x80, 0x30, 1, 2][..]),
-            (WideOrLong, &[0x0C, 0, 0, 0, 0x80, 0x30, 1, 2]),
-            (Packed, &[0x0C, 0x30, 1, 2]),
-            (PackedWithoutBitClear, &[0x0C, 0x30, 1, 2]),
+        for (packed, raw) in [
+            (false, &[0x0C, 0, 0, 0, 0x80, 0x30, 1, 2][..]),
+            (true, &[0x0C, 0x30, 1, 2]),
         ] {
-            assert_eq!(decomp_behavior_command_length(raw[0], format), raw.len());
-            assert_eq!(decode_decomp_behavior_command(raw, format).unwrap(), native);
-        }
-        for (format, first_random) in [
-            (Original, 0x13),
-            (WideOrLong, 0x14),
-            (Packed, 0x14),
-            (PackedWithoutBitClear, 0x13),
-        ] {
-            for opcode in first_random..first_random + 5 {
-                assert_eq!(
-                    decomp_behavior_command_length(opcode, format),
-                    8,
-                    "{format:?} {opcode:02X}"
-                );
+            for format in [
+                BehaviorFormat::standard(packed),
+                BehaviorFormat::without_or_long(packed),
+            ] {
+                assert_eq!(format.command_length(raw[0]), raw.len());
+                assert_eq!(format.decode(raw).unwrap(), native);
             }
         }
-        assert_eq!(decomp_behavior_command_length(0x12, Original), 4);
-        assert_eq!(decomp_behavior_command_length(0x12, WideOrLong), 8);
-        assert_eq!(
-            decode_decomp_behavior_command(&[0x36, 0, 0, 0], PackedWithoutBitClear).unwrap(),
-            K::RandomizeObject
+        for (format, bit_clear) in [
+            (BehaviorFormat::without_or_long(false), 0x12),
+            (BehaviorFormat::standard(false), 0x13),
+        ] {
+            assert_eq!(format.command_length(bit_clear), 4);
+            assert_eq!(
+                format.decode(&[bit_clear, 1, 0, 2]).unwrap(),
+                K::BitClear { field: 1, value: 2 }
+            );
+            for opcode in bit_clear + 1..=bit_clear + 5 {
+                assert_eq!(format.command_length(opcode), 8, "{opcode:02X}");
+            }
+            assert_eq!(format.commands.name(0x1B), Some("set_model"));
+            assert_eq!(format.commands.names().count(), 0x38);
+        }
+    }
+
+    #[test]
+    fn commands_follow_their_handlers() {
+        use BehaviorCommandKind as K;
+        let format = BehaviorFormat::from_handlers(
+            true,
+            ["randomize_object", "made_up", "call_indexed", "begin"],
         );
-        assert_eq!(
-            decode_decomp_behavior_command(&[0x38, 0, 0, 7], Packed).unwrap(),
-            K::CallIndexed { index: 7 }
-        );
+        for (raw, want) in [
+            ([0, 0, 0, 0], K::RandomizeObject),
+            ([1, 0, 0, 0], K::Unknown { opcode: 1 }),
+            ([2, 0, 0, 7], K::CallIndexed { index: 7 }),
+            ([3, 4, 0, 0], K::Begin { obj_type: 4 }),
+            ([4, 0, 0, 0], K::Unknown { opcode: 4 }),
+        ] {
+            assert_eq!(format.command_length(raw[0]), 4);
+            assert_eq!(format.decode(&raw).unwrap(), want);
+        }
     }
 }

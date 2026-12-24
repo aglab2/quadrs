@@ -1246,6 +1246,7 @@ mod tests {
     use super::*;
     use crate::behavior::BehaviorFormat;
     use crate::decomp::ForkFormat;
+    use crate::levelscript::standard_level_commands;
     use crate::segments::SegmentBank;
 
     fn bytes(hex: &str) -> Vec<u8> {
@@ -1419,7 +1420,8 @@ mod tests {
         banks.set_decomp_for_tests(ForkFormat {
             billboard: BillboardFormat::Short,
             geo,
-            behavior: BehaviorFormat::Original,
+            level: standard_level_commands(),
+            behavior: BehaviorFormat::standard(false),
         });
         banks
     }

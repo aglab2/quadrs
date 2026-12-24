@@ -2,6 +2,7 @@ pub mod assembly;
 pub mod behavior;
 pub mod collision;
 pub mod combos;
+pub mod commands;
 pub mod compression;
 pub mod decomp;
 pub mod descriptions;
@@ -17,6 +18,7 @@ pub mod mutation;
 pub mod rom;
 pub mod segments;
 pub mod service;
+pub mod symbols;
 pub mod texture;
 pub mod transform;
 pub mod warps;
@@ -31,6 +33,7 @@ pub use combos::{
     BEHAVIOR_NAMES_FILE, BehaviorNameEntry, BehaviorNames, ObjectCombo, ObjectCombos,
     UNDEFINED_BEHAVIOR, behavior_names_file_name, object_combos_file_name, undefined_combo_name,
 };
+pub use commands::CommandTable;
 pub use compression::deflate::{Deflate, decode_deflate};
 pub use compression::lz4t::{Lz4t, Lz4tHeader, decode_lz4t, decode_lz4t_header, is_lz4t};
 pub use compression::mio0::{

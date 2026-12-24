@@ -6,6 +6,7 @@ pub use vanilla::Vanilla;
 
 use crate::behavior::BehaviorCommandKind;
 use crate::collision::CollisionTriangles;
+use crate::descriptions::UNKNOWN;
 use crate::geolayout::{GeoCommand, GeoCommandKind};
 use crate::level::SpecialPreset;
 use crate::levelscript::LevelScriptCommand;
@@ -27,6 +28,12 @@ pub struct SkyTilePosition {
 
 pub trait Dialect: Debug + Sync {
     fn model_id(&self, model: u16) -> u16;
+    fn standard_opcode(&self, _kind: ScriptKind, opcode: u8) -> Option<u8> {
+        Some(opcode)
+    }
+    fn unknown_command_text(&self, _kind: ScriptKind, _opcode: u8) -> String {
+        UNKNOWN.into()
+    }
     fn unknown_compression(&self, segment: u8, start: u32) -> Result<()>;
 
     fn parse_level_command(&self, bytes: &[u8]) -> Result<LevelScriptCommand>;

@@ -227,7 +227,8 @@ pub fn warps_from_script(script: &LevelScript) -> Result<Vec<AreaWarps>> {
     let mut areas: Vec<AreaWarps> = Vec::new();
     let mut current: u8 = 1;
     for node in script.flatten() {
-        let raw = node.command.to_bytes();
+        let mut raw = node.command.to_bytes();
+        raw[0] = node.command.opcode();
         let addr = node.rom_address;
         if let CommandKind::Area { area, .. } = node.command.kind {
             if !areas.iter().any(|a| a.area_id == area) {
