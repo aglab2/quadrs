@@ -2,6 +2,7 @@ use super::{Dialect, DisplayListKey, SkyTilePosition};
 use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
 use crate::decomp::ForkFormat;
+use crate::floor_effect::FloorRules;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelFormat;
@@ -87,6 +88,10 @@ impl Dialect for HackerSm64 {
 
     fn five_acts_are_all(&self) -> bool {
         self.format.five_acts_are_all
+    }
+
+    fn floor_rules(&self) -> FloorRules {
+        FloorRules::HACKERSM64
     }
 
     fn special_preset_size(&self) -> usize {

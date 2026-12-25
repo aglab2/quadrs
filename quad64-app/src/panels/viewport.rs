@@ -3,6 +3,7 @@ use crate::menu::MenuAction;
 use crate::panels::object_list;
 use crate::selection::ItemRef;
 use crate::state::AppState;
+use crate::viewer::floors::{FloorMesh, floor_color};
 use crate::viewer::gizmo::{Gizmo, GizmoMode, Projector};
 use crate::viewer::gpu::ViewportCallback;
 use crate::viewer::view::{Drag, PadDrag, orbit_target, pick, projector};
@@ -10,7 +11,7 @@ use crate::viewer::walls::{WALL_KINDS, WallOverlay, wall_color, wall_label};
 use crate::viewer::{CameraMode, frame_for};
 use eframe::{egui, egui_wgpu};
 use glam::Vec2;
-use quad64_sm64::{ObjectData, ObjectRef, WallKind};
+use quad64_sm64::{Floor, FloorEffect, ObjectData, ObjectRef, Steepness, WallKind, surface_name};
 
 const WHEEL_NOTCH: f32 = 180.0;
 const FLY_SPEED: f32 = 50.0 / 0.010;
@@ -49,6 +50,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .walls
         .update(ui.ctx(), &state.service, state.browser.act);
     let act = state.selected_act();
+    let game_act = state.service.game_act(state.browser.act);
+    let objects = state.viewport.walls.objects.then_some(game_act);
+    state.viewport.floors.update(&state.service, objects);
     let mut frame = frame_for(
         state.service.session(),
         scene,
@@ -57,6 +61,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         &state.settings,
         &view,
     );
+    frame.floors = state.viewport.floors.shown().cloned();
     frame.walls = state.viewport.walls.shown();
     match state.viewport.format {
         Some(format) => {
@@ -84,6 +89,96 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         grid(&painter, rect, state.viewport.grid_size);
     }
     draw_gizmo(ui, &painter, state, &view, &response);
+    if let Some(mesh) = state.viewport.floors.shown() {
+        let is_decomp = state.service.session().is_some_and(|s| s.is_decomp());
+        floor_legend(ui, rect, mesh, is_decomp);
+        let pointer = response.hover_pos().filter(|_| !response.dragged());
+        let floor = pointer.and_then(|p| {
+            let pointer = vec2(p - rect.min);
+            let floors = &state.viewport.floors;
+            floors.floor_at(&state.service, &view, pointer)
+        });
+        if let Some(floor) = floor {
+            egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                response.id,
+                egui::PopupAnchor::Pointer,
+            )
+            .gap(12.0)
+            .show(|ui| {
+                for line in floor_text(&floor) {
+                    ui.label(line);
+                }
+            });
+        }
+    }
+}
+
+pub fn floor_text(floor: &Floor) -> [String; 3] {
+    let name = surface_name(floor.kind).unwrap_or("Unknown");
+    let effect = match floor.second_effect {
+        Some(second) => format!(
+            "{}, {}",
+            floor.effect.label(),
+            second.label().to_lowercase()
+        ),
+        None => floor.effect.label().into(),
+    };
+    let steepness = match floor.steepness {
+        Steepness::Slide if floor.steep_jump => "Slide, steep jump".into(),
+        steepness => steepness.label().to_string(),
+    };
+    [
+        format!("{name} (0x{:02X})", floor.kind),
+        format!("Effect: {effect}"),
+        format!("{:.1}°: {steepness}", floor.degrees),
+    ]
+}
+
+fn swatch(ui: &mut egui::Ui, [r, g, b]: [u8; 3]) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(11.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
+}
+
+fn floor_legend(ui: &mut egui::Ui, view: egui::Rect, mesh: &FloorMesh, is_decomp: bool) {
+    const WIDTH: f32 = 210.0;
+    let corner = view.right_top() + egui::vec2(-WIDTH - 8.0, 8.0);
+    let place = egui::Rect::from_min_size(corner, egui::vec2(WIDTH, view.height() - 16.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+        ui.set_clip_rect(view);
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for effect in &mesh.effects {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for steepness in Steepness::ALL {
+                        swatch(ui, floor_color(*effect, steepness));
+                    }
+                    ui.add_space(4.0);
+                    ui.label(effect.label());
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for steepness in Steepness::ALL {
+                    swatch(ui, floor_color(FloorEffect::Default, steepness));
+                    ui.small(steepness.label());
+                }
+            });
+            let game = if is_decomp {
+                "HackerSM64"
+            } else {
+                "the retail game"
+            };
+            ui.small(format!(
+                "Steep jumps depend on the direction Mario faces. Limits are those of {game}."
+            ));
+        });
+    });
 }
 
 fn grid(painter: &egui::Painter, rect: egui::Rect, lines: u32) {
@@ -474,22 +569,33 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
         }
         ui.checkbox(&mut state.viewport.keep_on_ground, "Keep on ground");
     });
-    ui.horizontal_wrapped(|ui| wall_controls(ui, &mut state.viewport.walls));
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut state.viewport.walls.enabled, "Invisible walls");
+        ui.checkbox(&mut state.viewport.floors.enabled, "Floor effects")
+            .on_hover_text("What each floor does to Mario, and how steep it is");
+        let walls = &mut state.viewport.walls;
+        if walls.enabled || state.viewport.floors.enabled {
+            ui.checkbox(&mut walls.objects, "Object collision")
+                .on_hover_text(
+                    "Solid objects where the level places them, in the act chosen in the object search",
+                );
+        }
+        wall_controls(ui, walls);
+    });
 }
 
 fn wall_controls(ui: &mut egui::Ui, walls: &mut WallOverlay) {
-    ui.checkbox(&mut walls.enabled, "Invisible walls");
     if !walls.enabled {
         return;
     }
+    ui.separator();
     let count = |kind, mild| walls.mesh().map_or(0, |m| m.count(kind, mild));
     let counts = WALL_KINDS.map(|kind| (kind, count(kind, false) + count(kind, true)));
     let mild = count(WallKind::LeakyWall, true);
     let engine_known = walls.mesh().is_none_or(|m| m.engine_known);
     for (kind, count) in counts {
-        let [r, g, b] = wall_color(kind);
         let mut shown = !walls.hidden.contains(&kind);
-        ui.colored_label(egui::Color32::from_rgb(r, g, b), "■");
+        swatch(ui, wall_color(kind));
         if ui
             .checkbox(&mut shown, format!("{} ({count})", wall_label(kind)))
             .changed()
@@ -500,11 +606,6 @@ fn wall_controls(ui: &mut egui::Ui, walls: &mut WallOverlay) {
     }
     ui.checkbox(&mut walls.mild, format!("Include mild ones ({mild})"))
         .on_hover_text("Leaky edges that cover less than a third of their wall");
-    ui.separator();
-    ui.checkbox(&mut walls.objects, "Object collision")
-        .on_hover_text(
-            "Solid objects where the level places them, in the act chosen in the object search",
-        );
     if walls.is_searching() {
         ui.weak("Searching...");
     } else if !engine_known {

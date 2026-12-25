@@ -8,6 +8,7 @@ mod surface;
 
 pub use engine::{CollisionEngine, GameCode, SurfaceChoice, WallRoutine};
 
+use crate::floor_effect::{Floor, FloorRules};
 use crate::level::Area;
 use crate::segments::SegmentBanks;
 use merge::splice;
@@ -16,7 +17,7 @@ use probe::{Probe, Region, level_boundary, reach, sky_cap};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use surface::Surface;
+use surface::{CAMERA_BOUNDARY, INTANGIBLE, Surface, SurfaceKind};
 
 pub const MILD_LEAK_SHARE: f64 = 1.0 / 3.0;
 
@@ -128,6 +129,8 @@ impl InvisibleWall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WallScene {
     pub engine: CollisionEngine,
+    rules: FloorRules,
+    terrain: u16,
     level: Vec<Surface>,
     objects: Vec<Surface>,
 }
@@ -142,9 +145,24 @@ impl WallScene {
             .unwrap_or_default();
         Self {
             engine,
+            rules: banks.dialect().floor_rules(),
+            terrain: area.terrain_type,
             level,
             objects,
         }
+    }
+
+    pub fn floors(&self) -> impl Iterator<Item = Floor> + '_ {
+        self.level
+            .iter()
+            .chain(&self.objects)
+            .filter(|s| s.kind == SurfaceKind::Floor)
+            .filter(|s| ![CAMERA_BOUNDARY, INTANGIBLE].contains(&s.material))
+            .map(|s| {
+                let normal_y = s.normal[1] as f32;
+                self.rules
+                    .floor(s.corners, s.material, self.terrain, normal_y)
+            })
     }
 
     pub fn object_surface_count(&self) -> usize {

@@ -236,6 +236,8 @@ pub struct PresetMacroEntry {
 pub struct Area {
     pub area_id: u8,
     pub geo_layout: u32,
+    #[serde(default)]
+    pub terrain_type: u16,
     pub objects: Vec<Object3D>,
     pub macro_objects: Vec<MacroObject>,
     pub special_objects: Vec<SpecialObject>,
@@ -247,6 +249,7 @@ impl Area {
         Self {
             area_id,
             geo_layout,
+            terrain_type: 0,
             objects: Vec::new(),
             macro_objects: Vec::new(),
             special_objects: Vec::new(),
@@ -592,6 +595,9 @@ impl Builder<'_> {
                     length: v.command.len() as u8,
                     data,
                 });
+            }
+            CommandKind::TerrainType { terrain } => {
+                self.current(v.seg_address)?.terrain_type = *terrain;
             }
             CommandKind::MacroObjects { address } if self.tables.macro_count > 0 => {
                 self.macro_objects(&v, *address)?

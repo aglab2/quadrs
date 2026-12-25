@@ -81,7 +81,7 @@ The effects used for the counts in the ADR. This was a prototype to estimate the
 
 `35`, `36` and `37` are also hard, so one effect per type loses something. Vertical wind also kills at the bottom.
 
-The slope limits come from `mario_get_floor_class`, `mario_floor_is_slippery` and `mario_floor_is_steep` in `src/game/mario.c` of HackerSM64 (`f172c45c`). **They were not checked against the retail game.** HackerSM64 also has `JUMP_KICK_FIX`, which stops steep jumps on type `15`; the ADR ignores it.
+The slope limits come from `mario_get_floor_class`, `mario_floor_is_slippery` and `mario_floor_is_steep` in `src/game/mario.c` of HackerSM64 (`f172c45c`). They were checked against the retail code in ticket 60, see the ADR. HackerSM64 also has `JUMP_KICK_FIX`, which stops steep jumps on type `15`; the ADR ignores it.
 
 ## Coin counter (ADR 0005)
 

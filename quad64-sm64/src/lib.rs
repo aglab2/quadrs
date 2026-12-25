@@ -12,6 +12,7 @@ pub mod dump_objects;
 pub mod editing;
 pub mod export;
 pub mod fast3d;
+mod floor_effect;
 pub mod geolayout;
 mod handlers;
 pub mod invisible_walls;
@@ -68,6 +69,7 @@ pub use fast3d::{
     TextureReference, TextureWrap, build_display_list_model, build_geo_model, parse_display_list,
     parse_level_models,
 };
+pub use floor_effect::{Floor, FloorEffect, FloorRules, Steepness, surface_name};
 pub use geolayout::{
     GeoCommand, GeoCommandKind, GeoDisplayList, GeoFormat, GeoHandler, GeoLayout, GeoLayoutNode,
     GeoParser, GeoSource, LevelGeoLayout, parse_geo_layout, parse_geo_layout_partial,

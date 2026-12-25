@@ -6,6 +6,7 @@ mod edits;
 mod export;
 #[path = "../support/extended_rom.rs"]
 mod extended_rom;
+mod floors;
 mod format;
 #[path = "../support/levels.rs"]
 mod levels;
@@ -164,4 +165,5 @@ groups!(
     edits::rom_variants,
     edits::choices,
     walls::invisible_walls,
+    floors::floors,
 );

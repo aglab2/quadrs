@@ -1,4 +1,5 @@
 pub mod camera;
+pub mod floors;
 pub mod gizmo;
 pub mod gpu;
 pub mod picking;

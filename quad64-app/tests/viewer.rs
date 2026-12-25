@@ -1,8 +1,13 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../../quad64-sm64/tests/support/golden.rs"]
+mod golden;
 
 use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
+use quad64_app::panels::viewport::floor_text;
+use quad64_app::viewer::floors::{FloorMesh, floor_color};
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::Draw;
 use quad64_app::viewer::scene::{Bounds, SceneMaterial, SceneMesh, SceneModel, Vertex};
@@ -13,8 +18,8 @@ use quad64_app::viewer::{
 };
 use quad64_app::{ItemRef, MenuAction, Selection, Settings};
 use quad64_sm64::{
-    AlphaMode, CombinedMaterial, Combiner, CulledFace, ObjectKind, ObjectRef, RomSession,
-    TextureFilter, Translucency, WallFinder, WallKind,
+    AlphaMode, CombinedMaterial, Combiner, CulledFace, FloorEffect, ObjectKind, ObjectRef,
+    RomSession, Steepness, TextureFilter, Translucency, WallFinder, WallKind,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -333,6 +338,7 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
         let image = gpu.image(&Frame {
             eye: Vec3::ZERO,
             depth_offset: 0.0,
+            floors: None,
             walls: None,
             scene: Arc::new(scene),
             view_proj: Mat4::IDENTITY,
@@ -983,4 +989,79 @@ fn mouse_and_keyboard_move_the_camera() {
     assert_eq!(h.state.service.current_area_id(), Some(2));
     assert!(matches!(h.state.viewport.drag, None | Some(Drag::Look)));
     assert_ne!(h.state.viewport.camera.view(), Mat4::IDENTITY);
+}
+
+#[test]
+fn floor_effects_follow_the_level_its_objects_and_the_pointer() {
+    let Some(mut h) = loaded() else { return };
+    let count = |h: &Harness| h.state.viewport.floors.shown().map(|m| m.floors.len());
+    let golden = |id: &str| -> usize {
+        let row = golden::record("floors", id);
+        let effects = row["stand_steep_slide"].as_object().unwrap().values();
+        let counts = effects.flat_map(|c| c.as_array().unwrap());
+        counts.map(|n| n.as_u64().unwrap() as usize).sum()
+    };
+    assert_eq!(count(&h), None);
+    h.click("Floor effects");
+    h.visible();
+    let with_objects = count(&h).unwrap();
+    assert_eq!(with_objects, golden("09:01:act1"));
+    let shown: Vec<String> = h.visible().into_iter().map(|(text, _)| text).collect();
+    let has = |label: &str| shown.iter().any(|t| t == label);
+    assert!(has("Not slippery") && has("Steep jump") && !has("Quicksand"));
+
+    h.click("Object collision");
+    h.visible();
+    assert_eq!(count(&h), Some(golden("09:01:level")));
+    h.click("Object collision");
+    h.visible();
+    assert_eq!(count(&h), Some(with_objects));
+
+    let (_, projector) = view(&mut h);
+    let service = &h.state.service;
+    let floors = &h.state.viewport.floors;
+    let steps = || (0..40).flat_map(|y| (0..40).map(move |x| Vec2::new(x as f32, y as f32)));
+    let hit = steps().find_map(|p| floors.floor_at(service, &projector, p * projector.size / 40.0));
+    let text = floor_text(&hit.unwrap());
+    assert!(text[1].starts_with("Effect: ") && text[2].contains('°'));
+
+    h.state.apply(MenuAction::LoadLevel(0x1B));
+    h.visible();
+    assert_eq!(count(&h), Some(golden("1B:01:act1")));
+    h.click("Floor effects");
+    h.visible();
+    assert_eq!(count(&h), None);
+}
+
+#[test]
+fn floor_effects_are_drawn_over_the_level() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let Some(rom) = fixture() else { return };
+    let mut session = RomSession::open(rom).unwrap();
+    let settings = Settings::default();
+    let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
+    session.load_level(0x16).unwrap();
+    let floors: Vec<_> = session.wall_scene(1, Some(1)).unwrap().floors().collect();
+    let lava = floors.iter().find(|f| f.effect == FloorEffect::Burning);
+    let target = Vec3::from(lava.unwrap().corners[0].map(f32::from));
+    let mut view = projector(&Camera::default(), &settings, size);
+    let eye = Vec3::new(0.0, 6000.0, 100.0);
+    view.view = glam::camera::rh::view::look_at_mat4(eye, target * 0.1, Vec3::Y);
+    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    let selection = Selection::default();
+    let mut frame = frame_for(Some(&session), scene, &selection, None, &settings, &view);
+    let close_to = |image: &[u8], effect| {
+        let want = floor_color(effect, Steepness::Stand);
+        let pixels = image.as_chunks::<4>().0.iter();
+        let near = |p: &&[u8; 4]| (0..3).all(|i| p[i].abs_diff(want[i]) <= 18);
+        pixels.filter(near).count()
+    };
+    let without = gpu.image(&frame);
+    frame.floors = Some(Arc::new(FloorMesh::new(floors)));
+    let with = gpu.image(&frame);
+    for effect in [FloorEffect::Burning, FloorEffect::Default] {
+        let [before, after] = [&without, &with].map(|image| close_to(image, effect));
+        eprintln!("{effect:?}: {before} pixels without and {after} with the overlay");
+        assert!(after > before + 5000, "{effect:?}: {before} to {after}");
+    }
 }

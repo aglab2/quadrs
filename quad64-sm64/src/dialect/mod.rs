@@ -6,6 +6,7 @@ pub use vanilla::Vanilla;
 
 use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
+use crate::floor_effect::FloorRules;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::SpecialPreset;
 use crate::levelscript::LevelFormat;
@@ -46,6 +47,7 @@ pub trait Dialect: Debug + Sync {
     fn follows_visited_behavior(&self) -> bool;
 
     fn five_acts_are_all(&self) -> bool;
+    fn floor_rules(&self) -> FloorRules;
     fn special_preset_size(&self) -> usize;
     fn parse_special_preset(&self, entry: &[u8]) -> SpecialPreset;
     fn collision_surfaces(

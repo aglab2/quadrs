@@ -25,6 +25,7 @@ pub(super) struct Surface {
     pub x_projection: bool,
     pub lower_y: i32,
     pub upper_y: i32,
+    pub corners: [[i16; 3]; 3],
     pub vertices: [[i32; 3]; 3],
     pub normal: [f64; 3],
     pub origin_offset: f64,
@@ -58,10 +59,10 @@ impl Surface {
         id: u32,
         object: Option<u32>,
         material: u16,
-        vertices: [[i16; 3]; 3],
+        corners: [[i16; 3]; 3],
         engine: &CollisionEngine,
     ) -> Option<Self> {
-        let vertices = vertices.map(|v| v.map(|c| i32::from(c >> engine.shift)));
+        let vertices = corners.map(|v| v.map(|c| i32::from(c >> engine.shift)));
         let edge = |a: usize, b: usize| [0, 1, 2].map(|i| vertices[b][i] - vertices[a][i]);
         let (first, second) = (edge(0, 1), edge(1, 2));
         let cross = |a: usize, b: usize| {
@@ -97,6 +98,7 @@ impl Surface {
                 && normal[0].abs() > X_PROJECTION_NORMAL,
             lower_y: i32::from(low as i16),
             upper_y: i32::from(high as i16),
+            corners,
             vertices,
             normal,
             origin_offset: origin_offset.into(),

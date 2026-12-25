@@ -2,6 +2,7 @@ use crate::selection::{ItemRef, Selection};
 use crate::service::RomService;
 use crate::settings::Settings;
 use crate::viewer::camera::{Camera, OrbitTarget};
+use crate::viewer::floors::FloorOverlay;
 use crate::viewer::gizmo::{GizmoMode, Projector};
 use crate::viewer::gpu::{CORNFLOWER_BLUE, Draw, Frame, LineVertex};
 use crate::viewer::picking::nearest;
@@ -84,6 +85,7 @@ pub struct ViewportState {
     pub grid_size: u32,
     pub rect: egui::Rect,
     pub walls: WallOverlay,
+    pub floors: FloorOverlay,
     scene: Option<(u64, Arc<Scene>)>,
 }
 
@@ -101,6 +103,7 @@ impl Default for ViewportState {
             grid_size: 100,
             rect: egui::Rect::NOTHING,
             walls: WallOverlay::default(),
+            floors: FloorOverlay::default(),
             scene: None,
         }
     }
@@ -217,6 +220,7 @@ pub fn frame_for(
         depth_offset: projector.projection.w_axis.z,
         draws: Vec::new(),
         lines: Vec::new(),
+        floors: None,
         walls: None,
         clear: CORNFLOWER_BLUE,
         wireframe: settings.wireframe,

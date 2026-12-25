@@ -1,6 +1,7 @@
 use super::{Dialect, DisplayListKey, SkyTilePosition};
 use crate::behavior::{BehaviorCommandKind, BehaviorFormat};
 use crate::collision::CollisionTriangles;
+use crate::floor_effect::FloorRules;
 use crate::geolayout::{GeoCommandKind, GeoFormat};
 use crate::level::{SpecialPreset, collision_surfaces, collision_triangle_len};
 use crate::levelscript::LevelFormat;
@@ -65,6 +66,10 @@ impl Dialect for Vanilla {
 
     fn five_acts_are_all(&self) -> bool {
         true
+    }
+
+    fn floor_rules(&self) -> FloorRules {
+        FloorRules::RETAIL
     }
 
     fn special_preset_size(&self) -> usize {

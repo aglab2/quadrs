@@ -1,3 +1,4 @@
+use crate::viewer::floors::FloorMesh;
 use crate::viewer::scene::{Scene, SceneMesh, SceneTexture, Vertex};
 use crate::viewer::walls::{ShownWalls, StripVertex, WallBox};
 use bytemuck::{Pod, Zeroable};
@@ -59,6 +60,7 @@ pub struct Frame {
     pub depth_offset: f32,
     pub draws: Vec<Draw>,
     pub lines: Vec<LineVertex>,
+    pub floors: Option<Arc<FloorMesh>>,
     pub walls: Option<ShownWalls>,
     pub clear: [f64; 3],
     pub wireframe: bool,
@@ -109,6 +111,7 @@ struct Pipelines {
     lines: wgpu::RenderPipeline,
     boxes: wgpu::RenderPipeline,
     strips: wgpu::RenderPipeline,
+    floors: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -137,6 +140,7 @@ pub struct Renderer {
     samplers: HashMap<([TextureWrap; 2], TextureFilter), wgpu::Sampler>,
     scene: Option<(u64, Vec<GpuModel>)>,
     walls: Option<(u64, Vec<GpuWalls>)>,
+    floors: Option<(u64, Vec<(wgpu::Buffer, u32)>)>,
     target: Option<Target>,
 }
 
@@ -391,6 +395,12 @@ fn pipelines(
             &strip_buffers,
             &leak_depth,
         ),
+        floors: wall(
+            "viewer floor effects",
+            "strip_vertex",
+            &strip_buffers,
+            &wall_depth,
+        ),
     }
 }
 
@@ -501,6 +511,7 @@ impl Renderer {
             samplers: HashMap::new(),
             scene: None,
             walls: None,
+            floors: None,
             target: None,
         }
     }
@@ -686,6 +697,10 @@ impl Renderer {
     ) {
         self.upload(device, queue, &frame.scene);
         self.upload_walls(device, frame.walls.as_ref());
+        self.floors = frame.floors.as_ref().map(|mesh| match self.floors.take() {
+            Some((id, buffers)) if id == mesh.id => (id, buffers),
+            _ => (mesh.id, wall_buffers(device, &mesh.vertices)),
+        });
         self.resize(device, size);
         let camera = CameraUniform {
             view_proj: frame.view_proj,
@@ -774,6 +789,11 @@ impl Renderer {
                     }
                 }
             }
+        }
+        for (buffer, count) in self.floors.iter().flat_map(|(_, buffers)| buffers) {
+            pass.set_pipeline(&self.pipelines.floors);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..*count, 0..1);
         }
         if let Some(lines) = &lines {
             pass.set_pipeline(&self.pipelines.lines);

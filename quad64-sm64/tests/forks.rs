@@ -45,6 +45,7 @@ struct Fork {
     behavior_names_without_symbols: [usize; 4],
     placed_behaviors_without_names: usize,
     objects_without_category: [usize; 2],
+    floors: [usize; 3],
     levels_with_matching_collision: &'static [u16],
 }
 
@@ -158,6 +159,21 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
         for (command, name) in std::iter::zip(&format.level.commands[..shared], &level[..shared]) {
             assert!(command.name == *name || is_numbered(name), "{name}");
         }
+    }
+}
+
+/// smmm moved the super slippery type to 0x3A, which its ROM does not tell.
+fn check_floor_rules(fork: &Fork) {
+    let source = rom_path(fork.source).unwrap();
+    let read = |file: &str| std::fs::read_to_string(source.join(file)).unwrap();
+    let surfaces = read("include/surface_terrains.h");
+    let line = |name: &str| surfaces.lines().find(|l| l.contains(name)).unwrap();
+    let is_moved = fork.source == "smmm";
+    let kind = if is_moved { "0x003A" } else { "0x0007" };
+    assert!(line("SURFACE_SUPER_SLIPPERY").contains(kind));
+    assert!(line("SURFACE_NOT_SLIPPERY").contains("0x0015"));
+    if !is_moved {
+        assert!(read("include/config/config_movement.h").contains("#define JUMP_KICK_FIX"));
     }
 }
 
@@ -451,6 +467,8 @@ fn check(fork: &Fork) {
         fork.has_special_presets
     );
 
+    check_floor_rules(fork);
+
     let mut session = RomSession::open(&path).unwrap();
     assert_eq!(
         score_behavior_names(fork, session.behavior_names()),
@@ -475,6 +493,7 @@ fn check(fork: &Fork) {
     let want = capitals(source_levels(fork.source));
     assert_eq!(capitals(levels.clone()), want, "{}", fork.rom);
     let mut categories = [0; 2];
+    let mut floors = [0; 3];
     let mut totals = [0; 3];
     let mut behaviors = BTreeSet::new();
     let mut matching = BTreeSet::new();
@@ -504,6 +523,9 @@ fn check(fork: &Fork) {
                 .count();
         }
         for area in session.level().unwrap().area_ids() {
+            for floor in session.wall_scene(area, Some(1)).unwrap().floors() {
+                floors[floor.steepness as usize] += 1;
+            }
             for entry in session.list_objects(area).unwrap() {
                 let category = session.object_category(entry.object.data().behavior);
                 categories[0] += usize::from(category == ObjectCategory::Other);
@@ -525,6 +547,11 @@ fn check(fork: &Fork) {
     assert_eq!(
         categories, fork.objects_without_category,
         "{}: categories",
+        fork.rom
+    );
+    assert_eq!(
+        floors, fork.floors,
+        "{}: floors to stand, make steep jumps and slide on",
         fork.rom
     );
     let names = session.behavior_names();
@@ -562,6 +589,7 @@ forks! {
         behavior_names_without_symbols: [497, 1, 0, 23],
         placed_behaviors_without_names: 1,
         objects_without_category: [109, 2087],
+        floors: [13041, 734, 6687],
         levels_with_matching_collision: &[0x09, 0x05, 0x04, 0x07, 0x0B, 0x06, 0x1A, 0x15],
     };
     green_stars_parses: Fork {
@@ -576,6 +604,7 @@ forks! {
         behavior_names_without_symbols: [517, 0, 0, 4],
         placed_behaviors_without_names: 0,
         objects_without_category: [16, 1747],
+        floors: [21341, 1213, 7660],
         levels_with_matching_collision: &[0x09, 0x04, 0x16, 0x08, 0x0A, 0x0D, 0x06, 0x1A, 0x13, 0x15, 0x1C, 0x12],
     };
     pj74_parses: Fork {
@@ -590,6 +619,7 @@ forks! {
         behavior_names_without_symbols: [490, 0, 0, 158],
         placed_behaviors_without_names: 1,
         objects_without_category: [567, 3534],
+        floors: [31750, 1047, 12899],
         levels_with_matching_collision: &[0x04, 0x0B, 0x1B, 0x27, 0x29, 0x2A, 0x2B, 0x2C, 0x2E],
     };
     hackersm64_parses: Fork {
@@ -611,6 +641,7 @@ forks! {
         behavior_names_without_symbols: [521, 0, 0, 0],
         placed_behaviors_without_names: 0,
         objects_without_category: [24, 2735],
+        floors: [12257, 483, 5164],
         levels_with_matching_collision: &[0x09, 0x04, 0x0B, 0x12],
     };
     golf_course_parses: Fork {
@@ -628,6 +659,7 @@ forks! {
         behavior_names_without_symbols: [520, 0, 0, 5],
         placed_behaviors_without_names: 0,
         objects_without_category: [45, 1194],
+        floors: [12172, 570, 6073],
         levels_with_matching_collision: &[0x04, 0x0B, 0x12],
     };
     sm74_parses: Fork {
@@ -642,6 +674,7 @@ forks! {
         behavior_names_without_symbols: [261, 8, 0, 2],
         placed_behaviors_without_names: 0,
         objects_without_category: [31, 1665],
+        floors: [19185, 969, 4510],
         levels_with_matching_collision: &[],
     };
     star_road_parses: Fork {
@@ -656,6 +689,7 @@ forks! {
         behavior_names_without_symbols: [0, 0, 0, 393],
         placed_behaviors_without_names: 7,
         objects_without_category: [546, 2506],
+        floors: [24487, 1095, 10864],
         levels_with_matching_collision: &[0x24, 0x21],
     };
     ma2_parses: Fork {
@@ -674,6 +708,7 @@ forks! {
         behavior_names_without_symbols: [221, 16, 0, 170],
         placed_behaviors_without_names: 2,
         objects_without_category: [1769, 6479],
+        floors: [75592, 1267, 28780],
         levels_with_matching_collision: &[0x09, 0x25, 0x28, 0x33],
     };
     monstrous_manor_parses: Fork {
@@ -691,6 +726,7 @@ forks! {
         behavior_names_without_symbols: [0, 0, 0, 0],
         placed_behaviors_without_names: 353,
         objects_without_category: [2515, 3003],
+        floors: [28774, 581, 5710],
         levels_with_matching_collision: &[0x09, 0x12],
     };
 }

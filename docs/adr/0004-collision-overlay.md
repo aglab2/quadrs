@@ -12,7 +12,9 @@ Steps are used instead of the angle because the angle alone does not say what ha
 | Default | 30° | 38° |
 | Slippery | 20° | 20° |
 | Very slippery | 15° | 10° |
-| Super slippery | always | always |
+| Super slippery (HackerSM64 only) | always | always |
+
+These limits were read from the retail code (`8025177C`, `80251BD4` and `80251E24` in the US version). Retail has no super slippery floors: type `07` is a default floor there. HackerSM64 has them, and with its `JUMP_KICK_FIX` a floor of type `15` never causes a steep jump. The rules therefore depend on the dialect.
 
 In areas with the slide terrain type, default floors count as very slippery and every floor from 1° slides.
 
@@ -26,5 +28,5 @@ In areas with the slide terrain type, default floors count as very slippery and 
 - A steep jump only happens when Mario is not facing downhill, so the legend must not promise that a floor always causes one.
 - A floor that slides is drawn as "slide" even if it also causes steep jumps; hovering tells both.
 - `Area` has to keep the terrain type, which is parsed but dropped today.
-- The limits are those of the retail game. Hacks can change them, and the view says so.
+- The limits are those of the retail game or of HackerSM64. Hacks can change them, and the view says whose they are. For example, smmm uses type `3A` for super slippery floors, which is shown as a default floor.
 - Solid objects such as platforms are included, as in the invisible wall search.
