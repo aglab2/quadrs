@@ -892,3 +892,15 @@ fn layer_tables_match_the_render_mode_tables_of_the_sources() {
         assert_eq!(found, expected, "{rom}");
     }
 }
+
+#[test]
+fn solid_objects_with_behaviors_in_main_memory_are_found() {
+    const DEATH_CHAMBER: u16 = 0x0C;
+    let Some(path) = rom_path("MA2/build/us_n64/ma2.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(DEATH_CHAMBER).unwrap();
+    let scene = session.wall_scene(1, Some(1)).unwrap();
+    assert_eq!(scene.object_surface_count(), 946);
+}

@@ -6,6 +6,7 @@ use crate::viewer::gizmo::{GizmoMode, Projector};
 use crate::viewer::gpu::{CORNFLOWER_BLUE, Draw, Frame, LineVertex};
 use crate::viewer::picking::nearest;
 use crate::viewer::scene::{Bounds, Scene};
+use crate::viewer::walls::WallOverlay;
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
 use quad64_sm64::{ObjectData, ObjectKind, ObjectRef, RomSession};
@@ -81,6 +82,7 @@ pub struct ViewportState {
     pub grid: bool,
     pub grid_size: u32,
     pub rect: egui::Rect,
+    pub walls: WallOverlay,
     scene: Option<(u64, Arc<Scene>)>,
 }
 
@@ -97,6 +99,7 @@ impl Default for ViewportState {
             grid: false,
             grid_size: 100,
             rect: egui::Rect::NOTHING,
+            walls: WallOverlay::default(),
             scene: None,
         }
     }
@@ -208,8 +211,11 @@ pub fn frame_for(
 ) -> Frame {
     let mut frame = Frame {
         view_proj: projector.projection * projector.view,
+        eye: projector.view.inverse().transform_point3(Vec3::ZERO),
+        depth_offset: projector.projection.w_axis.z,
         draws: Vec::new(),
         lines: Vec::new(),
+        walls: None,
         clear: CORNFLOWER_BLUE,
         wireframe: settings.wireframe,
         cull_back_faces: settings.backface_culling,

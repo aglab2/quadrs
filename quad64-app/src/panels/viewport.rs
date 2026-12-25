@@ -5,10 +5,11 @@ use crate::state::AppState;
 use crate::viewer::gizmo::{Gizmo, GizmoMode, Projector};
 use crate::viewer::gpu::ViewportCallback;
 use crate::viewer::view::{Drag, PadDrag, orbit_target, pick, projector};
+use crate::viewer::walls::{WALL_KINDS, WallOverlay, wall_color, wall_label};
 use crate::viewer::{CameraMode, frame_for};
 use eframe::{egui, egui_wgpu};
 use glam::Vec2;
-use quad64_sm64::{ObjectData, ObjectRef};
+use quad64_sm64::{ObjectData, ObjectRef, WallKind};
 
 const WHEEL_NOTCH: f32 = 180.0;
 const FLY_SPEED: f32 = 50.0 / 0.010;
@@ -42,13 +43,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     input(ui, state, &response, &view);
     let view = projector(&state.viewport.camera, &state.settings, size);
     let scene = state.viewport.scene(&state.service);
-    let frame = frame_for(
+    state.viewport.walls.update(ui.ctx(), &state.service);
+    let mut frame = frame_for(
         state.service.session(),
         scene,
         &state.selection,
         &state.settings,
         &view,
     );
+    frame.walls = state.viewport.walls.shown();
     match state.viewport.format {
         Some(format) => {
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(
@@ -464,6 +467,46 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
         }
         ui.checkbox(&mut state.viewport.keep_on_ground, "Keep on ground");
     });
+    ui.horizontal_wrapped(|ui| wall_controls(ui, &mut state.viewport.walls));
+}
+
+fn wall_controls(ui: &mut egui::Ui, walls: &mut WallOverlay) {
+    ui.checkbox(&mut walls.enabled, "Invisible walls");
+    if !walls.enabled {
+        return;
+    }
+    let count = |kind, mild| walls.mesh().map_or(0, |m| m.count(kind, mild));
+    let counts = WALL_KINDS.map(|kind| (kind, count(kind, false) + count(kind, true)));
+    let mild = count(WallKind::LeakyWall, true);
+    let engine_known = walls.mesh().is_none_or(|m| m.engine_known);
+    for (kind, count) in counts {
+        let [r, g, b] = wall_color(kind);
+        let mut shown = !walls.hidden.contains(&kind);
+        ui.colored_label(egui::Color32::from_rgb(r, g, b), "■");
+        if ui
+            .checkbox(&mut shown, format!("{} ({count})", wall_label(kind)))
+            .changed()
+        {
+            walls.hidden.retain(|k| *k != kind);
+            walls.hidden.extend((!shown).then_some(kind));
+        }
+    }
+    ui.checkbox(&mut walls.mild, format!("Include mild ones ({mild})"))
+        .on_hover_text("Leaky edges that cover less than a third of their wall");
+    ui.separator();
+    ui.checkbox(&mut walls.objects, "Object collision")
+        .on_hover_text("Solid objects where the level places them");
+    ui.add_enabled(
+        walls.objects,
+        egui::DragValue::new(&mut walls.act)
+            .range(1..=6)
+            .prefix("Act "),
+    );
+    if walls.is_searching() {
+        ui.weak("Searching...");
+    } else if !engine_known {
+        ui.weak("Unknown collision code, walls are those of the retail game");
+    }
 }
 
 pub fn triangle_text(count: usize) -> String {

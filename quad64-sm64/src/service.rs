@@ -11,6 +11,7 @@ use crate::fast3d::{
     DisplayList, Fast3DCommandKind, LevelModel, Microcode, ModelSource, parse_level_models,
 };
 use crate::geolayout::{GeoLayout, GeoSource};
+use crate::invisible_walls::WallScene;
 use crate::level::{
     Area, Level, MacroObject, Object3D, ObjectData, SpecialObject, parse_level_from,
 };
@@ -829,6 +830,14 @@ impl RomSession {
             .enumerate()
             .map(|(i, o)| entry(ObjectKind::Special, i, LevelObject::Special(*o)));
         Ok(regular.chain(macros).chain(specials).collect())
+    }
+
+    pub fn wall_scene(&self, area_id: u8, act: Option<u8>) -> ServiceResult<WallScene> {
+        let loaded = self.level()?;
+        let area = loaded
+            .area(area_id)
+            .ok_or(ServiceError::UnknownArea(loaded.level_id(), area_id))?;
+        Ok(WallScene::new(self.data(), &loaded.banks, area, act))
     }
 
     pub fn object(&self, id: ObjectRef) -> ServiceResult<LevelObject> {
