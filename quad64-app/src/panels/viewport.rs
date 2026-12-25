@@ -19,7 +19,7 @@ use quad64_sm64::{
 const WHEEL_NOTCH: f32 = 180.0;
 const FLY_SPEED: f32 = 50.0 / 0.010;
 const MAX_STEP_SECONDS: f32 = 0.1;
-const IN_OUT_SPEED: f32 = -10.0;
+const CAMERA_HELP: &str = "Drag to look around, Shift+drag to pan, scroll to move in and out.\nIn Fly mode, WASD or the arrow keys move the camera.";
 const SPEED_RANGE: std::ops::RangeInclusive<f32> = 1.0..=500.0;
 const AXIS_COLORS: [egui::Color32; 3] = [
     egui::Color32::from_rgb(235, 64, 52),
@@ -545,16 +545,6 @@ fn move_pad(ui: &mut egui::Ui, state: &mut AppState, enabled: bool) {
     }
 }
 
-fn camera_pad(ui: &mut egui::Ui, label: &str) -> egui::Vec2 {
-    let button = egui::Button::new(label).sense(egui::Sense::drag());
-    let response = ui.add(button).on_hover_cursor(egui::CursorIcon::Grab);
-    if response.dragged() {
-        response.drag_delta()
-    } else {
-        egui::Vec2::ZERO
-    }
-}
-
 fn speed_slider(ui: &mut egui::Ui, label: &str, speed: &mut f32) {
     let mut percent = *speed * 100.0;
     ui.spacing_mut().slider_width = 70.0;
@@ -581,20 +571,13 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
                 for option in CameraMode::all() {
                     ui.selectable_value(&mut mode, option, option.label());
                 }
-            });
+            })
+            .response
+            .on_hover_text(CAMERA_HELP);
         if mode != state.viewport.camera.mode() {
             state.viewport.camera.set_mode(mode, target);
         }
         speed_slider(ui, "Cam spd:", &mut state.viewport.camera.speed);
-        ui.label("Move Camera:");
-        let pan = camera_pad(ui, "Pan");
-        if pan != egui::Vec2::ZERO {
-            state.viewport.camera.drag_pan(pan.x, pan.y, target);
-        }
-        let depth = camera_pad(ui, "In/Out").y;
-        if depth != 0.0 {
-            state.viewport.camera.advance(depth * IN_OUT_SPEED, target);
-        }
         ui.checkbox(&mut state.viewport.grid, "Grid");
         ui.add_enabled(
             state.viewport.grid,
