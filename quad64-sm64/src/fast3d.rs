@@ -1014,6 +1014,12 @@ struct MeshKey {
 }
 
 impl TempMaterial {
+    fn new(microcode: Microcode) -> Self {
+        let mut material = Self::default();
+        material.combiner.is_legacy = microcode == Microcode::Fast3D;
+        material
+    }
+
     fn change_geometry_mode(&mut self, microcode: Microcode, keep: u32, set: u32) {
         self.geometry_mode = (self.geometry_mode & keep) | set;
         self.combiner
@@ -1298,6 +1304,9 @@ impl ModelBuilder {
                 self.processing_texture = true;
                 let m = &mut st.material;
                 m.first_tile = usize::from(raw[2]) % TILES;
+                if raw[3] == 0 {
+                    m.combiner.turn_texture_off();
+                }
                 if m.geometry_mode & G_TEXTURE_GEN == 0 {
                     let s = |v: u16| {
                         if v != 0xFFFF { v as f32 / 65536.0 } else { 1.0 }
@@ -1693,7 +1702,7 @@ pub fn build_geo_model(
     layout: &GeoLayout,
 ) -> (Fast3DModel, Vec<ModelDisplayList>, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
-    state.material = TempMaterial::default();
+    state.material = TempMaterial::new(banks.microcode());
     let mut lists = Vec::new();
     let mut err = None;
     let mut drawn: Vec<_> = layout
@@ -1752,7 +1761,7 @@ pub fn build_display_list_model(
 ) -> (Fast3DModel, ModelDisplayList, Option<Quad64CoreError>) {
     let mut builder = ModelBuilder::new();
     builder.layer = layer;
-    state.material = TempMaterial::default();
+    state.material = TempMaterial::new(banks.microcode());
     state
         .material
         .combiner

@@ -93,6 +93,11 @@ same tables.
 `EFTJDE.z64`, a hack of the retail game, is the ROM for color combiners: its first course fades cliffs into a flat color
 and blends two textures. `mm.z64` has the most combiners, so look at it after changing `combiner.rs` or `shader.wgsl`.
 
+`li.z64` (Last Impact) was made for plugins that are not accurate. Most of its levels set a 2-cycle fog combiner but stay in
+1-cycle mode, where the console only reads the second half and draws no texture. ROMs with the Fast3D microcode of the retail
+game therefore use the first half, and turning the texture off selects the shade, as `LegacySm64ToolsHacks` of the GLideN64 fork does.
+The test counts triangles with and without a texture; those without have it turned off in their display lists.
+
 Textures are decoded from an emulated TMEM (`tmem.rs`). Retail textures are all loaded whole; `PJ74` cuts slices out of large images,
 so the test compares two slices with the image.
 

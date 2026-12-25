@@ -705,6 +705,29 @@ fn combiners_that_fade_into_a_color_or_a_second_texture_are_read() {
 }
 
 #[test]
+fn legacy_levels_that_forget_the_second_cycle_are_textured() {
+    let Some(path) = rom_path("li.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(0x04).unwrap();
+    let textured = |session: &RomSession, source| {
+        let model = session.level().unwrap().model(source).unwrap();
+        let count = |is_textured: bool| -> usize {
+            let meshes = model.model.meshes.iter();
+            meshes
+                .filter(|m| (m.texture.address != 0) == is_textured)
+                .map(|m| m.indices.len() / 3)
+                .sum()
+        };
+        [count(true), count(false)]
+    };
+    assert_eq!(textured(&session, GeoSource::Area(1)), [12080, 145]);
+    session.load_level(0x0B).unwrap();
+    assert_eq!(textured(&session, GeoSource::Model(24)), [432, 978]);
+}
+
+#[test]
 fn slices_of_large_textures_are_cut_where_the_tile_starts() {
     let Some(path) = rom_path("PJ74/build/us_n64/sm64.z64") else {
         return;

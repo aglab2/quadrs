@@ -7,6 +7,7 @@ const IA_PALETTE: u32 = 3;
 const ONE_CYCLE: u32 = 0;
 const TWO_CYCLE: u32 = 1;
 const RENDER_MODE_SHIFT: u8 = 3;
+const SHADE_MUX: u64 = 0xFF_FFFF_FFFE_793C;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -154,6 +155,14 @@ impl Combiner {
         }
     }
 
+    /// What old plugins drew, unlike the console, for lists that forget to turn on the second cycle.
+    pub fn first_cycle(mux: u64) -> Self {
+        let [cycle, _] = CombinerCycle::decode(mux);
+        Self {
+            cycles: [cycle, CombinerCycle::PASS],
+        }
+    }
+
     pub fn two_cycle(mux: u64) -> Self {
         let [first, second] = CombinerCycle::decode(mux);
         Self {
@@ -218,6 +227,7 @@ pub(crate) struct CombinerState {
     pub primitive: [u8; 4],
     pub primitive_lod: u8,
     pub culled: [bool; 2],
+    pub is_legacy: bool,
     other_mode_h: u32,
     render_mode: Option<u32>,
     layer: u8,
@@ -232,6 +242,7 @@ impl Default for CombinerState {
             primitive: [0xFF; 4],
             primitive_lod: 0,
             culled: [true, false],
+            is_legacy: false,
             other_mode_h: 0,
             render_mode: None,
             layer: 1,
@@ -266,6 +277,20 @@ impl CombinerState {
         self.layer_mode = modes.mode(layer);
     }
 
+    pub fn turn_texture_off(&mut self) {
+        if self.is_legacy {
+            self.mux = Some(SHADE_MUX);
+        }
+    }
+
+    fn one_cycle(&self, mux: u64) -> Combiner {
+        if self.is_legacy {
+            Combiner::first_cycle(mux)
+        } else {
+            Combiner::one_cycle(mux)
+        }
+    }
+
     pub fn change_culling(&mut self, face_bits: [u32; 2], keep: u32, set: u32) {
         for (is_culled, bit) in self.culled.iter_mut().zip(face_bits) {
             *is_culled = (*is_culled && keep & bit != 0) || set & bit != 0;
@@ -283,7 +308,7 @@ impl CombinerState {
         };
         match (self.other_mode_h >> CYCLE_TYPE_SHIFT) & 3 {
             TWO_CYCLE => Combiner::two_cycle(mux).uses(inputs),
-            _ => Combiner::one_cycle(mux).uses(inputs),
+            _ => self.one_cycle(mux).uses(inputs),
         }
     }
 
@@ -306,7 +331,7 @@ impl CombinerState {
             RenderMode::decode(mode, cycle_type == TWO_CYCLE)
         });
         let combiner = match cycle_type {
-            ONE_CYCLE => Some(Combiner::one_cycle(self.mux?))
+            ONE_CYCLE => Some(self.one_cycle(self.mux?))
                 .filter(|c| mode.alpha == AlphaMode::Translucent || !c.is_texture_and_shade()),
             TWO_CYCLE => Some(Combiner::two_cycle(self.mux?)),
             _ => None,
@@ -360,6 +385,33 @@ mod tests {
             late_texel.cycles[1].color,
             [I::Texel1, I::Combined, I::Shade, I::Zero]
         );
+    }
+
+    #[test]
+    fn legacy_lists_may_forget_the_second_cycle_or_the_combiner() {
+        const FOG: u64 = 0x12_7FFF_FFFF_F838;
+        let state = |is_legacy| CombinerState {
+            mux: Some(FOG),
+            is_legacy,
+            ..CombinerState::default()
+        };
+        let texel = [I::Texel0];
+        let mut legacy = state(true);
+        assert!(legacy.uses(&texel));
+        assert_eq!(legacy.material(), None);
+        assert!(!state(false).uses(&texel));
+
+        legacy.set_other_mode_h(20, 2, 0x10_0000);
+        assert_eq!(
+            legacy.material().unwrap().combiner,
+            Combiner::two_cycle(FOG)
+        );
+
+        legacy.turn_texture_off();
+        assert!(!legacy.uses(&texel));
+        let mut accurate = state(false);
+        accurate.turn_texture_off();
+        assert_eq!(accurate.mux, Some(FOG));
     }
 
     #[test]
