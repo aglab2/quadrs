@@ -1,6 +1,7 @@
 struct Camera {
     view_proj: mat4x4<f32>,
-    eye: vec3<f32>,
+    // A position if w is 1, the direction towards the viewer if w is 0
+    eye: vec4<f32>,
     depth_offset: f32,
 }
 
@@ -181,9 +182,10 @@ fn strip_vertex(
     out.clip = camera.view_proj * vec4<f32>(position, 1.0);
     let height = length(lift);
     if height > 0.0 {
-        let eye_height = dot(lift / height, camera.eye - position);
-        let behind = eye_height - height;
-        let remaining = select(behind, max(behind, 0.5 * height), eye_height > 0.0);
+        let eye_height = dot(lift / height, camera.eye.xyz - position * camera.eye.w);
+        let behind = eye_height - height * camera.eye.w;
+        let least = select(0.1, 0.5 * height, camera.eye.w > 0.0);
+        let remaining = select(min(behind, -least), max(behind, least), eye_height > 0.0);
         out.clip.z += camera.depth_offset * height / remaining;
     }
     out.color = color;

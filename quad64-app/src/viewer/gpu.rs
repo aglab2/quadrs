@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::util::DeviceExt;
 use eframe::{egui, wgpu};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec4};
 use quad64_sm64::{CulledFace, TextureFilter, TextureWrap, Translucency};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,8 +34,9 @@ pub struct LineVertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
     view_proj: Mat4,
-    eye: [f32; 3],
+    eye: [f32; 4],
     depth_offset: f32,
+    padding: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,7 +57,7 @@ struct Instance {
 pub struct Frame {
     pub scene: Arc<Scene>,
     pub view_proj: Mat4,
-    pub eye: Vec3,
+    pub eye: Vec4,
     pub depth_offset: f32,
     pub draws: Vec<Draw>,
     pub lines: Vec<LineVertex>,
@@ -706,6 +707,7 @@ impl Renderer {
             view_proj: frame.view_proj,
             eye: frame.eye.into(),
             depth_offset: frame.depth_offset,
+            padding: [0.0; 3],
         };
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         let vertex_buffer = |label, contents: &[u8]| {

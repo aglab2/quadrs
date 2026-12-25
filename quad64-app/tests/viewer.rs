@@ -5,9 +5,9 @@ mod golden;
 
 use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use quad64_app::panels::viewport::floor_text;
-use quad64_app::viewer::floors::{FloorMesh, floor_color};
+use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color};
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::Draw;
 use quad64_app::viewer::scene::{Bounds, SceneMaterial, SceneMesh, SceneModel, Vertex};
@@ -16,7 +16,7 @@ use quad64_app::viewer::walls::{ShownWalls, WALL_KINDS, WallMesh, wall_color};
 use quad64_app::viewer::{
     Camera, CameraMode, Frame, LookDirection, OrbitTarget, Renderer, Scene, frame_for,
 };
-use quad64_app::{ItemRef, MenuAction, Selection, Settings};
+use quad64_app::{ItemRef, MenuAction, RomService, Selection, Settings};
 use quad64_sm64::{
     AlphaMode, CombinedMaterial, Combiner, CulledFace, FloorEffect, ObjectKind, ObjectRef,
     RomSession, Steepness, TextureFilter, Translucency, WallFinder, WallKind,
@@ -336,7 +336,7 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
             },
         });
         let image = gpu.image(&Frame {
-            eye: Vec3::ZERO,
+            eye: Vec4::ZERO,
             depth_offset: 0.0,
             floors: None,
             walls: None,
@@ -535,7 +535,7 @@ fn picking_matches_the_original_color_picking() {
             for (i, want) in want.iter().enumerate() {
                 let cell = Vec2::new((i % CELLS[0]) as f32, (i / CELLS[0]) as f32);
                 let pixel = cell * 8.0 + 4.5;
-                let got = pick(&session, &scene, &settings, &view, pixel);
+                let got = pick(&session, &scene, &view, pixel);
                 let code = got.map_or(0, |id| {
                     let kind = match id.kind {
                         ObjectKind::Regular => 1,
@@ -1064,4 +1064,153 @@ fn floor_effects_are_drawn_over_the_level() {
         eprintln!("{effect:?}: {before} pixels without and {after} with the overlay");
         assert!(after > before + 5000, "{effect:?}: {before} to {after}");
     }
+}
+
+fn isometric(zoom: f32, center: egui::Vec2) -> Camera {
+    let mut camera = Camera::default();
+    camera.set_mode(CameraMode::Isometric, None);
+    camera.drag_look(center.x, center.y, None);
+    camera.advance(zoom, None);
+    camera
+}
+
+#[test]
+fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let Some(rom) = fixture() else { return };
+    let mut service = RomService::new();
+    service.open(rom).unwrap();
+    service.load_level(0x09).unwrap();
+    let settings = Settings {
+        draw_object_models: false,
+        ..Settings::default()
+    };
+    let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
+    let mut floors = FloorOverlay::default();
+    floors.enabled = true;
+    floors.update(&service, None);
+    let session = service.session().unwrap();
+    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    for (zoom, center) in [
+        (0.0, egui::Vec2::ZERO),
+        (1500.0, egui::Vec2::ZERO),
+        (3000.0, egui::vec2(30.0, 50.0)),
+    ] {
+        let view = projector(&isometric(zoom, center), &settings, size);
+        let mut selection = Selection::default();
+        let draw = |selection: &Selection| {
+            let scene = scene.clone();
+            let mut frame = frame_for(Some(session), scene, selection, None, &settings, &view);
+            frame.floors = floors.shown().cloned();
+            frame
+        };
+        let image = gpu.image(&draw(&selection));
+        let pixels = image.as_chunks::<4>().0;
+        let mut without_boxes = draw(&selection);
+        without_boxes.lines.clear();
+        let floor_image = gpu.image(&without_boxes);
+        let floor_pixels = floor_image.as_chunks::<4>().0;
+        let samples: Vec<(usize, Vec2)> = (0..SIZE[1])
+            .step_by(8)
+            .flat_map(|y| (0..SIZE[0]).step_by(8).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let pixel = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                ((y * SIZE[0] + x) as usize, pixel)
+            })
+            .collect();
+        let hits: Vec<bool> = samples
+            .iter()
+            .filter_map(|(i, pixel)| Some((i, floors.floor_at(&service, &view, *pixel)?)))
+            .map(|(i, floor)| {
+                let want = floor_color(floor.effect, floor.steepness);
+                (0..3).all(|c| floor_pixels[*i][c].abs_diff(want[c]) <= 24)
+            })
+            .collect();
+        let right = hits.iter().filter(|h| **h).count();
+        eprintln!("zoom {zoom}: {right} of {} floors", hits.len());
+        assert!(hits.len() > 1000 && right * 100 > hits.len() * 95);
+
+        let picked = samples
+            .iter()
+            .find_map(|(_, p)| Some((*p, pick(session, &scene, &view, *p)?)));
+        let (at, id) = picked.expect("an object is on the screen");
+        selection.select(ItemRef::Object(id));
+        let selected = gpu.image(&draw(&selection));
+        let changed = pixels
+            .iter()
+            .zip(selected.as_chunks::<4>().0)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| Vec2::new((i % SIZE[0] as usize) as f32, (i / SIZE[0] as usize) as f32));
+        let (low, high) = changed.fold((Vec2::MAX, Vec2::MIN), |(l, h), p| (l.min(p), h.max(p)));
+        assert!(
+            at.cmpge(low - 2.0).all() && at.cmple(high + 2.0).all(),
+            "{id} at {at} is drawn in {low} to {high}"
+        );
+    }
+}
+
+#[test]
+fn the_isometric_view_slides_zooms_and_edits() {
+    let Some(mut h) = loaded() else { return };
+    let mode = h.right_of("Camera Mode:");
+    h.click_at(mode);
+    h.click("Isometric");
+    assert_eq!(h.state.viewport.camera.mode(), CameraMode::Isometric);
+    let id = regular(1);
+    h.state.select_item(ItemRef::Object(id), false);
+    let start = to_screen(&mut h, id);
+    let empty = view(&mut h).0.left_top() + egui::vec2(30.0, 30.0);
+    h.drag(empty, egui::vec2(40.0, -25.0));
+    let moved = to_screen(&mut h, id) - start;
+    assert!(moved.x > 30.0 && moved.y < -18.0, "{moved}");
+    let start = to_screen(&mut h, id);
+    h.state.viewport.camera.drag_look(40.0, -25.0, None);
+    let moved = to_screen(&mut h, id) - start;
+    assert!((moved - egui::vec2(40.0, -25.0)).length() < 0.1, "{moved}");
+
+    let (rect, _) = view(&mut h);
+    let to_center = rect.center() - to_screen(&mut h, id);
+    h.state
+        .viewport
+        .camera
+        .drag_look(to_center.x, to_center.y, None);
+    for notches in [0.0, 8.0, 8.0, -20.0] {
+        if notches != 0.0 {
+            let (_, before) = view(&mut h);
+            h.scroll(empty, notches);
+            let (_, after) = view(&mut h);
+            let zoom = after.projection.y_axis.y / before.projection.y_axis.y;
+            assert_eq!(zoom > 1.0, notches > 0.0, "{zoom}");
+        }
+        assert!((to_screen(&mut h, id) - rect.center()).length() < 1.0);
+        let (_, view) = view(&mut h);
+        let gizmo = quad64_app::panels::viewport::current_gizmo(&h.state, &view).unwrap();
+        let pixels = gizmo.length / view.world_per_pixel(Vec3::ZERO);
+        assert!((pixels - 90.0).abs() < 0.1, "{pixels}");
+
+        let before = *h.state.object(id).unwrap().data();
+        let handle = view.project(gizmo.handle(1)[1]).unwrap();
+        let from = rect.min + egui::vec2(handle.x, handle.y - 5.0);
+        let up = egui::vec2(0.0, -30.0);
+        h.drag(from + egui::vec2(0.0, 25.0), up);
+        let data = *h.state.object(id).unwrap().data();
+        let followed = to_screen(&mut h, id) - rect.center();
+        let rounding = 1.0 + 1.0 / view.world_per_pixel(Vec3::ZERO);
+        assert!((followed - up).length() < rounding, "{notches}: {followed}");
+        assert_eq!(
+            [data.position[0], data.position[2]],
+            [before.position[0], before.position[2]]
+        );
+        let session = h.state.service.session_mut().unwrap();
+        let mut object = session.object(id).unwrap();
+        object.data_mut().position = before.position;
+        session.edit_object(id, object).unwrap();
+    }
+
+    h.state.viewport.camera.set_mode(CameraMode::Fly, None);
+    let (_, fly) = view(&mut h);
+    assert_eq!((fly.near, fly.far), (100.0, 100_000.0));
+    let depth = fly.view.transform_point3(Vec3::ZERO).z;
+    assert!(depth > -100_000.0 && fly.projection.w_axis.w == 0.0);
 }

@@ -1,6 +1,6 @@
-use glam::camera::rh::proj::directx::perspective;
+use glam::camera::rh::proj::directx::{orthographic, perspective};
 use glam::camera::rh::view::look_at_mat4;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
 use std::f64::consts::FRAC_PI_2;
 
@@ -49,12 +49,13 @@ pub enum CameraMode {
     #[default]
     Fly,
     Orbit,
+    Isometric,
     Look(LookDirection),
 }
 
 impl CameraMode {
     pub fn all() -> impl Iterator<Item = Self> {
-        [Self::Fly, Self::Orbit]
+        [Self::Fly, Self::Orbit, Self::Isometric]
             .into_iter()
             .chain(LookDirection::ALL.map(Self::Look))
     }
@@ -63,6 +64,7 @@ impl CameraMode {
         match self {
             Self::Fly => "Fly",
             Self::Orbit => "Orbit",
+            Self::Isometric => "Isometric",
             Self::Look(LookDirection::Top) => "Top",
             Self::Look(LookDirection::Bottom) => "Bottom",
             Self::Look(LookDirection::Left) => "Left",
@@ -79,6 +81,18 @@ pub struct OrbitTarget {
     pub y_rotation: i16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lens {
+    pub projection: Mat4,
+    pub near: f32,
+    pub far: f32,
+}
+
+const LOOK_DISTANCE: f32 = 12500.0;
+const ISOMETRIC_REACH: f32 = 60_000.0;
+const ISOMETRIC_ZOOM: std::ops::RangeInclusive<f32> = 0.05..=100.0;
+const ISOMETRIC_ZOOM_STEP: f32 = 0.001;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
     mode: CameraMode,
@@ -91,6 +105,8 @@ pub struct Camera {
     orbit_theta: f32,
     orbit_phi: f32,
     look_positions: [Vec3; 6],
+    isometric_center: Vec3,
+    units_per_pixel: f32,
     view: Mat4,
 }
 
@@ -114,7 +130,9 @@ impl Default for Camera {
             orbit_distance: 500.0,
             orbit_theta: 0.0,
             orbit_phi: 0.0,
-            look_positions: LookDirection::ALL.map(|d| d.forward() * -12500.0),
+            look_positions: LookDirection::ALL.map(|d| d.forward() * -LOOK_DISTANCE),
+            isometric_center: Vec3::ZERO,
+            units_per_pixel: 20.0,
             view: Mat4::IDENTITY,
         };
         camera.angles_from_look_at();
@@ -148,8 +166,36 @@ impl Camera {
         self.view
     }
 
-    pub fn projection(fov_degrees: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
-        perspective(fov_degrees.to_radians(), aspect, near, far)
+    pub fn lens(&self, fov_degrees: f32, size: Vec2, near: f32, far: f32) -> Lens {
+        if self.mode != CameraMode::Isometric {
+            return Lens {
+                projection: perspective(fov_degrees.to_radians(), size.x / size.y, near, far),
+                near,
+                far,
+            };
+        }
+        let half = size * 0.5 * self.units_per_pixel;
+        let near = LOOK_DISTANCE - ISOMETRIC_REACH;
+        let far = LOOK_DISTANCE + ISOMETRIC_REACH;
+        Lens {
+            projection: orthographic(-half.x, half.x, -half.y, half.y, near, far),
+            near,
+            far,
+        }
+    }
+
+    fn update_isometric(&mut self) {
+        self.position = self.isometric_center + Vec3::ONE.normalize() * LOOK_DISTANCE;
+        self.look_at = self.isometric_center;
+        self.update_view(self.look_at);
+        self.angles_from_look_at();
+    }
+
+    fn slide_isometric(&mut self, dx: f32, dy: f32) {
+        let camera = self.view.inverse();
+        let step = Vec3::new(-dx, dy, 0.0) * self.units_per_pixel * self.speed;
+        self.isometric_center += camera.transform_vector3(step);
+        self.update_isometric();
     }
 
     fn update_view(&mut self, target: Vec3) {
@@ -186,6 +232,7 @@ impl Camera {
         self.mode = mode;
         match mode {
             CameraMode::Fly => {}
+            CameraMode::Isometric => self.update_isometric(),
             CameraMode::Orbit => {
                 self.reset_orbit(target);
             }
@@ -260,7 +307,9 @@ impl Camera {
                 self.position.y += y * step;
             }
         }
-        self.update_view(self.position + direction.forward() * 12500.0 + direction.tilt() * 12.5);
+        self.update_view(
+            self.position + direction.forward() * LOOK_DISTANCE + direction.tilt() * 12.5,
+        );
         self.look_positions[direction as usize] = self.position;
     }
 
@@ -268,6 +317,7 @@ impl Camera {
         match (self.mode, target) {
             (CameraMode::Orbit, Some(target)) => self.orbit_drag(dx, dy, target),
             (CameraMode::Look(direction), _) => self.slide(direction, dx, dy),
+            (CameraMode::Isometric, _) => self.slide_isometric(dx, dy),
             _ => {
                 self.yaw += 0.01 * dx;
                 if self.yaw > TAU {
@@ -286,6 +336,7 @@ impl Camera {
         match (self.mode, target) {
             (CameraMode::Orbit, Some(target)) => self.orbit_drag(dx, dy, target),
             (CameraMode::Look(direction), _) => self.slide(direction, dx, dy),
+            (CameraMode::Isometric, _) => self.slide_isometric(dx, dy),
             _ => {
                 self.position += self.sideways() * (dx * self.speed * 6.0);
                 self.position.y -= dy * self.speed * 6.0;
@@ -296,6 +347,12 @@ impl Camera {
     }
 
     pub fn advance(&mut self, amount: f32, target: Option<OrbitTarget>) {
+        if self.mode == CameraMode::Isometric {
+            let zoom = (-amount * self.speed * ISOMETRIC_ZOOM_STEP).exp();
+            self.units_per_pixel =
+                (self.units_per_pixel * zoom).clamp(*ISOMETRIC_ZOOM.start(), *ISOMETRIC_ZOOM.end());
+            return;
+        }
         if let (CameraMode::Orbit, Some(_)) = (self.mode, target) {
             self.orbit_distance = (self.orbit_distance - amount).max(300.0);
             self.follow(target);
@@ -317,5 +374,59 @@ impl Camera {
         self.position += self.sideways() * (amount * self.speed);
         self.aim();
         self.update_view(self.look_at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewer::picking::{Ray, is_parallel};
+
+    const SIZE: Vec2 = Vec2::new(900.0, 600.0);
+
+    fn ndc_and_depth(camera: &Camera, point: Vec3) -> (Mat4, Vec3) {
+        let projection = camera.lens(45.0, SIZE, 100.0, 100_000.0).projection;
+        (
+            projection,
+            (projection * camera.view()).project_point3(point),
+        )
+    }
+
+    #[test]
+    fn projected_points_lie_on_their_ray() {
+        let points = [[100.0, 200.0, 300.0], [-8000.0, 50.0, 7000.0], [0.0; 3]];
+        for mode in CameraMode::all() {
+            let mut camera = Camera::default();
+            camera.set_mode(mode, None);
+            for point in points.map(Vec3::from) {
+                let (projection, ndc) = ndc_and_depth(&camera, point);
+                assert_eq!(is_parallel(projection), mode == CameraMode::Isometric);
+                let ray = Ray::through(camera.view(), projection, Vec2::new(ndc.x, ndc.y));
+                let depth = -camera.view().transform_point3(point).z;
+                assert!(ray.at(depth).distance(point) < 1.0, "{mode:?}: {point}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_in_a_level_is_cut_off_in_the_isometric_view() {
+        let mut camera = Camera::default();
+        camera.set_mode(CameraMode::Isometric, None);
+        for zoom in [0.0, 1e6, -2e6] {
+            camera.advance(zoom, None);
+            camera.drag_look(300.0, -200.0, None);
+            for corner in 0..8 {
+                let side = |bit: u32| {
+                    if corner >> bit & 1 == 0 {
+                        -32768.0
+                    } else {
+                        32767.0
+                    }
+                };
+                let point = Vec3::new(side(0), side(1), side(2));
+                let (_, ndc) = ndc_and_depth(&camera, point);
+                assert!((0.0..=1.0).contains(&ndc.z), "{point}: {ndc}");
+            }
+        }
     }
 }

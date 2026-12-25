@@ -1,6 +1,10 @@
 use crate::viewer::scene::Bounds;
 use glam::{Mat4, Vec2, Vec3};
 
+pub fn is_parallel(projection: Mat4) -> bool {
+    projection.w_axis.w != 0.0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ray {
     pub origin: Vec3,
@@ -15,6 +19,12 @@ impl Ray {
             ndc.y / projection.y_axis.y,
             -1.0,
         );
+        if is_parallel(projection) {
+            return Self {
+                origin: camera.transform_point3(slope.with_z(0.0)),
+                direction: camera.transform_vector3(Vec3::NEG_Z),
+            };
+        }
         Self {
             origin: camera.transform_point3(Vec3::ZERO),
             direction: camera.transform_vector3(slope),

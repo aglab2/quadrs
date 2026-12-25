@@ -262,7 +262,7 @@ fn select(state: &mut AppState, view: &Projector, pointer: Vec2, extend: bool) {
     let hit = state
         .service
         .session()
-        .and_then(|session| pick(session, &scene, &state.settings, view, pointer));
+        .and_then(|session| pick(session, &scene, view, pointer));
     if let Some(id) = hit {
         state.select_item(ItemRef::Object(id), extend);
     }
@@ -515,6 +515,7 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
         let mut mode = state.viewport.camera.mode();
         egui::ComboBox::from_id_salt("camera_mode")
             .width(70.0)
+            .height(240.0)
             .selected_text(mode.label())
             .show_ui(ui, |ui| {
                 for option in CameraMode::all() {

@@ -112,13 +112,13 @@ impl FloorOverlay {
             .ok()?
             .area(session.current_area_id().ok()?)?;
         let ray = view.ray(pointer);
-        let hit = |triangle: [[f32; 3]; 3]| hit_triangle(&ray, triangle.map(Vec3::from), 0.0);
+        let hit = |triangle: [[f32; 3]; 3]| hit_triangle(&ray, triangle.map(Vec3::from), view.near);
         let (floor, depth) = mesh
             .floors
             .iter()
             .filter_map(|f| Some((f, hit(corners(f))?)))
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        let nearer = depth * 0.999;
+        let nearer = depth - depth.abs() * 0.001;
         let hidden = area
             .collision
             .triangles()

@@ -5,7 +5,7 @@ use crate::viewer::camera::{Camera, OrbitTarget};
 use crate::viewer::floors::FloorOverlay;
 use crate::viewer::gizmo::{GizmoMode, Projector};
 use crate::viewer::gpu::{CORNFLOWER_BLUE, Draw, Frame, LineVertex};
-use crate::viewer::picking::nearest;
+use crate::viewer::picking::{is_parallel, nearest};
 use crate::viewer::scene::{Bounds, Scene};
 use crate::viewer::walls::WallOverlay;
 use eframe::{egui, wgpu};
@@ -194,14 +194,12 @@ fn floor_grid() -> Vec<LineVertex> {
 }
 
 pub fn projector(camera: &Camera, settings: &Settings, size: Vec2) -> Projector {
+    let lens = camera.lens(settings.field_of_view, size, settings.near, settings.far);
     Projector {
         view: camera.view(),
-        projection: Camera::projection(
-            settings.field_of_view,
-            size.x / size.y,
-            settings.near,
-            settings.far,
-        ),
+        projection: lens.projection,
+        near: lens.near,
+        far: lens.far,
         size,
     }
 }
@@ -214,10 +212,16 @@ pub fn frame_for(
     settings: &Settings,
     projector: &Projector,
 ) -> Frame {
+    let camera = projector.view.inverse();
+    let (eye, depth_offset) = if is_parallel(projector.projection) {
+        (camera.z_axis, projector.projection.z_axis.z)
+    } else {
+        (camera.w_axis, projector.projection.w_axis.z)
+    };
     let mut frame = Frame {
         view_proj: projector.projection * projector.view,
-        eye: projector.view.inverse().transform_point3(Vec3::ZERO),
-        depth_offset: projector.projection.w_axis.z,
+        eye,
+        depth_offset,
         draws: Vec::new(),
         lines: Vec::new(),
         floors: None,
@@ -285,7 +289,6 @@ pub fn frame_for(
 pub fn pick(
     session: &RomSession,
     scene: &Scene,
-    settings: &Settings,
     projector: &Projector,
     pointer: Vec2,
 ) -> Option<ObjectRef> {
@@ -302,8 +305,8 @@ pub fn pick(
     let collision = &session.level().ok()?.area(area)?.collision;
     nearest(
         &projector.ray(pointer),
-        settings.near,
-        settings.far,
+        projector.near,
+        projector.far,
         boxes,
         collision.triangles().map(|t| t.map(Vec3::from)),
     )

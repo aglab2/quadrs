@@ -29,6 +29,8 @@ impl GizmoMode {
 pub struct Projector {
     pub view: Mat4,
     pub projection: Mat4,
+    pub near: f32,
+    pub far: f32,
     pub size: Vec2,
 }
 
@@ -48,8 +50,8 @@ impl Projector {
     }
 
     pub fn world_per_pixel(&self, point: Vec3) -> f32 {
-        let depth = -self.view.transform_point3(point).z;
-        2.0 * depth / (self.projection.y_axis.y * self.size.y)
+        let clip = self.projection * self.view * point.extend(1.0);
+        2.0 * clip.w / (self.projection.y_axis.y * self.size.y)
     }
 }
 
@@ -228,6 +230,8 @@ mod tests {
         Projector {
             view: look_at_mat4(Vec3::new(1200.0, 900.0, 1500.0), Vec3::ZERO, Vec3::Y),
             projection: perspective(1.0, 1.5, 100.0, 100_000.0),
+            near: 100.0,
+            far: 100_000.0,
             size: Vec2::new(900.0, 600.0),
         }
     }
