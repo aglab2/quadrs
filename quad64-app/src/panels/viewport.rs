@@ -19,8 +19,9 @@ use quad64_sm64::{
 
 const WHEEL_NOTCH: f32 = 180.0;
 const FLY_SPEED: f32 = 50.0 / 0.010;
+const SLIDE_PIXELS: f32 = 600.0;
 const MAX_STEP_SECONDS: f32 = 0.1;
-const CAMERA_HELP: &str = "Drag to look around, Shift+drag to pan, scroll to move in and out.\nIn Fly mode, WASD or the arrow keys move the camera.";
+const CAMERA_HELP: &str = "Drag to look around, Shift+drag to pan, scroll to move in and out.\nWASD moves the camera in Fly and Isometric mode, the arrow keys in Fly mode.";
 const SPEED_RANGE: std::ops::RangeInclusive<f32> = 1.0..=500.0;
 const AXIS_COLORS: [egui::Color32; 3] = [
     egui::Color32::from_rgb(235, 64, 52),
@@ -396,9 +397,11 @@ fn keyboard(ui: &egui::Ui, state: &mut AppState, modifiers: egui::Modifiers, arr
     {
         state.apply(MenuAction::LoadArea(area));
     }
-    if modifiers.any() || state.viewport.camera.mode() != CameraMode::Fly {
+    let mode = state.viewport.camera.mode();
+    if modifiers.any() || !matches!(mode, CameraMode::Fly | CameraMode::Isometric) {
         return;
     }
+    let arrows = arrows && mode == CameraMode::Fly;
     let (forward, side, seconds) = ui.input(|i| {
         let down = |[letter, arrow]: [Key; 2]| i.key_down(letter) || (arrows && i.key_down(arrow));
         let axis = |plus, minus| {
@@ -416,16 +419,23 @@ fn keyboard(ui: &egui::Ui, state: &mut AppState, modifiers: egui::Modifiers, arr
             i.stable_dt.min(MAX_STEP_SECONDS),
         )
     });
-    let step = FLY_SPEED * seconds;
-    if forward != 0.0 {
-        state.viewport.camera.advance(forward * step, None);
+    if forward == 0.0 && side == 0.0 {
+        return;
     }
-    if side != 0.0 {
-        state.viewport.camera.strafe(side * step);
+    let camera = &mut state.viewport.camera;
+    if mode == CameraMode::Isometric {
+        let step = SLIDE_PIXELS * seconds;
+        camera.slide_view(side * step, forward * step);
+    } else {
+        let step = FLY_SPEED * seconds;
+        if forward != 0.0 {
+            camera.advance(forward * step, None);
+        }
+        if side != 0.0 {
+            camera.strafe(side * step);
+        }
     }
-    if forward != 0.0 || side != 0.0 {
-        ui.ctx().request_repaint();
-    }
+    ui.ctx().request_repaint();
 }
 
 fn drag(

@@ -1084,10 +1084,11 @@ fn floor_effects_are_drawn_over_the_level() {
     }
 }
 
-fn isometric(zoom: f32, center: egui::Vec2) -> Camera {
+fn isometric(zoom: f32, center: egui::Vec2, turn: egui::Vec2) -> Camera {
     let mut camera = Camera::default();
     camera.set_mode(CameraMode::Isometric, None);
-    camera.drag_look(center.x, center.y, None);
+    camera.drag_look(turn.x, turn.y, None);
+    camera.drag_pan(center.x, center.y, None);
     camera.advance(zoom, None);
     camera
 }
@@ -1109,12 +1110,14 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
     floors.update(&service, None);
     let session = service.session().unwrap();
     let scene = Arc::new(Scene::from_level(session.level().unwrap()));
-    for (zoom, center) in [
-        (0.0, egui::Vec2::ZERO),
-        (1500.0, egui::Vec2::ZERO),
-        (3000.0, egui::vec2(30.0, 50.0)),
+    for (zoom, center, turn) in [
+        (0.0, egui::Vec2::ZERO, egui::Vec2::ZERO),
+        (1500.0, egui::Vec2::ZERO, egui::Vec2::ZERO),
+        (3000.0, egui::vec2(30.0, 50.0), egui::Vec2::ZERO),
+        (500.0, egui::Vec2::ZERO, egui::vec2(170.0, 60.0)),
+        (1000.0, egui::Vec2::ZERO, egui::vec2(-90.0, -30.0)),
     ] {
-        let view = projector(&isometric(zoom, center), &settings, size);
+        let view = projector(&isometric(zoom, center, turn), &settings, size);
         let mut selection = Selection::default();
         let draw = |selection: &Selection| {
             let scene = scene.clone();
@@ -1169,7 +1172,7 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
 }
 
 #[test]
-fn the_isometric_view_slides_zooms_and_edits() {
+fn the_isometric_view_turns_slides_zooms_and_edits() {
     let Some(mut h) = loaded() else { return };
     let mode = h.right_of("Camera Mode:");
     h.click_at(mode);
@@ -1177,13 +1180,32 @@ fn the_isometric_view_slides_zooms_and_edits() {
     assert_eq!(h.state.viewport.camera.mode(), CameraMode::Isometric);
     let id = regular(1);
     h.state.select_item(ItemRef::Object(id), false);
-    let start = to_screen(&mut h, id);
     let empty = view(&mut h).0.left_top() + egui::vec2(30.0, 30.0);
+    let before = h.state.viewport.camera.clone();
     h.drag(empty, egui::vec2(40.0, -25.0));
+    let turned = &h.state.viewport.camera;
+    assert!((turned.yaw() - before.yaw()).abs() > 0.3);
+    assert!((turned.pitch() - before.pitch()).abs() > 0.18);
+    assert_eq!(turned.look_at(), before.look_at());
+    for (key, back, right, down) in [
+        (egui::Key::W, egui::Key::S, 0.0, 1.0),
+        (egui::Key::D, egui::Key::A, -1.0, 0.0),
+    ] {
+        let from = to_screen(&mut h, id);
+        h.hold(key, 5);
+        let moved = to_screen(&mut h, id) - from;
+        assert!(moved.x * right + moved.y * down > 5.0, "{key:?} {moved}");
+        h.hold(back, 5);
+        assert!((to_screen(&mut h, id) - from).length() < 1.0);
+    }
+    let start = to_screen(&mut h, id);
+    h.modifiers = egui::Modifiers::SHIFT;
+    h.drag(empty, egui::vec2(40.0, -25.0));
+    h.modifiers = egui::Modifiers::NONE;
     let moved = to_screen(&mut h, id) - start;
     assert!(moved.x > 30.0 && moved.y < -18.0, "{moved}");
     let start = to_screen(&mut h, id);
-    h.state.viewport.camera.drag_look(40.0, -25.0, None);
+    h.state.viewport.camera.drag_pan(40.0, -25.0, None);
     let moved = to_screen(&mut h, id) - start;
     assert!((moved - egui::vec2(40.0, -25.0)).length() < 0.1, "{moved}");
 
@@ -1192,7 +1214,7 @@ fn the_isometric_view_slides_zooms_and_edits() {
     h.state
         .viewport
         .camera
-        .drag_look(to_center.x, to_center.y, None);
+        .drag_pan(to_center.x, to_center.y, None);
     for notches in [0.0, 8.0, 8.0, -20.0] {
         if notches != 0.0 {
             let (_, before) = view(&mut h);

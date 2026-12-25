@@ -92,6 +92,7 @@ const LOOK_DISTANCE: f32 = 12500.0;
 const ISOMETRIC_REACH: f32 = 60_000.0;
 const ISOMETRIC_ZOOM: std::ops::RangeInclusive<f32> = 0.05..=100.0;
 const ISOMETRIC_ZOOM_STEP: f32 = 0.001;
+const PITCH_LIMITS: std::ops::RangeInclusive<f32> = -3.1399..=-0.0001;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
@@ -106,6 +107,8 @@ pub struct Camera {
     orbit_phi: f32,
     look_positions: [Vec3; 6],
     isometric_center: Vec3,
+    isometric_yaw: f32,
+    isometric_pitch: f32,
     units_per_pixel: f32,
     view: Mat4,
 }
@@ -132,6 +135,8 @@ impl Default for Camera {
             orbit_phi: 0.0,
             look_positions: LookDirection::ALL.map(|d| d.forward() * -LOOK_DISTANCE),
             isometric_center: Vec3::ZERO,
+            isometric_yaw: PI * 0.75,
+            isometric_pitch: -(1.0 / 3f32.sqrt()).acos(),
             units_per_pixel: 20.0,
             view: Mat4::IDENTITY,
         };
@@ -175,8 +180,9 @@ impl Camera {
             };
         }
         let half = size * 0.5 * self.units_per_pixel;
-        let near = LOOK_DISTANCE - ISOMETRIC_REACH;
-        let far = LOOK_DISTANCE + ISOMETRIC_REACH;
+        let level_depth = -self.view.w_axis.z;
+        let near = level_depth - ISOMETRIC_REACH;
+        let far = level_depth + ISOMETRIC_REACH;
         Lens {
             projection: orthographic(-half.x, half.x, -half.y, half.y, near, far),
             near,
@@ -185,10 +191,32 @@ impl Camera {
     }
 
     fn update_isometric(&mut self) {
-        self.position = self.isometric_center + Vec3::ONE.normalize() * LOOK_DISTANCE;
+        self.yaw = self.isometric_yaw;
+        self.pitch = self.isometric_pitch;
         self.look_at = self.isometric_center;
+        self.position = self.isometric_center + self.backward() * LOOK_DISTANCE;
         self.update_view(self.look_at);
-        self.angles_from_look_at();
+    }
+
+    fn turn(&mut self, dx: f32, dy: f32) {
+        self.yaw += 0.01 * dx;
+        if self.yaw > TAU {
+            self.yaw -= TAU;
+        } else if self.yaw < 0.0 {
+            self.yaw += TAU;
+        }
+        self.pitch = (self.pitch + 0.01 * dy).clamp(*PITCH_LIMITS.start(), *PITCH_LIMITS.end());
+    }
+
+    fn turn_isometric(&mut self, dx: f32, dy: f32) {
+        self.turn(dx, dy);
+        self.isometric_yaw = self.yaw;
+        self.isometric_pitch = self.pitch;
+        self.update_isometric();
+    }
+
+    pub fn slide_view(&mut self, right: f32, up: f32) {
+        self.slide_isometric(-right, up);
     }
 
     fn slide_isometric(&mut self, dx: f32, dy: f32) {
@@ -202,10 +230,13 @@ impl Camera {
         self.view = look_at_mat4(self.position, target, Vec3::Y);
     }
 
-    fn aim(&mut self) {
+    fn backward(&self) -> Vec3 {
         let (yaw, pitch) = (self.yaw as f64, self.pitch as f64);
-        let direction = Vec3::new(sin(yaw) * sin(-pitch), cos(pitch), -cos(yaw) * sin(-pitch));
-        self.look_at = self.position - direction * 100.0;
+        Vec3::new(sin(yaw) * sin(-pitch), cos(pitch), -cos(yaw) * sin(-pitch))
+    }
+
+    fn aim(&mut self) {
+        self.look_at = self.position - self.backward() * 100.0;
     }
 
     fn sideways(&self) -> Vec3 {
@@ -317,15 +348,9 @@ impl Camera {
         match (self.mode, target) {
             (CameraMode::Orbit, Some(target)) => self.orbit_drag(dx, dy, target),
             (CameraMode::Look(direction), _) => self.slide(direction, dx, dy),
-            (CameraMode::Isometric, _) => self.slide_isometric(dx, dy),
+            (CameraMode::Isometric, _) => self.turn_isometric(dx, dy),
             _ => {
-                self.yaw += 0.01 * dx;
-                if self.yaw > TAU {
-                    self.yaw -= TAU;
-                } else if self.yaw < 0.0 {
-                    self.yaw += TAU;
-                }
-                self.pitch = (self.pitch + 0.01 * dy).clamp(-3.1399, -0.0001);
+                self.turn(dx, dy);
                 self.aim();
                 self.update_view(self.look_at);
             }
@@ -412,9 +437,10 @@ mod tests {
     fn nothing_in_a_level_is_cut_off_in_the_isometric_view() {
         let mut camera = Camera::default();
         camera.set_mode(CameraMode::Isometric, None);
-        for zoom in [0.0, 1e6, -2e6] {
+        for zoom in [0.0, 1e6, -2e6, 0.0, 0.0] {
             camera.advance(zoom, None);
-            camera.drag_look(300.0, -200.0, None);
+            camera.drag_pan(300.0, -200.0, None);
+            camera.drag_look(110.0, -40.0, None);
             for corner in 0..8 {
                 let side = |bit: u32| {
                     if corner >> bit & 1 == 0 {
@@ -428,5 +454,35 @@ mod tests {
                 assert!((0.0..=1.0).contains(&ndc.z), "{point}: {ndc}");
             }
         }
+    }
+    #[test]
+    fn the_isometric_view_turns_like_the_fly_camera_and_keeps_its_place() {
+        let mut camera = Camera::default();
+        camera.set_mode(CameraMode::Isometric, None);
+        let start = camera.position().normalize();
+        assert!(start.distance(Vec3::ONE.normalize()) < 1e-4, "{start}");
+        let mut fly = camera.clone();
+        fly.set_mode(CameraMode::Fly, None);
+        for (dx, dy) in [
+            (40.0, -25.0),
+            (-900.0, 10.0),
+            (0.0, 5000.0),
+            (30.0, -9000.0),
+        ] {
+            camera.drag_look(dx, dy, None);
+            fly.drag_look(dx, dy, None);
+            assert_eq!([camera.yaw(), camera.pitch()], [fly.yaw(), fly.pitch()]);
+            let (_, center) = ndc_and_depth(&camera, Vec3::ZERO);
+            assert!(center.truncate().length() < 1e-3, "{center}");
+            let up = camera.view().transform_vector3(Vec3::Y);
+            assert!(up.y > 0.0, "{up}");
+        }
+        camera.drag_look(0.0, 80.0, None);
+        camera.drag_pan(50.0, 60.0, None);
+        camera.advance(500.0, None);
+        let view = (camera.view(), camera.lens(45.0, SIZE, 1.0, 2.0));
+        camera.set_mode(CameraMode::Look(LookDirection::Top), None);
+        camera.set_mode(CameraMode::Isometric, None);
+        assert_eq!(view, (camera.view(), camera.lens(45.0, SIZE, 1.0, 2.0)));
     }
 }
