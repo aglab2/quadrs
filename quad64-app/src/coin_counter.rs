@@ -140,7 +140,8 @@ fn totals(
             });
         }
         ui.end_row();
-        let areas = report.areas.iter().copied().map(Some);
+        let several = report.areas.len() > 1;
+        let areas = report.areas.iter().filter(|_| several).copied().map(Some);
         for area in areas.chain([None]) {
             match area {
                 Some(area) => ui.label(format!("Area {area}")),

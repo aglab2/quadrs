@@ -70,7 +70,9 @@ fn the_window_shows_areas_acts_and_objects() {
     assert_eq!(h.state.service.current_area_id(), Some(3));
 
     h.state.apply(MenuAction::LoadLevel(BOB));
-    assert!(h.shows("146"));
+    let shown = h.visible();
+    let count = |text: &str| shown.iter().filter(|(t, _)| t == text).count();
+    assert_eq!([count("141"), count("146")], [2, 4]);
     h.state.apply(MenuAction::CloseRom);
     assert!(!h.state.coins.open);
 }

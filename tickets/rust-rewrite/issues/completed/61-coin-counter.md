@@ -11,7 +11,7 @@
 - [x] Objects that spawn others with coins are worked out: groups of Goombas, Boos, Mr. I and Bowser variants, flying bookends, Fire Piranha Plants, big Bullies
 - [x] The handoff's values come from HackerSM64. Each one is checked against the retail ROM; those that cannot be confirmed are listed in this ticket
 - [x] `!` boxes with contents 5 are settled: HackerSM64 spawns 3 coins, `ObjectCombos_NA.json` says five
-- [x] The window has a row per area and a total, columns for acts 1 to 6, and a breakdown by object. Clicking an object selects it
+- [x] The window has a row per area and a total (only the total if the level has one area), columns for acts 1 to 6, and a breakdown by object. Clicking an object selects it
 - [x] Levels without acts have one column, using the act of `game_act`
 - [x] Objects not in the table are listed as "not counted", with their number beside the total. Behaviors known to give no coins are in the table with 0
 - [x] The window says that values are those of the retail game and that reachability is not judged
