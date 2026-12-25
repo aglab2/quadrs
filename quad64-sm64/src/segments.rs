@@ -1,9 +1,9 @@
 use crate::assembly::find_jals_in_function;
-use crate::compression::deflate::decode_headerless_deflate;
+use crate::compression::deflate::inflate_headerless;
 use crate::compression::find_compressor;
 #[cfg(test)]
 use crate::decomp::ForkFormat;
-use crate::decomp::{DecompLayout, EngineSegment, find_ram_loads};
+use crate::decomp::{DecompLayout, EngineSegment, Headerless, find_ram_loads};
 use crate::dialect::{Dialect, HackerSm64, Vanilla};
 use crate::fast3d::{DisplayList, Microcode};
 use crate::geolayout::LevelContext;
@@ -155,7 +155,7 @@ impl SegmentBanks {
             format,
             engine: Vec::new(),
             materials: MaterialTables::default(),
-            is_uncompressed: false,
+            headerless: None,
         }));
     }
 
@@ -330,20 +330,26 @@ impl SegmentBanks {
             return Ok(());
         }
         let Some(compressor) = find_compressor(&rom[from..]) else {
-            if start == end || self.decomp.is_none() {
+            let headerless = self.decomp.as_ref().and_then(|d| d.headerless);
+            if start == end {
                 return Ok(());
             }
-            if let Some(data) = decode_headerless_deflate(&rom[from..to]) {
-                let bank = SegmentBank {
-                    rom_start: 0,
-                    is_compressed: true,
-                    data: Arc::new(data),
-                };
-                self.insert(segment, bank, None);
-                return Ok(());
-            }
-            if self.decomp.as_ref().is_some_and(|d| d.is_uncompressed) {
-                return self.load_raw(rom, segment, start, to as u32, None);
+            match headerless {
+                Some(Headerless::Deflate) => {
+                    if let Some((data, _)) = inflate_headerless(&rom[from..to]) {
+                        let bank = SegmentBank {
+                            rom_start: 0,
+                            is_compressed: true,
+                            data: Arc::new(data),
+                        };
+                        self.insert(segment, bank, None);
+                        return Ok(());
+                    }
+                }
+                Some(Headerless::Stored) => {
+                    return self.load_raw(rom, segment, start, to as u32, None);
+                }
+                None => {}
             }
             return self.dialect().unknown_compression(segment, start);
         };

@@ -313,7 +313,11 @@ impl BehaviorFormat {
             .collect();
         let mut format = known_tables()
             .into_iter()
-            .map(|handlers| [handlers, lights.clone()].concat())
+            .map(|handlers| {
+                let mut handlers = [handlers, lights.clone()].concat();
+                handlers.resize(handlers.len().max(lengths.len()), "");
+                handlers
+            })
             .map(|handlers| Self::from_handlers(handlers, lengths.clone()))
             .min_by_key(|f| f.commands.iter().filter(|c| c.parser.is_none()).count())
             .expect("there are known tables");

@@ -12,4 +12,4 @@
 - [x] Unit test for the streams
 - [x] Retail ROM: `us.json` does not change, because nothing of this applies to it. The golden tests, the fork tests and `rom_verify` are green
 
-The Preservation Project (Hotfix) opens with all levels. RTYI Demo TWO and That_Time_I_Became_Friends list 31 levels, of which 6 and 4 fail, and lack much of their geometry because of the command lengths (see ticket 63).
+The Preservation Project (Hotfix) opens with all levels. RTYI Demo TWO and That_Time_I_Became_Friends list 31 levels, of which 6 and 4 fail, and lack much of their geometry because of the command lengths (see ticket 63). Ticket 68 fixes this.

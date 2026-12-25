@@ -14,4 +14,4 @@
 
 In all 26 ROMs billboards are 8 bytes long now. In some of them the lengths of the behavior commands are still unknown.
 
-Not covered: RTYI Demo TWO and That_Time_I_Became_Friends, which are linked with link-time optimization. Their geo handlers spread over 35 KB.
+Not covered: RTYI Demo TWO and That_Time_I_Became_Friends, which are linked with link-time optimization. Their geo handlers spread over 35 KB. Ticket 68 covers them.

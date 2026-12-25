@@ -532,6 +532,29 @@ fn renumbered_collision_surfaces(
     collision_groups(data, start, layout, length).ok()
 }
 
+/// Without a preset table the lengths have to be guessed. The right ones lead to the next command.
+fn after_unknown_special_objects(
+    data: &[u8],
+    start: usize,
+    count: usize,
+    command_padding: usize,
+) -> usize {
+    let fixed = |length| start + count * length;
+    let by_retail_type = (0..count).try_fold(start, |at, _| {
+        let length = special_object_length(be16_at(data, at).ok()?);
+        Some(at + usize::from(length))
+    });
+    let is_command = |at: &usize| {
+        be16_at(data, at + command_padding)
+            .is_ok_and(|c| (COLLISION_END..=COLLISION_WATER_BOXES).contains(&c))
+    };
+    by_retail_type
+        .into_iter()
+        .chain([0xC, 0xA, 0x8].map(fixed))
+        .find(is_command)
+        .unwrap_or(fixed(0xC))
+}
+
 fn find_triangle_lengths(
     data: &[u8],
     at: usize,
@@ -866,7 +889,11 @@ impl Builder<'_> {
                         off_u += length as usize;
                     }
                 }
-                COLLISION_SPECIAL_OBJECTS | COLLISION_WATER_BOXES => {
+                COLLISION_SPECIAL_OBJECTS => {
+                    let count = be16_at(&data, off_u + 2)? as usize;
+                    off_u = after_unknown_special_objects(&data, off_u + 4, count, command_padding);
+                }
+                COLLISION_WATER_BOXES => {
                     let n = be16_at(&data, off_u + 2)? as usize;
                     off_u += 4 + n * 0xC;
                 }
@@ -1158,5 +1185,16 @@ mod tests {
         let found = renumbered_collision_surfaces(&wide, 0, 9, WIDE_COLLISION_GROUP);
         assert_eq!(kinds(found), (vec![(0x15, 1), (0x0E, 1)], 0x1E));
         assert!(renumbered_collision_surfaces(&wide, 0, 5, WIDE_COLLISION_GROUP).is_none());
+    }
+
+    #[test]
+    fn special_objects_without_a_table_have_the_lengths_of_retail() {
+        let retail =
+            hex("0000 0001 0002 0003 0000 001D 0001 0002 0003 0065 0001 0002 0003 0000 0042");
+        assert_eq!(after_unknown_special_objects(&retail, 0, 3, 0), 0x1C);
+        let wide = hex("0065 0001 0002 0003 0000 0000 0042");
+        assert_eq!(after_unknown_special_objects(&wide, 0, 1, 2), 0x0A);
+        let fixed = hex("001D 0001 0002 0003 0000 0000 0042");
+        assert_eq!(after_unknown_special_objects(&fixed, 0, 1, 0), 0x0C);
     }
 }

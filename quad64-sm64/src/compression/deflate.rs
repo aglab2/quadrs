@@ -52,8 +52,13 @@ pub fn decode_deflate(data: &[u8]) -> Result<Vec<u8>> {
 
 /// Without a header only the end tells that this is a stream: it must come right before the end of the block.
 pub fn decode_headerless_deflate(block: &[u8]) -> Option<Vec<u8>> {
+    let (out, read) = inflate_headerless(block)?;
+    (block.len() > MAX_PADDING && block.len() - read <= MAX_PADDING).then_some(out)
+}
+
+pub(crate) fn inflate_headerless(block: &[u8]) -> Option<(Vec<u8>, usize)> {
     let mut state = DecompressorOxide::new();
-    let mut out = vec![0; block.len() * 4];
+    let mut out = vec![0; block.len().max(1) * 4];
     let (mut read, mut written) = (0, 0);
     loop {
         let rest = &block[read..];
@@ -70,7 +75,7 @@ pub fn decode_headerless_deflate(block: &[u8]) -> Option<Vec<u8>> {
         }
     }
     out.truncate(written);
-    (block.len() > MAX_PADDING && block.len() - read <= MAX_PADDING).then_some(out)
+    Some((out, read))
 }
 
 #[cfg(test)]
@@ -119,5 +124,13 @@ mod tests {
             bad[at] = value;
             assert!(decode_deflate(&bad).is_err(), "{at}");
         }
+    }
+
+    #[test]
+    fn short_streams_are_read_but_do_not_identify_the_format() {
+        let packed = compress_to_vec(b"stub", 9);
+        assert_eq!(decode_headerless_deflate(&packed), None);
+        let unpacked = (b"stub".to_vec(), packed.len());
+        assert_eq!(inflate_headerless(&packed), Some(unpacked));
     }
 }
