@@ -211,21 +211,22 @@ fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, max_height: f32) {
 fn floor_legend(ui: &mut egui::Ui, mesh: &FloorMesh, is_decomp: bool) {
     egui::Frame::popup(ui.style()).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        for effect in &mesh.effects {
+        for (effect, is_hard) in &mesh.effects {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for steepness in Steepness::ALL {
-                    swatch(ui, floor_color(*effect, steepness));
+                    swatch(ui, floor_color(*effect, *is_hard, steepness));
                 }
                 ui.add_space(4.0);
-                ui.label(effect.label());
+                let hard = if *is_hard { ", hard" } else { "" };
+                ui.label(format!("{}{hard}", effect.label()));
             });
         }
         ui.separator();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for steepness in Steepness::ALL {
-                swatch(ui, floor_color(FloorEffect::Default, steepness));
+                swatch(ui, floor_color(FloorEffect::Default, false, steepness));
                 ui.small(steepness.label());
             }
         });

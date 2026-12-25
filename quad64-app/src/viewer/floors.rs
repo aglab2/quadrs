@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const OPACITY: u8 = 0xF0;
+const HARD_SATURATION: f32 = 0.5;
 const LIFT: [f32; 3] = [0.0, 30.0, 0.0];
 
 pub(crate) fn effect_color(effect: FloorEffect) -> [u8; 3] {
     match effect {
         FloorEffect::Default => [0xB8, 0xB8, 0xB8],
         FloorEffect::NotSlippery => [0x5B, 0xE0, 0x2E],
-        FloorEffect::Slippery => [0x86, 0xE6, 0xFF],
+        FloorEffect::Slippery => [0x4F, 0xD8, 0xFF],
         FloorEffect::VerySlippery => [0x3F, 0x73, 0xFF],
         FloorEffect::SuperSlippery => [0xB5, 0xA2, 0xFE],
         FloorEffect::Burning => [0xFF, 0x3B, 0x0A],
@@ -30,20 +31,32 @@ pub(crate) fn effect_color(effect: FloorEffect) -> [u8; 3] {
     }
 }
 
-pub fn floor_color(effect: FloorEffect, steepness: Steepness) -> [u8; 3] {
+pub(crate) fn hard_color(color: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = color.map(f32::from);
+    let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    [r, g, b].map(|c| (gray + (c - gray) * HARD_SATURATION).round() as u8)
+}
+
+pub fn is_hard(floor: &Floor) -> bool {
+    floor.second_effect == Some(FloorEffect::Hard)
+}
+
+pub fn floor_color(effect: FloorEffect, is_hard: bool, steepness: Steepness) -> [u8; 3] {
     let brightness = match steepness {
         Steepness::Stand => 1.0,
         Steepness::SteepJump => 0.72,
         Steepness::Slide => 0.46,
     };
-    effect_color(effect).map(|c| (f32::from(c) * brightness) as u8)
+    let color = effect_color(effect);
+    let color = if is_hard { hard_color(color) } else { color };
+    color.map(|c| (f32::from(c) * brightness) as u8)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloorMesh {
     pub id: u64,
     pub floors: Vec<Floor>,
-    pub effects: BTreeSet<FloorEffect>,
+    pub effects: BTreeSet<(FloorEffect, bool)>,
     pub vertices: Vec<StripVertex>,
 }
 
@@ -57,7 +70,7 @@ impl FloorMesh {
         let vertices = floors
             .iter()
             .flat_map(|floor| {
-                let [r, g, b] = floor_color(floor.effect, floor.steepness);
+                let [r, g, b] = floor_color(floor.effect, is_hard(floor), floor.steepness);
                 corners(floor).map(|position| StripVertex {
                     position,
                     lift: LIFT,
@@ -67,7 +80,7 @@ impl FloorMesh {
             .collect();
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            effects: floors.iter().map(|f| f.effect).collect(),
+            effects: floors.iter().map(|f| (f.effect, is_hard(f))).collect(),
             floors,
             vertices,
         }

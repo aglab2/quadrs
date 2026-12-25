@@ -2,6 +2,8 @@
 
 Floor types and steepness are shown by one overlay in the 3D view. Hue is the effect of the floor (slippery, burning, quicksand, death, warp and so on). Brightness is what the slope does to Mario, in three steps: stand, steep jump, slide. A legend lists only the effects in the current area, and hovering a floor shows its exact type and angle.
 
+Saturation is hardness: the hard slippery types `35` to `37` have half the saturation of their normal versions. The Collision Map uses the same colors for the same effects, and there related types differ by hue, so that dark always means steep and pale always means hard.
+
 Hue per raw type is not possible: retail has 121 floor types, up to 35 in one area. Grouped by effect, a prototype count found a median of 4 and at most 8 per area in retail, and 3 and 6 in a large hack.
 
 Steps are used instead of the angle because the angle alone does not say what happens. The limits depend on how slippery the floor is:

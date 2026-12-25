@@ -7,7 +7,7 @@ use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use quad64_app::panels::viewport::{floor_text, surface_rows};
-use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color};
+use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color, is_hard};
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::Draw;
 use quad64_app::viewer::scene::{Bounds, SceneMaterial, SceneMesh, SceneModel, Vertex};
@@ -1051,7 +1051,7 @@ fn floor_effects_are_drawn_over_the_level() {
     let selection = Selection::default();
     let mut frame = frame_for(Some(&session), scene, &selection, None, &settings, &view);
     let close_to = |image: &[u8], effect| {
-        let want = floor_color(effect, Steepness::Stand);
+        let want = floor_color(effect, false, Steepness::Stand);
         let pixels = image.as_chunks::<4>().0.iter();
         let near = |p: &&[u8; 4]| (0..3).all(|i| p[i].abs_diff(want[i]) <= 18);
         pixels.filter(near).count()
@@ -1122,7 +1122,7 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
             .iter()
             .filter_map(|(i, pixel)| Some((i, floors.floor_at(&service, &view, *pixel)?)))
             .map(|(i, floor)| {
-                let want = floor_color(floor.effect, floor.steepness);
+                let want = floor_color(floor.effect, is_hard(&floor), floor.steepness);
                 (0..3).all(|c| floor_pixels[*i][c].abs_diff(want[c]) <= 24)
             })
             .collect();
