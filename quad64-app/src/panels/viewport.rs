@@ -89,9 +89,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
     let painter = ui.painter_at(rect);
-    if state.viewport.grid && state.service.is_loaded() {
-        grid(&painter, rect, state.viewport.grid_size);
-    }
     draw_gizmo(ui, &painter, state, &view, &response);
     legends(ui, rect, state);
     if state.viewport.floors.shown().is_some() {
@@ -233,15 +230,6 @@ fn floor_legend(ui: &mut egui::Ui, mesh: &FloorMesh) {
             }
         });
     });
-}
-
-fn grid(painter: &egui::Painter, rect: egui::Rect, lines: u32) {
-    let stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
-    for i in 0..lines {
-        let t = i as f32 / lines as f32;
-        painter.vline(rect.left() + rect.width() * t, rect.y_range(), stroke);
-        painter.hline(rect.x_range(), rect.top() + rect.height() * t, stroke);
-    }
 }
 
 fn follow_selection(state: &mut AppState) {
@@ -571,11 +559,6 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
             state.viewport.camera.set_mode(mode, target);
         }
         speed_slider(ui, "Cam spd:", &mut state.viewport.camera.speed);
-        ui.checkbox(&mut state.viewport.grid, "Grid");
-        ui.add_enabled(
-            state.viewport.grid,
-            egui::DragValue::new(&mut state.viewport.grid_size).range(2..=100),
-        );
         if let Some(area) = state.service.current_area_id() {
             let scene = state.viewport.scene(&state.service);
             let triangles = scene
