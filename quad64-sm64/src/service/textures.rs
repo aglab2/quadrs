@@ -484,7 +484,13 @@ impl RomSession {
                 (t.address, t.width, t.height) == (texture.address, texture.width, texture.height)
                     && t.texture_format() == Some(texture.format)
             })
-            .map(|t| t.rgba.clone())
+            .map(|t| {
+                let mut rgba = t.rgba.clone();
+                if texture.format.is_intensity() {
+                    rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0xFF);
+                }
+                rgba
+            })
             .ok_or(ServiceError::TextureNotFound(texture.address))
     }
 

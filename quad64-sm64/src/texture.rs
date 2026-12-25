@@ -102,6 +102,10 @@ impl TextureFormat {
         self.bits_per_pixel() * width * height / 8
     }
 
+    pub fn is_intensity(self) -> bool {
+        matches!(self, Self::I4 | Self::I8)
+    }
+
     pub fn is_ci(self) -> bool {
         matches!(self, Self::Ci4 | Self::Ci8)
     }

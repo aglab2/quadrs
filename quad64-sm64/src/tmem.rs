@@ -430,7 +430,13 @@ impl Tmem {
         } else {
             decode_texture(format, &data, width, height, &palette)
         };
-        decoded.unwrap_or_else(|_| vec![0; width * height * 4])
+        let mut rgba = decoded.unwrap_or_else(|_| vec![0; width * height * 4]);
+        if format.is_intensity() {
+            for texel in rgba.as_chunks_mut::<4>().0 {
+                texel[3] = texel[0];
+            }
+        }
+        rgba
     }
 
     pub fn texture(&self, tile: &Tile, has_ia_palette: bool) -> Option<Texture> {
@@ -512,6 +518,17 @@ mod tests {
         assert_eq!(texture.address, ADDRESS + 128);
         assert_eq!(tmem.texels(&second, [8, 8]), data[128..192]);
         assert_ne!(tmem.key(&whole, false), tmem.key(&second, false));
+    }
+
+    #[test]
+    fn intensity_is_also_the_alpha() {
+        for (format, data, want) in [(0x80, 0x3C, [0x30, 0xC0]), (0x88, 0x3C, [0x3C, 0x3C])] {
+            let render = tile(format, 1, 0, 0, [16, 1]);
+            let mut tmem = Tmem::default();
+            tmem.load_block(&render, &image(0x90, 1), &[data; 16], [0; 2], 7, 0x800);
+            let rgba = tmem.texture(&render, false).unwrap().rgba;
+            assert_eq!(rgba[..8], [[want[0]; 4], [want[1]; 4]].concat());
+        }
     }
 
     #[test]
