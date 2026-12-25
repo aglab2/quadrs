@@ -6,7 +6,7 @@ mod golden;
 use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use quad64_app::panels::viewport::floor_text;
+use quad64_app::panels::viewport::{floor_text, surface_rows};
 use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color};
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::Draw;
@@ -1213,4 +1213,35 @@ fn the_isometric_view_slides_zooms_and_edits() {
     assert_eq!((fly.near, fly.far), (100.0, 100_000.0));
     let depth = fly.view.transform_point3(Vec3::ZERO).z;
     assert!(depth > -100_000.0 && fly.projection.w_axis.w == 0.0);
+}
+
+#[test]
+fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
+    let Some(mut h) = loaded() else { return };
+    let not_slippery = "Not slippery (0x15)";
+    assert!(!h.shows(not_slippery));
+    h.state.settings.render_collision_map = true;
+    assert!(h.shows(not_slippery));
+
+    let session = h.state.service.session().unwrap();
+    let map = &session.level().unwrap().area(1).unwrap().collision;
+    let rows = surface_rows(map);
+    let mut listed: Vec<[u8; 3]> = rows.iter().flat_map(|r| r.colors.clone()).collect();
+    assert_eq!(listed.len(), map.surfaces.len());
+    let model = SceneModel::from_collision(map);
+    let mut drawn: Vec<[u8; 3]> = model.meshes[0]
+        .vertices
+        .iter()
+        .map(|v| [0, 1, 2].map(|i| (v.color[i] * 255.0).round() as u8))
+        .collect();
+    for colors in [&mut listed, &mut drawn] {
+        colors.sort();
+        colors.dedup();
+    }
+    assert_eq!(listed, drawn);
+
+    h.click("Floor effects");
+    assert!(h.shows("Steep jump") && h.shows(not_slippery));
+    h.state.settings.render_collision_map = false;
+    assert!(!h.shows(not_slippery));
 }

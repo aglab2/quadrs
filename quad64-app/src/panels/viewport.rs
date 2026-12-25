@@ -6,12 +6,15 @@ use crate::state::AppState;
 use crate::viewer::floors::{FloorMesh, floor_color};
 use crate::viewer::gizmo::{Gizmo, GizmoMode, Projector};
 use crate::viewer::gpu::ViewportCallback;
+use crate::viewer::scene::surface_color;
 use crate::viewer::view::{Drag, PadDrag, orbit_target, pick, projector};
 use crate::viewer::walls::{WALL_KINDS, WallOverlay, wall_color, wall_label};
 use crate::viewer::{CameraMode, frame_for};
 use eframe::{egui, egui_wgpu};
 use glam::Vec2;
-use quad64_sm64::{Floor, FloorEffect, ObjectData, ObjectRef, Steepness, WallKind, surface_name};
+use quad64_sm64::{
+    CollisionMap, Floor, FloorEffect, ObjectData, ObjectRef, Steepness, WallKind, surface_name,
+};
 
 const WHEEL_NOTCH: f32 = 180.0;
 const FLY_SPEED: f32 = 50.0 / 0.010;
@@ -89,9 +92,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         grid(&painter, rect, state.viewport.grid_size);
     }
     draw_gizmo(ui, &painter, state, &view, &response);
-    if let Some(mesh) = state.viewport.floors.shown() {
-        let is_decomp = state.service.session().is_some_and(|s| s.is_decomp());
-        floor_legend(ui, rect, mesh, is_decomp);
+    legends(ui, rect, state);
+    if state.viewport.floors.shown().is_some() {
         let pointer = response.hover_pos().filter(|_| !response.dragged());
         let floor = pointer.and_then(|p| {
             let pointer = vec2(p - rect.min);
@@ -142,42 +144,104 @@ fn swatch(ui: &mut egui::Ui, [r, g, b]: [u8; 3]) {
         .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
 }
 
-fn floor_legend(ui: &mut egui::Ui, view: egui::Rect, mesh: &FloorMesh, is_decomp: bool) {
+pub struct SurfaceRow {
+    pub label: String,
+    pub colors: Vec<[u8; 3]>,
+}
+
+pub fn surface_rows(map: &CollisionMap) -> Vec<SurfaceRow> {
+    let mut rows: Vec<SurfaceRow> = Vec::new();
+    for (i, surface) in map.surfaces.iter().enumerate() {
+        let [r, g, b, _] = surface_color(i).map(|c| (c * 255.0).round() as u8);
+        let name = surface_name(surface.kind).unwrap_or("Unknown");
+        let label = format!("{name} (0x{:02X})", surface.kind);
+        match rows.iter_mut().find(|row| row.label == label) {
+            Some(row) => row.colors.push([r, g, b]),
+            None => rows.push(SurfaceRow {
+                label,
+                colors: vec![[r, g, b]],
+            }),
+        }
+    }
+    rows
+}
+
+fn legends(ui: &mut egui::Ui, view: egui::Rect, state: &AppState) {
     const WIDTH: f32 = 210.0;
+    let floors = state.viewport.floors.shown();
+    let session = state.service.session();
+    let area = session.and_then(|s| s.level().ok()?.area(s.current_area_id().ok()?));
+    let map = area
+        .filter(|_| state.settings.render_collision_map)
+        .map(|a| &a.collision)
+        .filter(|map| !map.surfaces.is_empty());
+    if floors.is_none() && map.is_none() {
+        return;
+    }
     let corner = view.right_top() + egui::vec2(-WIDTH - 8.0, 8.0);
     let place = egui::Rect::from_min_size(corner, egui::vec2(WIDTH, view.height() - 16.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
         ui.set_clip_rect(view);
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.style_mut().interaction.selectable_labels = false;
-            ui.spacing_mut().item_spacing.y = 1.0;
-            for effect in &mesh.effects {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for steepness in Steepness::ALL {
-                        swatch(ui, floor_color(*effect, steepness));
-                    }
-                    ui.add_space(4.0);
-                    ui.label(effect.label());
-                });
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for steepness in Steepness::ALL {
-                    swatch(ui, floor_color(FloorEffect::Default, steepness));
-                    ui.small(steepness.label());
+        ui.style_mut().interaction.selectable_labels = false;
+        if let Some(mesh) = floors {
+            floor_legend(ui, mesh, session.is_some_and(|s| s.is_decomp()));
+        }
+        if let Some(map) = map {
+            surface_legend(ui, map);
+        }
+    });
+}
+
+fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap) {
+    egui::Frame::popup(ui.style()).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        egui::ScrollArea::vertical()
+            .id_salt("surface_legend")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for row in surface_rows(map) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for color in row.colors {
+                            swatch(ui, color);
+                        }
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(row.label).truncate());
+                    });
                 }
             });
-            let game = if is_decomp {
-                "HackerSM64"
-            } else {
-                "the retail game"
-            };
-            ui.small(format!(
-                "Steep jumps depend on the direction Mario faces. Limits are those of {game}."
-            ));
+    });
+}
+
+fn floor_legend(ui: &mut egui::Ui, mesh: &FloorMesh, is_decomp: bool) {
+    egui::Frame::popup(ui.style()).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for effect in &mesh.effects {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for steepness in Steepness::ALL {
+                    swatch(ui, floor_color(*effect, steepness));
+                }
+                ui.add_space(4.0);
+                ui.label(effect.label());
+            });
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for steepness in Steepness::ALL {
+                swatch(ui, floor_color(FloorEffect::Default, steepness));
+                ui.small(steepness.label());
+            }
         });
+        let game = if is_decomp {
+            "HackerSM64"
+        } else {
+            "the retail game"
+        };
+        ui.small(format!(
+            "Steep jumps depend on the direction Mario faces. Limits are those of {game}."
+        ));
     });
 }
 

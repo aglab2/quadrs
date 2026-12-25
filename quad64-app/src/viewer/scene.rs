@@ -302,7 +302,7 @@ impl SceneModel {
     }
 }
 
-fn surface_color(index: usize) -> [f32; 4] {
+pub fn surface_color(index: usize) -> [f32; 4] {
     let hue = (index as f32 * 0.618_034).fract() * 6.0;
     let level = [0.95, 0.75, 0.55][index % 3];
     let channel = |offset: f32| {
