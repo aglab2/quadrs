@@ -192,6 +192,10 @@ impl AppState {
         }
     }
 
+    pub fn selected_act(&self) -> Option<u8> {
+        self.browser.act.filter(|_| self.service.has_acts())
+    }
+
     pub fn pick(&mut self, item: ItemRef, extend: bool) {
         let area = match item {
             ItemRef::Object(id) => id.area_id,

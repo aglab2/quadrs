@@ -12,7 +12,7 @@ _Avoid_: Object type
 The set of acts in which a regular object appears. Macro and special objects have none and appear in every act.
 
 **All Acts**:
-An **Act Mask** of `0x1F` or `0x3F`. The game treats both as every act.
+An **Act Mask** of `0x1F` or `0x3F`. The retail game treats both as every act. Many decomp builds do not, there `0x1F` leaves out act 6.
 
 **Selected Act**:
 The act the user is looking at. Objects that do not appear in it are grayed out, not hidden.

@@ -74,10 +74,10 @@ pub use invisible_walls::{
     CollisionEngine, InvisibleWall, SurfaceChoice, WallFinder, WallKind, WallRoutine, WallScene,
 };
 pub use level::{
-    Area, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject, Object3D, ObjectData,
-    ObjectFlags, ObjectSource, PresetMacroEntry, PresetTables, SpecialObject, SpecialPreset,
-    macro_presets, parse_all_levels, parse_level, parse_level_from, special_object_length,
-    special_preset_entry,
+    ALL_ACTS, Area, FIVE_ACTS, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject,
+    Object3D, ObjectData, ObjectFlags, ObjectSource, PresetMacroEntry, PresetTables, SpecialObject,
+    SpecialPreset, macro_presets, parse_all_levels, parse_level, parse_level_from,
+    special_object_length, special_preset_entry,
 };
 pub use levelscript::{
     CommandKind, CommandVisit, Condition, LevelFormat, LevelHandler, LevelParser, LevelScript,

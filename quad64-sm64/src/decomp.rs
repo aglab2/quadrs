@@ -2,8 +2,10 @@ use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat, LIT_BEHAVIOR_HAND
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{GEO_HANDLER_PREFIX, GeoFormat};
-use crate::handlers::{Operand, fixed_lengths, lengths_by_params, operands};
-use crate::level::{DECOMP_SPECIAL_PRESET_SIZE, PresetTables, SHORT_SPECIAL_PRESET_SIZE};
+use crate::handlers::{Operand, fixed_lengths, has_small_constant, lengths_by_params, operands};
+use crate::level::{
+    DECOMP_SPECIAL_PRESET_SIZE, FIVE_ACTS, PresetTables, SHORT_SPECIAL_PRESET_SIZE,
+};
 use crate::levelscript::{LEVEL_HANDLER_PREFIX, LevelFormat, MusicLayout};
 use crate::materials::{MaterialTables, find_material_tables};
 use crate::rom::detect_region;
@@ -33,6 +35,7 @@ const BEHAVIOR_HANDLERS: usize = 0x38;
 const LEVEL_HANDLERS: usize = 0x3C;
 const ROM_RANGE_HANDLERS: [usize; 3] = [0x00, 0x01, 0x16];
 const SET_MUSIC: usize = 0x36;
+const PLACE_OBJECT: usize = 0x24;
 const MIN_GEO_HANDLERS: usize = 0x21;
 const MAX_GEO_HANDLERS: usize = 0x30;
 const MAX_HANDLER_SPREAD: u32 = 0x2000;
@@ -62,6 +65,7 @@ pub struct ForkFormat {
     pub level: LevelFormat,
     pub behavior: BehaviorFormat,
     pub special_preset_size: usize,
+    pub five_acts_are_all: bool,
 }
 
 pub(crate) fn words(rom: &[u8], start: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
@@ -410,16 +414,21 @@ impl DecompLayout {
         };
         let materials = find_material_tables(rom, geo.has_command("node_batch_display_list"));
         let (presets, special_preset_size) = find_presets(rom);
-        let level = match named(LEVEL_HANDLER_PREFIX, "load_and_execute") {
+        let (level, level_handlers) = match named(LEVEL_HANDLER_PREFIX, "load_and_execute") {
             Some(handlers) => {
                 let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
-                LevelFormat::from_handlers(names, find_music_layout(rom, &engine, &addresses))
+                let music = find_music_layout(rom, &engine, &addresses);
+                (LevelFormat::from_handlers(names, music), addresses)
             }
             None => {
                 let handlers = find_level_handlers(rom, &engine, &tables).unwrap_or_default();
-                LevelFormat::hackersm64(find_music_layout(rom, &engine, handlers))
+                let music = find_music_layout(rom, &engine, handlers);
+                (LevelFormat::hackersm64(music), handlers.to_vec())
             }
         };
+        let five_acts_are_all = level_handlers
+            .get(PLACE_OBJECT)
+            .is_some_and(|h| has_small_constant(rom, &engine, *h, u32::from(FIVE_ACTS)));
         Ok(Some(Self {
             scripts,
             script_entry,
@@ -431,6 +440,7 @@ impl DecompLayout {
                 level,
                 behavior,
                 special_preset_size,
+                five_acts_are_all,
             },
             engine,
             materials,
@@ -507,6 +517,7 @@ mod tests {
                     level: LevelFormat::hackersm64(None),
                     behavior: BehaviorFormat::from_lengths(Vec::new()),
                     special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
+                    five_acts_are_all: false,
                 },
                 engine: Vec::new(),
                 materials: MaterialTables::default(),

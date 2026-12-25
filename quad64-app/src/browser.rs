@@ -1,5 +1,5 @@
 use crate::selection::ItemRef;
-use quad64_sm64::{ObjectEntry, ObjectKind, RomSession, ServiceResult};
+use quad64_sm64::{ALL_ACTS, FIVE_ACTS, ObjectEntry, ObjectKind, RomSession, ServiceResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GroupBy {
@@ -42,6 +42,7 @@ pub struct Row {
     pub item: ItemRef,
     pub name: String,
     pub area: Option<u8>,
+    pub absent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,7 @@ pub struct Browser {
     pub filter: String,
     pub group_by: GroupBy,
     pub sort_by: SortBy,
+    pub act: Option<u8>,
 }
 
 pub fn kind_title(kind: ObjectKind) -> &'static str {
@@ -78,8 +80,6 @@ fn by_kind(mut entries: Vec<(ObjectEntry, Row)>) -> Vec<Group> {
         .into()
 }
 
-const ALL_ACTS: [u8; 2] = [0x1F, 0x3F];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ActGroup {
     All,
@@ -91,7 +91,7 @@ impl ActGroup {
     fn of(entry: &ObjectEntry) -> Self {
         match entry.object.data().act_mask() {
             _ if entry.id.kind != ObjectKind::Regular => Self::All,
-            mask if ALL_ACTS.contains(&mask) => Self::All,
+            FIVE_ACTS | ALL_ACTS => Self::All,
             0 => Self::Never,
             mask => Self::Some(mask),
         }
@@ -132,11 +132,11 @@ fn grouped<K: Ord>(
 }
 
 impl Browser {
-    pub fn groups(&self, session: &RomSession) -> ServiceResult<Vec<Group>> {
+    pub fn groups(&self, session: &RomSession, act: Option<u8>) -> ServiceResult<Vec<Group>> {
         let level = session.level()?;
         let current = level.current_area_id();
         if !self.open {
-            return Ok(by_kind(rows(session, current)?));
+            return Ok(by_kind(rows(session, current, act)?));
         }
         let filter = self.filter.trim().to_lowercase();
         let areas = level.area_ids();
@@ -145,7 +145,7 @@ impl Browser {
             if filter.is_empty() && *area != current {
                 continue;
             }
-            let found = rows(session, *area)?
+            let found = rows(session, *area, act)?
                 .into_iter()
                 .filter_map(|(entry, row)| {
                     let matches = row.name.to_lowercase().contains(&filter);
@@ -166,7 +166,11 @@ impl Browser {
     }
 }
 
-fn rows(session: &RomSession, area_id: u8) -> ServiceResult<Vec<(ObjectEntry, Row)>> {
+fn rows(
+    session: &RomSession,
+    area_id: u8,
+    act: Option<u8>,
+) -> ServiceResult<Vec<(ObjectEntry, Row)>> {
     session
         .list_objects(area_id)?
         .into_iter()
@@ -175,6 +179,7 @@ fn rows(session: &RomSession, area_id: u8) -> ServiceResult<Vec<(ObjectEntry, Ro
                 item: ItemRef::Object(entry.id),
                 name: session.object_name(entry.object.data())?,
                 area: None,
+                absent: act.is_some_and(|act| !session.is_in_act(&entry.object, act)),
             };
             Ok((entry, row))
         })

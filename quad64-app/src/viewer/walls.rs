@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 const OPACITY: u8 = 0x99;
 const STILL: Duration = Duration::from_millis(400);
-const MAIN_COURSES: std::ops::RangeInclusive<u8> = 1..=15;
 
 pub const WALL_KINDS: [WallKind; 3] = [
     WallKind::ExposedCeiling,
@@ -195,7 +194,6 @@ struct Place {
 pub struct WallOverlay {
     pub enabled: bool,
     pub objects: bool,
-    pub act: u8,
     pub mild: bool,
     pub hidden: Vec<WallKind>,
     known: Option<(Place, u64)>,
@@ -209,7 +207,6 @@ impl Default for WallOverlay {
         Self {
             enabled: false,
             objects: true,
-            act: 1,
             mild: false,
             hidden: Vec::new(),
             known: None,
@@ -262,15 +259,7 @@ impl WallOverlay {
         }
     }
 
-    fn game_act(&self, course: Option<u8>) -> u8 {
-        match course {
-            Some(course) if MAIN_COURSES.contains(&course) => self.act,
-            Some(course) if course > 0 => 1,
-            _ => 0,
-        }
-    }
-
-    pub fn update(&mut self, ctx: &egui::Context, service: &RomService) {
+    pub fn update(&mut self, ctx: &egui::Context, service: &RomService, act: Option<u8>) {
         let place = service.current_level_id().zip(service.current_area_id());
         let (Some(session), Some((level, area))) = (service.session(), place) else {
             self.clear();
@@ -281,15 +270,10 @@ impl WallOverlay {
             return;
         }
         self.receive();
-        let course = service
-            .levels()
-            .iter()
-            .find(|l| l.level_id == level)
-            .and_then(|l| l.course);
         let place = Place {
             level,
             area,
-            act: self.objects.then(|| self.game_act(course)),
+            act: self.objects.then(|| service.game_act(act)),
         };
         let revision = session.revision();
         match self.known {

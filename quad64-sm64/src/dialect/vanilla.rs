@@ -63,6 +63,10 @@ impl Dialect for Vanilla {
         true
     }
 
+    fn five_acts_are_all(&self) -> bool {
+        true
+    }
+
     fn special_preset_size(&self) -> usize {
         SPECIAL_PRESET_SIZE
     }

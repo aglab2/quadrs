@@ -437,6 +437,7 @@ mod tests {
             level: LevelFormat::hackersm64(None),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
             special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
+            five_acts_are_all: false,
         });
         for opcode in 0..=u8::MAX {
             for len in 0..0x18 {

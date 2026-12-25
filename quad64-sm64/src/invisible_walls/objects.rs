@@ -112,12 +112,7 @@ fn stored_angle(degrees: i16, encode: fn(i16) -> i16, decode: fn(u16) -> i16) ->
     }
 }
 
-fn is_in_act(data: &ObjectData, act: u8) -> bool {
-    let index = usize::from(act).checked_sub(1);
-    data.all_acts || index.and_then(|i| data.acts.get(i)).is_some_and(|a| *a)
-}
-
-fn placements(area: &Area, act: u8) -> impl Iterator<Item = Placement> {
+fn placements(area: &Area, act: u8, five_acts_are_all: bool) -> impl Iterator<Item = Placement> {
     let turned = |data: &ObjectData, yaw| Placement {
         behavior: data.behavior,
         position: data.position,
@@ -126,7 +121,7 @@ fn placements(area: &Area, act: u8) -> impl Iterator<Item = Placement> {
     let regular = area
         .objects
         .iter()
-        .filter(move |o| is_in_act(&o.data, act))
+        .filter(move |o| o.data.is_in_act(act, five_acts_are_all))
         .map(|o| Placement {
             behavior: o.data.behavior,
             position: o.data.position,
@@ -238,7 +233,7 @@ pub(super) fn solid_objects(
     let mut behaviors = HashMap::new();
     let mut out = Vec::new();
     let mut objects = 0..;
-    for placement in placements(area, act) {
+    for placement in placements(area, act, banks.dialect().five_acts_are_all()) {
         let solid = *behaviors
             .entry(placement.behavior)
             .or_insert_with(|| solid_behavior(&memory, placement.behavior));

@@ -75,7 +75,7 @@ fn listed(h: &Harness) -> Vec<(String, Vec<ObjectKey>)> {
     let session = h.state.service.session().unwrap();
     h.state
         .browser
-        .groups(session)
+        .groups(session, None)
         .unwrap()
         .into_iter()
         .map(|g| (g.title, g.rows.iter().map(|r| key(r.item)).collect()))
@@ -85,7 +85,7 @@ fn listed(h: &Harness) -> Vec<(String, Vec<ObjectKey>)> {
 #[test]
 fn the_filter_finds_objects_in_every_area() {
     let Some(mut h) = loaded(THI) else { return };
-    let filter_hint = "Filter objects in all areas";
+    let filter_hint = "Filter all areas";
     assert!(!h.shows(filter_hint));
     click_search(&mut h);
     assert!(h.shows(filter_hint));
@@ -238,4 +238,60 @@ fn the_view_still_flies_with_the_keyboard() {
     h.hold(Key::ArrowDown, 5);
     assert_ne!(h.state.viewport.camera.position(), start);
     assert_eq!(selected(&h), picked);
+}
+
+#[test]
+fn the_selected_act_grays_out_objects_and_drives_the_wall_search() {
+    let Some(mut h) = loaded(0x09) else { return };
+    let absent = |h: &Harness| -> usize {
+        let session = h.state.service.session().unwrap();
+        let act = h.state.selected_act();
+        let groups = h.state.browser.groups(session, act).unwrap();
+        groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .filter(|r| r.absent)
+            .count()
+    };
+    click_search(&mut h);
+    assert!(h.shows("Any act"));
+    assert_eq!(absent(&h), 0);
+    let total: usize = listed(&h).iter().map(|(_, rows)| rows.len()).sum();
+    for act in 1..=6u8 {
+        let current = h.state.browser.act;
+        h.click(&current.map_or("Any act".into(), |a| format!("Act {a}")));
+        h.click(&format!("Act {act}"));
+        assert_eq!(h.state.selected_act(), Some(act));
+        let counts = &golden::record("objects_in_acts", "09:01")["acts"];
+        let want = counts[usize::from(act) - 1].as_u64().unwrap() as usize;
+        assert_eq!(total - absent(&h), want, "act {act}");
+        assert_eq!(h.state.service.game_act(h.state.browser.act), act);
+    }
+
+    click_search(&mut h);
+    assert!(h.shows("Act 6"));
+    assert_eq!(h.state.selected_act(), Some(6));
+
+    let king = |h: &Harness| {
+        let session = h.state.service.session().unwrap();
+        let objects = session.list_objects(1).unwrap();
+        let named = |o: &quad64_sm64::ObjectEntry| {
+            session.object_name(o.object.data()).unwrap() == "King Bob-omb"
+        };
+        objects.into_iter().find(named).unwrap()
+    };
+    let before = absent(&h);
+    let mut entry = king(&h);
+    entry.object.data_mut().set_act_mask(0x20);
+    let session = h.state.service.session_mut().unwrap();
+    session.edit_object(entry.id, entry.object).unwrap();
+    assert_eq!(absent(&h), before - 1);
+
+    h.state.apply(MenuAction::LoadLevel(0x10));
+    assert_eq!(h.state.selected_act(), None);
+    assert!(!h.shows("Act 6"));
+    assert_eq!(absent(&h), 0);
+    assert_eq!(h.state.service.game_act(h.state.browser.act), 0);
+    h.state.apply(MenuAction::LoadLevel(0x1E));
+    assert_eq!(h.state.service.game_act(h.state.browser.act), 1);
 }

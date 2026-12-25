@@ -339,6 +339,7 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
             draws: vec![Draw {
                 model: 0,
                 transform: Mat4::IDENTITY,
+                absent: false,
             }],
             lines: Vec::new(),
             clear: [0.0; 3],
@@ -427,6 +428,7 @@ fn compare_renders(rom: PathBuf) {
                 Some(&session),
                 scene.clone(),
                 &shot.selection,
+                None,
                 &settings,
                 &view,
             );
@@ -562,7 +564,7 @@ fn the_placeholder_floor_and_every_render_option_draw() {
     );
     let selection = Selection::default();
     let empty = Arc::new(Scene::empty());
-    let frame = frame_for(None, empty, &selection, &settings, &view);
+    let frame = frame_for(None, empty, &selection, None, &settings, &view);
     let floor = gpu.image(&frame);
     let lit = floor
         .as_chunks::<4>()
@@ -577,7 +579,14 @@ fn the_placeholder_floor_and_every_render_option_draw() {
     session.load_level(0x09).unwrap();
     let scene = Arc::new(Scene::from_level(session.level().unwrap()));
     let mut image = |settings: &Settings| {
-        let frame = frame_for(Some(&session), scene.clone(), &selection, settings, &view);
+        let frame = frame_for(
+            Some(&session),
+            scene.clone(),
+            &selection,
+            None,
+            settings,
+            &view,
+        );
         gpu.image(&frame)
     };
     let normal = image(&settings);
@@ -595,14 +604,28 @@ fn the_placeholder_floor_and_every_render_option_draw() {
         seen.push(picture);
     }
 
-    let frame = frame_for(Some(&session), scene.clone(), &selection, &settings, &view);
+    let frame = frame_for(
+        Some(&session),
+        scene.clone(),
+        &selection,
+        None,
+        &settings,
+        &view,
+    );
     let size = [1920, 1080];
     gpu.submit(&frame, size);
     gpu.wait();
     let start = std::time::Instant::now();
     const FRAMES: u32 = 30;
     for _ in 0..FRAMES {
-        let frame = frame_for(Some(&session), scene.clone(), &selection, &settings, &view);
+        let frame = frame_for(
+            Some(&session),
+            scene.clone(),
+            &selection,
+            None,
+            &settings,
+            &view,
+        );
         gpu.submit(&frame, size);
         gpu.wait();
     }
@@ -611,6 +634,63 @@ fn the_placeholder_floor_and_every_render_option_draw() {
         "1920x1080 frame: {per_frame:?}, {} draws",
         frame.draws.len()
     );
+}
+
+#[test]
+fn objects_outside_the_selected_act_are_gray() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let Some(rom) = fixture() else { return };
+    let mut session = RomSession::open(rom).unwrap();
+    session.load_level(0x09).unwrap();
+    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    let objects = session.list_objects(1).unwrap();
+    let king = objects
+        .iter()
+        .find(|e| session.object_name(e.object.data()).unwrap() == "King Bob-omb")
+        .unwrap();
+    assert_eq!(king.object.data().act_mask(), 1);
+    let mut camera = Camera::default();
+    let data = king.object.data();
+    camera.set_mode(
+        CameraMode::Orbit,
+        Some(OrbitTarget {
+            position: data.position,
+            y_rotation: data.rotation[1],
+        }),
+    );
+    let settings = Settings::default();
+    let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
+    let view = projector(&camera, &settings, size);
+    let mut image = |act| {
+        let selection = Selection::default();
+        let frame = frame_for(
+            Some(&session),
+            scene.clone(),
+            &selection,
+            act,
+            &settings,
+            &view,
+        );
+        let absent = frame.draws.iter().filter(|d| d.absent).count();
+        let red = frame.lines.iter().filter(|l| l.color[0] == 1.0).count();
+        (gpu.image(&frame), absent, red)
+    };
+    let any = image(None);
+    let first = image(Some(1));
+    let second = image(Some(2));
+    assert_eq!(any.1, 0);
+    assert!(second.1 > 0 && first.1 != second.1);
+    assert!(any.2 > first.2);
+    let grayed = |image: &[u8]| {
+        let pixels = any.0.as_chunks::<4>().0.iter();
+        pixels
+            .zip(image.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b && b[0].abs_diff(b[1]) < 3 && b[1].abs_diff(b[2]) < 3)
+            .count()
+    };
+    let (first, second) = (grayed(&first.0), grayed(&second.0));
+    eprintln!("gray pixels: {first} in act 1, {second} in act 2");
+    assert!(second > first + 500);
 }
 
 const DRAWN_WALLS: [(WallKind, u16); 3] = [
@@ -657,8 +737,14 @@ fn invisible_walls_are_drawn_over_the_level() {
                 let eye = target + lift * 900.0 + Vec3::Y * 300.0;
                 let mut view = projector(&Camera::default(), &settings, size);
                 view.view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
-                let mut frame =
-                    frame_for(Some(&session), scene.clone(), &selection, &settings, &view);
+                let mut frame = frame_for(
+                    Some(&session),
+                    scene.clone(),
+                    &selection,
+                    None,
+                    &settings,
+                    &view,
+                );
                 let without = gpu.image(&frame);
                 frame.walls = Some(ShownWalls {
                     mesh: mesh.clone(),

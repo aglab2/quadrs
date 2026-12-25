@@ -464,6 +464,24 @@ pub(crate) fn operands(
         .collect()
 }
 
+/// Whether a function has a constant that it can only compare with, up to its return.
+pub(crate) fn has_small_constant(
+    rom: &[u8],
+    segments: &[EngineSegment],
+    function: u32,
+    constant: u32,
+) -> bool {
+    let code = Code::new(rom, segments);
+    (function..)
+        .step_by(4)
+        .map_while(|pc| code.word(pc))
+        .take_while(|w| !matches!(flow(0, *w), Flow::Return))
+        .any(|w| {
+            let from_zero = w >> 26 == 0x09 && fields(w)[0] == ZERO;
+            (from_zero || w >> 26 == 0x0E) && w & 0xFFFF == constant
+        })
+}
+
 /// The address that a function adds its second argument to, to read a byte. The argument may be kept on the stack.
 /// Hacks hook such functions with jumps to code that is loaded from elsewhere.
 pub(crate) fn table_of_second_argument(

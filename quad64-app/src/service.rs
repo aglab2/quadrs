@@ -1,6 +1,8 @@
 use quad64_sm64::{LevelInfo, ObjectKind, RomMetadata, RomSession, ServiceError, ServiceResult};
 use std::path::Path;
 
+const MAIN_COURSES: std::ops::RangeInclusive<u8> = 1..=15;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AreaSummary {
     pub level_id: u16,
@@ -72,6 +74,24 @@ impl RomService {
             .as_ref()
             .and_then(|s| s.level().ok())
             .map_or_else(Vec::new, |l| l.area_ids())
+    }
+
+    pub fn current_course(&self) -> Option<u8> {
+        let level = self.current_level_id()?;
+        self.levels().iter().find(|l| l.level_id == level)?.course
+    }
+
+    pub fn has_acts(&self) -> bool {
+        self.current_course()
+            .is_some_and(|course| MAIN_COURSES.contains(&course))
+    }
+
+    pub fn game_act(&self, selected: Option<u8>) -> u8 {
+        match self.current_course() {
+            Some(_) if self.has_acts() => selected.unwrap_or(1),
+            Some(course) if course > 0 => 1,
+            _ => 0,
+        }
     }
 
     pub fn load_level(&mut self, level_id: u16) -> ServiceResult<()> {

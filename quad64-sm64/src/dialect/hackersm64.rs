@@ -85,6 +85,10 @@ impl Dialect for HackerSm64 {
         false
     }
 
+    fn five_acts_are_all(&self) -> bool {
+        self.format.five_acts_are_all
+    }
+
     fn special_preset_size(&self) -> usize {
         self.format.special_preset_size
     }

@@ -97,6 +97,7 @@ mod tests {
             level: LevelFormat::hackersm64(None),
             behavior: BehaviorFormat::from_handlers(names, vec![None; 4]),
             special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
+            five_acts_are_all: false,
         });
         let data: Vec<u8> = [
             0x0004_0000u32,

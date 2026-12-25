@@ -7,7 +7,8 @@ use eframe::egui;
 use quad64_sm64::WarpKind;
 
 fn object_groups(state: &AppState) -> Option<Vec<Group>> {
-    state.browser.groups(state.service.session()?).ok()
+    let session = state.service.session()?;
+    state.browser.groups(session, state.selected_act()).ok()
 }
 
 fn warp_groups(state: &AppState) -> Option<Vec<Group>> {
@@ -22,6 +23,7 @@ fn warp_groups(state: &AppState) -> Option<Vec<Group>> {
                 item: ItemRef::Warp(e.id),
                 name: session.warp_name(&e.warp),
                 area: None,
+                absent: false,
             })
             .collect(),
     };
@@ -122,7 +124,11 @@ fn show_row(
     browsing: bool,
 ) {
     let selected = state.selection.contains(row.item);
-    let mut button = egui::Button::selectable(selected, row.name).truncate();
+    let mut name = egui::RichText::new(row.name);
+    if row.absent {
+        name = name.weak();
+    }
+    let mut button = egui::Button::selectable(selected, name).truncate();
     if let Some(area) = row.area {
         let width = ui.available_width();
         button = button

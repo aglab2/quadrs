@@ -44,11 +44,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     input(ui, state, &response, &view);
     let view = projector(&state.viewport.camera, &state.settings, size);
     let scene = state.viewport.scene(&state.service);
-    state.viewport.walls.update(ui.ctx(), &state.service);
+    state
+        .viewport
+        .walls
+        .update(ui.ctx(), &state.service, state.browser.act);
+    let act = state.selected_act();
     let mut frame = frame_for(
         state.service.session(),
         scene,
         &state.selection,
+        act,
         &state.settings,
         &view,
     );
@@ -497,13 +502,9 @@ fn wall_controls(ui: &mut egui::Ui, walls: &mut WallOverlay) {
         .on_hover_text("Leaky edges that cover less than a third of their wall");
     ui.separator();
     ui.checkbox(&mut walls.objects, "Object collision")
-        .on_hover_text("Solid objects where the level places them");
-    ui.add_enabled(
-        walls.objects,
-        egui::DragValue::new(&mut walls.act)
-            .range(1..=6)
-            .prefix("Act "),
-    );
+        .on_hover_text(
+            "Solid objects where the level places them, in the act chosen in the object search",
+        );
     if walls.is_searching() {
         ui.weak("Searching...");
     } else if !engine_known {

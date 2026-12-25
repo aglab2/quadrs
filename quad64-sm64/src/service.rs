@@ -832,6 +832,13 @@ impl RomSession {
         Ok(regular.chain(macros).chain(specials).collect())
     }
 
+    pub fn is_in_act(&self, object: &LevelObject, act: u8) -> bool {
+        object.kind() != ObjectKind::Regular
+            || object
+                .data()
+                .is_in_act(act, self.base_banks.dialect().five_acts_are_all())
+    }
+
     pub fn wall_scene(&self, area_id: u8, act: Option<u8>) -> ServiceResult<WallScene> {
         let loaded = self.level()?;
         let area = loaded

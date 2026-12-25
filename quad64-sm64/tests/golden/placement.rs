@@ -34,6 +34,13 @@ struct AreaRow {
 }
 
 #[derive(Serialize)]
+struct ActRow {
+    id: String,
+    without_acts: usize,
+    acts: [usize; 6],
+}
+
+#[derive(Serialize)]
 struct ObjectRow {
     id: String,
     rom: Option<String>,
@@ -169,6 +176,7 @@ pub fn placement(rom: &[u8]) -> Sections {
         crc2: hex8(meta.crc2),
     });
     let (mut levels, mut areas, mut objects, mut warps) = (vec![], vec![], vec![], vec![]);
+    let mut acts = vec![];
     let (mut macro_presets, mut special_presets) = (vec![], vec![]);
     for info in session.list_levels().to_vec() {
         let loaded = session.load_level(info.level_id)?;
@@ -191,7 +199,17 @@ pub fn placement(rom: &[u8]) -> Sections {
                 macros: area.macro_objects.len(),
                 special: area.special_objects.len(),
             }));
-            for entry in session.list_objects(area.area_id)? {
+            let entries = session.list_objects(area.area_id)?;
+            let in_act = |act| {
+                let objects = entries.iter().map(|e| &e.object);
+                objects.filter(|o| session.is_in_act(o, act)).count()
+            };
+            acts.push(line(&ActRow {
+                id: format!("{id:02X}:{:02X}", area.area_id),
+                without_acts: in_act(0),
+                acts: [1, 2, 3, 4, 5, 6].map(in_act),
+            }));
+            for entry in entries {
                 let kind = object_kind(entry.id.kind);
                 let key = format!("{id:02X}:{:02X}:{kind}:{:03}", area.area_id, entry.id.index);
                 let name = session.object_name(entry.object.data()).unwrap();
@@ -235,6 +253,7 @@ pub fn placement(rom: &[u8]) -> Sections {
         ("levels", levels),
         ("areas", areas),
         ("objects", objects),
+        ("objects_in_acts", acts),
         ("warps", warps),
         ("macro_presets", macro_presets),
         ("special_presets", special_presets),

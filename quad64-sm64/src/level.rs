@@ -93,6 +93,9 @@ pub enum ObjectSource {
     Cmd2E12,
 }
 
+pub const FIVE_ACTS: u8 = 0x1F;
+pub const ALL_ACTS: u8 = 0x3F;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ObjectData {
     pub model_id: u16,
@@ -113,8 +116,16 @@ impl ObjectData {
             .fold(0, |m, (i, _)| m | (1 << i))
     }
 
+    pub fn is_in_act(&self, act: u8, five_acts_are_all: bool) -> bool {
+        match self.act_mask() {
+            ALL_ACTS => true,
+            FIVE_ACTS => five_acts_are_all || act < 6,
+            mask => (1..=6).contains(&act) && mask & (1 << (act - 1)) != 0,
+        }
+    }
+
     pub fn set_act_mask(&mut self, mask: u8) {
-        self.all_acts = mask == 0x1F;
+        self.all_acts = mask == FIVE_ACTS;
         for (i, a) in self.acts.iter_mut().enumerate() {
             *a = mask & (1 << i) != 0;
         }

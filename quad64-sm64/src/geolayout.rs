@@ -1147,6 +1147,7 @@ mod tests {
             level: LevelFormat::hackersm64(None),
             behavior: BehaviorFormat::from_lengths(Vec::new()),
             special_preset_size: DECOMP_SPECIAL_PRESET_SIZE,
+            five_acts_are_all: false,
         });
         banks
     }

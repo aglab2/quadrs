@@ -69,6 +69,7 @@ struct MeshOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) @interpolate(flat) grayness: f32,
 }
 
 struct MeshIn {
@@ -79,6 +80,7 @@ struct MeshIn {
     @location(4) m1: vec4<f32>,
     @location(5) m2: vec4<f32>,
     @location(6) m3: vec4<f32>,
+    @location(7) grayness: vec4<f32>,
 }
 
 @vertex
@@ -88,11 +90,18 @@ fn mesh_vertex(in: MeshIn) -> MeshOut {
     out.clip = camera.view_proj * model * vec4<f32>(in.position, 1.0);
     out.uv = in.uv;
     out.color = in.color;
+    out.grayness = in.grayness.x;
     return out;
 }
 
 @fragment
 fn mesh_fragment(in: MeshOut) -> @location(0) vec4<f32> {
+    let color = mesh_color(in);
+    let gray = 0.25 + 0.35 * dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114));
+    return vec4<f32>(mix(color.rgb, vec3<f32>(gray), in.grayness), color.a);
+}
+
+fn mesh_color(in: MeshOut) -> vec4<f32> {
     let texel0 = textureSample(surface, surface_sampler, in.uv);
     let second_uv = in.uv * material.second_uv.xy + material.second_uv.zw;
     let texel1 = textureSample(second_surface, second_sampler, second_uv);

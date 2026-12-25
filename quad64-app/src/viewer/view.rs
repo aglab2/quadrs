@@ -16,6 +16,7 @@ const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const LIME: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+const GRAY: [f32; 4] = [0.4, 0.4, 0.4, 1.0];
 const FLOOR: [f32; 4] = [0.35, 0.35, 0.4, 1.0];
 const FLOOR_EXTENT: i32 = 10_000;
 const FLOOR_STEP: usize = 500;
@@ -206,6 +207,7 @@ pub fn frame_for(
     session: Option<&RomSession>,
     scene: Arc<Scene>,
     selection: &Selection,
+    act: Option<u8>,
     settings: &Settings,
     projector: &Projector,
 ) -> Frame {
@@ -240,19 +242,28 @@ pub fn frame_for(
         frame.draws.extend(model.map(|model| Draw {
             model,
             transform: Mat4::IDENTITY,
+            absent: false,
         }));
     }
     for entry in &objects {
+        let absent = session
+            .zip(act)
+            .is_some_and(|(s, act)| !s.is_in_act(&entry.object, act));
         let data = entry.object.data();
         let selected = selection.contains(ItemRef::Object(entry.id));
         let transform = object_transform(data, if selected { SELECTED_SCALE } else { 1.0 });
         if settings.draw_object_models
             && let Some((model, _)) = scene.object_model(data.model_id)
         {
-            frame.draws.push(Draw { model, transform });
+            frame.draws.push(Draw {
+                model,
+                transform,
+                absent,
+            });
         }
         let color = match entry.id.kind {
             _ if selected => YELLOW,
+            _ if absent => GRAY,
             ObjectKind::Regular => RED,
             ObjectKind::Macro => BLUE,
             ObjectKind::Special => LIME,

@@ -41,6 +41,14 @@ struct CameraUniform {
 pub struct Draw {
     pub model: usize,
     pub transform: Mat4,
+    pub absent: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    transform: Mat4,
+    grayness: [f32; 4],
 }
 
 #[derive(Debug, Clone)]
@@ -178,8 +186,7 @@ fn pipelines(
         immediate_size: 0,
     });
     let mesh_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4];
-    let instance_attributes =
-        wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
+    let instance_attributes = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
     let line_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
     let mesh_buffers = [
         Some(wgpu::VertexBufferLayout {
@@ -188,7 +195,7 @@ fn pipelines(
             attributes: &mesh_attributes,
         }),
         Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<Mat4>() as u64,
+            array_stride: size_of::<Instance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &instance_attributes,
         }),
@@ -695,7 +702,14 @@ impl Renderer {
                 })
             })
         };
-        let transforms: Vec<Mat4> = frame.draws.iter().map(|d| d.transform).collect();
+        let transforms: Vec<Instance> = frame
+            .draws
+            .iter()
+            .map(|d| Instance {
+                transform: d.transform,
+                grayness: [f32::from(u8::from(d.absent)); 4],
+            })
+            .collect();
         let instances = vertex_buffer("viewer instances", bytemuck::cast_slice(&transforms));
         let lines = vertex_buffer("viewer lines", bytemuck::cast_slice(&frame.lines));
         let (Some(target), Some((_, models))) = (&self.target, &self.scene) else {

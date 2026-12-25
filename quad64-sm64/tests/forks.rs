@@ -130,6 +130,12 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
             .map(|c| &c.name)
             .eq(&behaviors)
     );
+    assert_eq!(
+        format.five_acts_are_all,
+        five_acts_are_all(fork),
+        "{}",
+        fork.rom
+    );
     let level = source_handlers(
         fork.source,
         "level_script.c",
@@ -152,6 +158,14 @@ fn check_format(fork: &Fork, format: &ForkFormat) {
             assert!(command.name == *name || is_numbered(name), "{name}");
         }
     }
+}
+
+fn five_acts_are_all(fork: &Fork) -> bool {
+    let path = rom_path(fork.source).unwrap();
+    let source = std::fs::read_to_string(path.join("src/engine/level_script.c")).unwrap();
+    let (_, place) = source.split_once("level_cmd_place_object(void) {").unwrap();
+    let (place, _) = place.split_once("\n}").unwrap();
+    place.contains("== 0x1F") || place.contains("== 31")
 }
 
 fn without_symbols(rom: &[u8]) -> Vec<u8> {
@@ -218,6 +232,7 @@ fn check_lengths(fork: &Fork, rom: &[u8], format: &ForkFormat) {
         nameless.level,
         LevelFormat::hackersm64(Some(source_music(fork)))
     );
+    assert_eq!(nameless.five_acts_are_all, format.five_acts_are_all);
     assert_eq!(&nameless.geo, geo);
     let guessed = nameless.behavior;
     let mut unnamed = Vec::new();
