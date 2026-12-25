@@ -8,6 +8,12 @@ use quad64_sm64::{
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const BOX_MARGIN: f32 = 2.0;
+const LEAST_BOX_SIZE: f32 = 20.0;
+const DEFAULT_BOX: Bounds = Bounds {
+    lower: Vec3::splat(-50.0),
+    upper: Vec3::splat(50.0),
+};
 const COLLISION_OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 #[repr(C)]
@@ -81,6 +87,20 @@ pub struct Bounds {
     pub upper: Vec3,
 }
 
+impl Bounds {
+    fn of_object(model: &Fast3DModel) -> Self {
+        let Some([low, high]) = model.visible_bounds().map(|c| c.map(Vec3::from)) else {
+            return DEFAULT_BOX;
+        };
+        let center = (low + high) / 2.0;
+        let reach = ((high - low) / 2.0 + BOX_MARGIN).max(Vec3::splat(LEAST_BOX_SIZE / 2.0));
+        Self {
+            lower: center - reach,
+            upper: center + reach,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneModel {
     pub meshes: Vec<SceneMesh>,
@@ -100,6 +120,7 @@ pub struct Scene {
     pub models: Vec<SceneModel>,
     pub objects: BTreeMap<u16, usize>,
     pub areas: BTreeMap<u8, AreaModels>,
+    pub default_box: Bounds,
 }
 
 fn next_id() -> u64 {
@@ -223,18 +244,11 @@ impl SceneMesh {
 }
 
 impl SceneModel {
-    pub fn from_model(model: &Fast3DModel) -> Self {
-        let mut points = model
-            .meshes
-            .iter()
-            .flat_map(|m| &m.positions)
-            .map(|p| Vec3::from(*p));
-        let first = points.next().unwrap_or(Vec3::NEG_ONE);
-        let (lower, upper) = points.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    pub fn from_model(model: &Fast3DModel, bounds: Bounds) -> Self {
         Self {
             meshes: model.meshes.iter().map(SceneMesh::from_mesh).collect(),
             outline: None,
-            bounds: Bounds { lower, upper },
+            bounds,
         }
     }
 
@@ -311,19 +325,24 @@ impl Scene {
             models: Vec::new(),
             objects: BTreeMap::new(),
             areas: BTreeMap::new(),
+            default_box: DEFAULT_BOX,
         };
         let mut visual = BTreeMap::new();
         for model in &level.models {
             let index = scene.models.len();
-            match model.source {
+            let bounds = match model.source {
                 ModelSource::Area(id) => {
                     visual.insert(id, index);
+                    DEFAULT_BOX
                 }
                 ModelSource::GeoModel(id) | ModelSource::DisplayListModel(id) => {
                     scene.objects.insert(id, index);
+                    Bounds::of_object(&model.model)
                 }
-            }
-            scene.models.push(SceneModel::from_model(&model.model));
+            };
+            scene
+                .models
+                .push(SceneModel::from_model(&model.model, bounds));
         }
         for area in &level.level.areas {
             let collision = scene.models.len();
@@ -347,7 +366,13 @@ impl Scene {
             models: Vec::new(),
             objects: BTreeMap::new(),
             areas: BTreeMap::new(),
+            default_box: DEFAULT_BOX,
         }
+    }
+
+    pub fn object_bounds(&self, model_id: u16) -> Bounds {
+        self.object_model(model_id)
+            .map_or(self.default_box, |(_, model)| model.bounds)
     }
 
     pub fn object_model(&self, model_id: u16) -> Option<(usize, &SceneModel)> {

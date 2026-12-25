@@ -22,36 +22,6 @@ const FLOOR: [f32; 4] = [0.35, 0.35, 0.4, 1.0];
 const FLOOR_EXTENT: i32 = 10_000;
 const FLOOR_STEP: usize = 500;
 const SELECTED_SCALE: f32 = 1.001;
-const BOX_MARGIN: f32 = 25.0;
-const DEFAULT_BOX: Bounds = Bounds {
-    lower: Vec3::splat(-150.0),
-    upper: Vec3::splat(150.0),
-};
-
-const BOX_LOOP: [[bool; 3]; 18] = {
-    const U: bool = true;
-    const L: bool = false;
-    [
-        [U, U, L],
-        [L, U, L],
-        [L, U, U],
-        [U, U, L],
-        [U, U, U],
-        [L, U, U],
-        [L, L, U],
-        [L, L, L],
-        [U, L, L],
-        [L, L, U],
-        [U, L, U],
-        [U, L, L],
-        [L, U, L],
-        [L, L, L],
-        [L, U, U],
-        [U, L, U],
-        [U, U, U],
-        [U, L, L],
-    ]
-};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Drag {
@@ -137,15 +107,6 @@ pub fn object_transform(data: &ObjectData, scale: f32) -> Mat4 {
         * Mat4::from_scale(Vec3::splat(scale))
 }
 
-pub fn object_bounds(scene: &Scene, model_id: u16) -> Bounds {
-    scene
-        .object_model(model_id)
-        .map_or(DEFAULT_BOX, |(_, model)| Bounds {
-            lower: model.bounds.lower - BOX_MARGIN,
-            upper: model.bounds.upper + BOX_MARGIN,
-        })
-}
-
 pub fn orbit_target(session: Option<&RomSession>, selection: &Selection) -> Option<OrbitTarget> {
     let Some(ItemRef::Object(id)) = selection.primary() else {
         return None;
@@ -158,24 +119,18 @@ pub fn orbit_target(session: Option<&RomSession>, selection: &Selection) -> Opti
 }
 
 fn push_box(lines: &mut Vec<LineVertex>, transform: Mat4, bounds: Bounds, color: [f32; 4]) {
-    let corner = |c: [bool; 3]| {
-        let pick = |i: usize| {
-            if c[i] {
-                bounds.upper[i]
-            } else {
-                bounds.lower[i]
-            }
-        };
+    let corner = |index: usize| {
+        let is_upper = glam::BVec3::from_array([0, 1, 2].map(|axis| index >> axis & 1 == 1));
+        let corner = Vec3::select(is_upper, bounds.upper, bounds.lower);
         LineVertex {
-            position: transform
-                .transform_point3(Vec3::new(pick(0), pick(1), pick(2)))
-                .into(),
+            position: transform.transform_point3(corner).into(),
             color,
         }
     };
-    for i in 0..BOX_LOOP.len() {
-        lines.push(corner(BOX_LOOP[i]));
-        lines.push(corner(BOX_LOOP[(i + 1) % BOX_LOOP.len()]));
+    for axis in [1, 2, 4] {
+        for from in (0..8).filter(|index| index & axis == 0) {
+            lines.extend([corner(from), corner(from | axis)]);
+        }
     }
 }
 
@@ -283,7 +238,7 @@ pub fn frame_for(
         push_box(
             &mut frame.lines,
             transform,
-            object_bounds(scene, data.model_id),
+            scene.object_bounds(data.model_id),
             color,
         );
     }
@@ -303,7 +258,7 @@ pub fn pick(
         (
             entry.id,
             object_transform(data, 1.0),
-            object_bounds(scene, data.model_id),
+            scene.object_bounds(data.model_id),
         )
     });
     let collision = &session.level().ok()?.area(area)?.collision;

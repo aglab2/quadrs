@@ -32,6 +32,7 @@ mod text;
 pub mod texture;
 mod tmem;
 pub mod transform;
+mod visible;
 pub mod warps;
 
 pub use assembly::{JalCall, find_jals_in_function};
@@ -115,6 +116,7 @@ pub use texture::{
     format_to_string,
 };
 pub use transform::Transform;
+pub use visible::Corners;
 pub use warps::{
     AreaWarps, InstantWarp, PaintingWarp, Warp, parse_level_warps, parse_level_warps_with,
     warps_from_script,

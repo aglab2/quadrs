@@ -20,7 +20,7 @@ unique in its section. Levels, areas and models are in hex: `09:01:macro:007` is
 |---|---|
 | `levels`, `areas`, `objects`, `objects_in_acts`, `object_categories`, `warps`, `macro_presets`, `special_presets` | `placement.rs` |
 | `rom_info`, `level_scripts`, `segments`, `mio0`, `behaviors`, `data_files` | `scripts.rs` |
-| `geo_*`, `models`, `meshes`, `combined_meshes` | `models.rs` |
+| `geo_*`, `models`, `meshes`, `combined_meshes`, `visible_bounds` | `models.rs` |
 | `texture_codecs`, `texture_lists`, `textures`, `other_textures`, `skies`, `texture_edits` | `textures.rs` |
 | `dump_*`, `synthetic_dumps` | `dumps.rs` |
 | `object_encodings`, `bulk_edits`, `single_edits`, `variant*`, `fake_mio0_level`, `choices`, `collision`, `replacements` | `edits.rs` |

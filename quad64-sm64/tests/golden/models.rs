@@ -154,6 +154,7 @@ pub fn models(rom: &[u8]) -> Sections {
     let rom = RomDescriptor::from_bytes(rom.to_vec())?;
     let mut banks = SegmentBanks::for_rom(&rom)?;
     let (mut models, mut meshes, mut combined) = (Rows::new(), Rows::new(), Rows::new());
+    let mut bounds = Rows::new();
     for id in RETAIL_LEVELS {
         banks.clear_level();
         for (n, lm) in parse_level_models(&rom.data, &mut banks, id)?
@@ -177,6 +178,15 @@ pub fn models(rom: &[u8]) -> Sections {
                     "sha1": sha1_hex(&geometry(m)),
                 });
             }
+            if !matches!(lm.source, ModelSource::Area(_)) {
+                let corners = lm.model.visible_bounds();
+                let rounded = |corner: [f32; 3]| corner.map(|c| c.round() as i32);
+                bounds.push(row! {
+                    "id": key,
+                    "low": corners.map(|[low, _]| rounded(low)),
+                    "high": corners.map(|[_, high]| rounded(high)),
+                });
+            }
             models.push(model_row(key, lm));
         }
     }
@@ -184,5 +194,6 @@ pub fn models(rom: &[u8]) -> Sections {
         ("models", models),
         ("meshes", meshes),
         ("combined_meshes", combined),
+        ("visible_bounds", bounds),
     ])
 }
