@@ -3,8 +3,8 @@
 
 use super::decomp_service::level_ids;
 use crate::ctx::{Ctx, sha1_hex};
-use quad64_sm64::{DecompLayout, RomDescriptor, RomSession, SegmentBanks};
-use quad64_sm64::{compressor_names, find_compressor};
+use quad64_sm64::find_compressor;
+use quad64_sm64::{RomDescriptor, RomSession, SegmentBanks};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::thread;
@@ -18,7 +18,7 @@ const SUPPORTED: [(&str, &str); 6] = [
     ("rnc1", "RNC1"),
     ("rnc2", "RNC2"),
 ];
-const UNSUPPORTED: [&str; 1] = ["uncomp"];
+const UNCOMPRESSED: &str = "uncomp";
 
 type Golden = BTreeMap<String, Vec<String>>;
 type Problems = Vec<String>;
@@ -84,7 +84,7 @@ pub fn run(r: &mut Ctx) {
         return;
     };
     let mut roms = BTreeMap::new();
-    for variant in SUPPORTED.iter().map(|(v, _)| *v).chain(UNSUPPORTED) {
+    for variant in SUPPORTED.iter().map(|(v, _)| *v).chain([UNCOMPRESSED]) {
         let path = variant_dir().join(variant).join("sm64.z64");
         match std::fs::read(&path) {
             Ok(rom) => {
@@ -103,7 +103,9 @@ pub fn run(r: &mut Ctx) {
     let opened: BTreeMap<&str, Problems> = thread::scope(|scope| {
         let running: Vec<_> = SUPPORTED
             .iter()
-            .filter_map(|(v, _)| Some((*v, roms.get(v)?.clone())))
+            .map(|(v, _)| *v)
+            .chain([UNCOMPRESSED])
+            .filter_map(|v| Some((v, roms.get(v)?.clone())))
             .map(|(v, rom)| (v, scope.spawn(move || levels(rom))))
             .collect();
         running
@@ -152,15 +154,20 @@ pub fn run(r: &mut Ctx) {
             || bad.join("; "),
         );
     }
-    for variant in UNSUPPORTED {
-        let Some(rom) = roms.get(variant) else {
-            continue;
-        };
-        let result = DecompLayout::detect(rom);
-        r.check(
-            &format!("{variant}: reported as unsupported"),
-            matches!(&result, Err(e) if e.to_string().contains(&compressor_names())),
-            || format!("{result:?}"),
-        );
-    }
+    let Some(rom) = roms.get(UNCOMPRESSED) else {
+        return;
+    };
+    let packed = &want[&format!("{0}:block:{1}", "mio0", want["mio0:segment2"][0])];
+    let banks = RomDescriptor::from_bytes(rom.clone()).and_then(|d| SegmentBanks::for_rom(&d));
+    r.eq(
+        "uncomp: segment 0x02 content",
+        banks.ok().and_then(|b| Some(sha1_hex(b.data(0x02, None)?))),
+        Some(packed[1].clone()),
+    );
+    let bad = &opened[UNCOMPRESSED];
+    r.check(
+        &format!("uncomp: all {LEVELS} levels open"),
+        bad.is_empty(),
+        || bad.join("; "),
+    );
 }

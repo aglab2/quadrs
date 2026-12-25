@@ -39,6 +39,7 @@ const TILES: usize = 8;
 pub enum Microcode {
     #[default]
     Fast3D,
+    F3dex,
     F3dex2,
     F3dex3,
 }
@@ -47,21 +48,21 @@ impl Microcode {
     fn vertex_limit(self) -> usize {
         match self {
             Self::Fast3D => FAST3D_VERTEX_LIMIT,
-            Self::F3dex2 => F3DEX2_VERTEX_LIMIT,
+            Self::F3dex | Self::F3dex2 => F3DEX2_VERTEX_LIMIT,
             Self::F3dex3 => F3DEX3_VERTEX_LIMIT,
         }
     }
 
     fn culled_face_bits(self) -> [u32; 2] {
         match self {
-            Self::Fast3D => [0x2000, 0x1000],
+            Self::Fast3D | Self::F3dex => [0x2000, 0x1000],
             Self::F3dex2 | Self::F3dex3 => [0x400, 0x200],
         }
     }
 
     fn light_1_offset(self) -> Option<u16> {
         match self {
-            Self::Fast3D => None,
+            Self::Fast3D | Self::F3dex => None,
             Self::F3dex2 => Some(F3DEX2_LIGHT_1_OFFSET),
             Self::F3dex3 => Some(F3DEX3_LIGHT_1_OFFSET),
         }
@@ -399,6 +400,13 @@ impl Fast3DCommandKind {
                 texels: ((w1 >> 12) & 0xFFF) as u16,
                 dxt: (w1 & 0xFFF) as u16,
             },
+            0xF4 => LoadTile {
+                uls: ((w0 >> 12) & 0xFFF) as u16,
+                ult: (w0 & 0xFFF) as u16,
+                tile: b[4],
+                lrs: ((w1 >> 12) & 0xFFF) as u16,
+                lrt: (w1 & 0xFFF) as u16,
+            },
             0xF5 => SetTile {
                 format: b[1],
                 line_tmem: be16(b, 2),
@@ -429,6 +437,48 @@ impl Fast3DCommandKind {
                 address: w1,
             },
             opcode => Unknown { opcode },
+        }
+    }
+
+    pub fn decode_f3dex(b: &[u8; 8]) -> Self {
+        use Fast3DCommandKind::*;
+        let (w0, w1) = (be32(b, 0), be32(b, 4));
+        let halved = |o: usize| [b[o] / 2, b[o + 1] / 2, b[o + 2] / 2];
+        match b[0] {
+            0x04 => IndexedVertex {
+                count: b[2] >> 2,
+                first: b[1] / 2,
+                address: w1,
+            },
+            0xAF => LoadUcode {
+                size: be16(b, 2),
+                address: w1,
+            },
+            0xB0 => BranchLessZ {
+                vertex: ((w0 & 0xFFF) / 2) as u16,
+                depth: w1,
+            },
+            0xB1 => IndexedTriangles {
+                first: halved(1),
+                second: Some(halved(5)),
+            },
+            0xB2 => ModifyVertex {
+                field: b[1],
+                vertex: be16(b, 2) / 2,
+                value: w1,
+            },
+            0xB3 => RdpHalf2 { data: w1 },
+            0xB4 => RdpHalf1 { data: w1 },
+            0xB5 => Line3D { w0 },
+            0xBE => CullDisplayList {
+                first: be16(b, 2) / 2,
+                last: be16(b, 6) / 2,
+            },
+            0xBF => IndexedTriangles {
+                first: halved(5),
+                second: None,
+            },
+            _ => Self::decode(b),
         }
     }
 
@@ -523,13 +573,6 @@ impl Fast3DCommandKind {
                 }
             }
             0xF1 => RdpHalf2 { data: w1 },
-            0xF4 => LoadTile {
-                uls: ((w0 >> 12) & 0xFFF) as u16,
-                ult: (w0 & 0xFFF) as u16,
-                tile: b[4],
-                lrs: ((w1 >> 12) & 0xFFF) as u16,
-                lrt: (w1 & 0xFFF) as u16,
-            },
             0x00 | 0xE4..=0xFF => Self::decode(b),
             opcode => Unknown { opcode },
         }
@@ -582,6 +625,10 @@ impl Fast3DCommand {
     pub fn parse_with(raw: [u8; 8], microcode: Microcode) -> Self {
         match microcode {
             Microcode::Fast3D => Self::parse(raw),
+            Microcode::F3dex => Self {
+                kind: Fast3DCommandKind::decode_f3dex(&raw),
+                raw,
+            },
             Microcode::F3dex2 => Self {
                 kind: Fast3DCommandKind::decode_f3dex2(&raw),
                 raw,
@@ -787,10 +834,39 @@ impl Parser<'_> {
         }
     }
 
+    /// The console skips no-ops whatever their payload is, but other data can look like them too. After a real one
+    /// the list goes on up to its end.
+    fn continues(&self, data: &[u8], at: usize) -> bool {
+        use Fast3DCommandKind::*;
+        let rest = data.get(at..).unwrap_or_default().as_chunks::<8>().0;
+        let commands = rest.iter().take(MAX_DISPLAY_LIST_COMMANDS);
+        let microcode = self.banks.microcode();
+        commands
+            .map(|raw| Fast3DCommand::parse_with(*raw, microcode).kind)
+            .find_map(|kind| match kind {
+                EndDisplayList | DisplayList { mode: 1, .. } => Some(true),
+                Unknown { .. } => Some(false),
+                Noop { word } if word != 0 => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
     fn parse(&mut self, seg: u8, start: u32, depth: usize) -> DisplayList {
-        if seg == 0 {
-            return self.list(seg, start, Vec::new(), Fast3DEnd::NullSegment);
+        if seg != 0 {
+            return self.parse_loaded(seg, start, depth);
         }
+        if self.banks.is_mapped_ram(seg, start) {
+            let list = self.parse_loaded(seg, start, depth);
+            let is_whole = matches!(list.end, Fast3DEnd::EndDisplayList | Fast3DEnd::Branch);
+            if is_whole && list.stops().is_empty() {
+                return list;
+            }
+        }
+        self.list(seg, start, Vec::new(), Fast3DEnd::NullSegment)
+    }
+
+    fn parse_loaded(&mut self, seg: u8, start: u32, depth: usize) -> DisplayList {
         if depth >= MAX_DISPLAY_LIST_DEPTH {
             return self.list(seg, start, Vec::new(), Fast3DEnd::DepthLimit);
         }
@@ -823,13 +899,18 @@ impl Parser<'_> {
             };
             let stop = match command.kind {
                 Fast3DCommandKind::Unknown { .. } => Some(Fast3DEnd::UnknownCommand),
-                Fast3DCommandKind::Noop { word } if word != 0 => Some(Fast3DEnd::NonZeroNoop),
+                Fast3DCommandKind::Noop { word } if word != 0 && !self.continues(&data, o + 8) => {
+                    Some(Fast3DEnd::NonZeroNoop)
+                }
                 Fast3DCommandKind::Matrix { .. } if u64::from_be_bytes(raw) == EMPTY_MATRIX => {
                     Some(Fast3DEnd::EmptyMatrix)
                 }
                 Fast3DCommandKind::Vertex { address, .. }
                 | Fast3DCommandKind::IndexedVertex { address, .. }
-                    if self.banks.data((address >> 24) as u8, self.area).is_none() =>
+                    if self.banks.data((address >> 24) as u8, self.area).is_none()
+                        || !self
+                            .banks
+                            .is_mapped_ram((address >> 24) as u8, address & 0xFF_FFFF) =>
                 {
                     Some(Fast3DEnd::MissingVertexSegment)
                 }
@@ -2003,11 +2084,76 @@ mod tests {
     }
 
     #[test]
+    fn f3dex_commands_decode() {
+        use Fast3DCommandKind::*;
+        let kind =
+            |hex| Fast3DCommand::parse_with(bytes(hex).try_into().unwrap(), Microcode::F3dex).kind;
+        assert_eq!(
+            kind("0406813F 07001000"),
+            IndexedVertex {
+                count: 32,
+                first: 3,
+                address: 0x0700_1000
+            }
+        );
+        let first = [1, 2, 3];
+        assert_eq!(
+            kind("BF000000 00020406"),
+            IndexedTriangles {
+                first,
+                second: None
+            }
+        );
+        assert_eq!(
+            kind("B1020406 00080A0C"),
+            IndexedTriangles {
+                first,
+                second: Some([4, 5, 6])
+            }
+        );
+        assert_eq!(
+            kind("BE000004 0000000E"),
+            CullDisplayList { first: 2, last: 7 }
+        );
+        assert_eq!(kind("B8000000 00000000"), EndDisplayList);
+    }
+
+    #[test]
+    fn no_ops_with_a_payload_are_skipped_in_whole_lists() {
+        for (list, end, nodes) in [
+            (
+                "0001000000000000 E700000000000000 B800000000000000",
+                Fast3DEnd::EndDisplayList,
+                3,
+            ),
+            (
+                "0001000000000000 0002000000000000 B800000000000000",
+                Fast3DEnd::NonZeroNoop,
+                0,
+            ),
+            (
+                "0001000000000000 E700000000000000 0843084300000000",
+                Fast3DEnd::NonZeroNoop,
+                0,
+            ),
+            (
+                "0001000000000000 E700000000000000",
+                Fast3DEnd::NonZeroNoop,
+                0,
+            ),
+        ] {
+            let banks = banks_with(0x07, 0, bytes(list));
+            let list = parse_display_list(&banks, 0x0700_0000, None);
+            assert_eq!((list.end, list.nodes.len()), (end, nodes));
+        }
+    }
+
+    #[test]
     fn decodes_every_original_opcode_into_typed_variant() {
         let opcodes = [
             0x00, 0x01, 0x03, 0x04, 0x06, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE,
             0xBF, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE, 0xEF, 0xF0,
-            0xF2, 0xF3, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
+            0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
         ];
         for op in 0..=255u8 {
             let c = Fast3DCommand::parse([op, 0, 0, 0, 0, 0, 0, 0]);

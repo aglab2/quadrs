@@ -63,6 +63,7 @@ impl Value {
 struct State {
     pc: u32,
     registers: [Value; 32],
+    stack: BTreeMap<u32, Value>,
     script: Value,
     params: Option<u8>,
 }
@@ -165,9 +166,11 @@ impl State {
         let mut registers = [Value::Unknown; 32];
         registers[ZERO] = Value::Constant(0);
         registers[GP] = Value::Constant(GP_VALUE);
+        registers[SP] = Value::Constant(SP_VALUE);
         Self {
             pc,
             registers,
+            stack: BTreeMap::new(),
             script: Value::Script(0),
             params,
         }
@@ -240,20 +243,17 @@ impl State {
             (0x0F, _) => (rt, Value::Constant(w << 16)),
             (0x23, _) => {
                 trace.loads.extend(address);
+                let kept = address.and_then(|a| self.stack.get(&a).copied());
                 let is_script = address.is_some() && address == pointer;
-                (
-                    rt,
-                    if is_script {
-                        self.script
-                    } else {
-                        Value::Unknown
-                    },
-                )
+                let value = if is_script { Some(self.script) } else { kept };
+                (rt, value.unwrap_or(Value::Unknown))
             }
             (0x2B, _) => {
                 trace.stores.extend(address);
                 if address.is_some() && address == pointer {
                     self.script = r[rt];
+                } else if let Some(address) = address.filter(|a| STACK.contains(a)) {
+                    self.stack.insert(address, r[rt]);
                 }
                 return;
             }
@@ -264,7 +264,27 @@ impl State {
                 });
                 (rt, params.map_or(Value::Unknown, Value::Constant))
             }
-            (0x18..=0x1B | 0x20..=0x27 | 0x37, _) => (rt, Value::Unknown),
+            (0x20 | 0x21 | 0x24 | 0x25, _) => {
+                let kept = address.and_then(|a| self.stack.get(&a).copied());
+                let extend = |v: u32| match w >> 26 {
+                    0x20 => v as i8 as u32,
+                    0x21 => v as i16 as u32,
+                    0x24 => v & 0xFF,
+                    _ => v & 0xFFFF,
+                };
+                let value = match kept {
+                    Some(Value::Constant(v)) => Value::Constant(extend(v)),
+                    _ => Value::Unknown,
+                };
+                (rt, value)
+            }
+            (0x28 | 0x29, _) => {
+                if let Some(address) = address.filter(|a| STACK.contains(a)) {
+                    self.stack.insert(address, r[rt]);
+                }
+                return;
+            }
+            (0x18..=0x1B | 0x22 | 0x26 | 0x27 | 0x37, _) => (rt, Value::Unknown),
             (0x11, _) if rs < 3 => (rt, Value::Unknown),
             _ => return,
         };

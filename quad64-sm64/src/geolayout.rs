@@ -603,7 +603,7 @@ impl GeoWalker<'_> {
     }
 
     fn parse(&mut self, seg: u8, mut off: u32, out: &mut Vec<GeoLayoutNode>) -> Result<()> {
-        if seg == 0 {
+        if !self.banks.is_mapped_ram(seg, off) {
             return Ok(());
         }
         if self.depth >= MAX_GEO_DEPTH {

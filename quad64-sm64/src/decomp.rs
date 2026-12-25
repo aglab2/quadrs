@@ -1,4 +1,5 @@
 use crate::behavior::{BEHAVIOR_HANDLER_PREFIX, BehaviorFormat, LIT_BEHAVIOR_HANDLERS};
+use crate::compression::deflate::decode_headerless_deflate;
 use crate::compression::{compressor_names, find_compressor};
 use crate::fast3d::Microcode;
 use crate::geolayout::{GEO_HANDLER_PREFIX, GeoFormat};
@@ -9,7 +10,7 @@ use crate::level::{
 use crate::levelscript::{LEVEL_HANDLER_PREFIX, LevelFormat, MusicLayout};
 use crate::materials::{MaterialTables, find_material_tables};
 use crate::rom::detect_region;
-use crate::segments::find_segment_02_load;
+use crate::segments::{find_segment_02_load, seg15_location};
 use crate::symbols::SymbolMap;
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeSet;
@@ -38,6 +39,15 @@ const SET_MUSIC: usize = 0x36;
 const PLACE_OBJECT: usize = 0x24;
 const MIN_GEO_HANDLERS: usize = 0x21;
 const MAX_GEO_HANDLERS: usize = 0x30;
+const MIN_LIST_ENDS: usize = 8;
+const JAL_DMA_READ: u32 = 0x0C09_E141;
+const MAX_ARGUMENT_SETUP: usize = 10;
+const HACK_ADDRESSES: std::ops::Range<u32> = 0x8036_0000..0x8080_0000;
+const RETAIL_CODE: [std::ops::Range<usize>; 2] = [0x1000..0x10_8000, 0x120_0000..0x121_0000];
+const JR_RA: u32 = 0x03E0_0008;
+const ANCHORS: usize = 4;
+const MIN_LOCATED_HANDLERS: usize = 16;
+const ENGINE_MARGIN: u32 = 0x2_0000;
 const MAX_HANDLER_SPREAD: u32 = 0x2000;
 const MAX_HANDLER_GAP: u32 = 0x3000;
 
@@ -51,6 +61,7 @@ pub struct DecompLayout {
     pub format: ForkFormat,
     pub engine: Vec<EngineSegment>,
     pub materials: MaterialTables,
+    pub is_uncompressed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,13 +112,28 @@ fn find_scripts(rom: &[u8], execute_length: u8) -> Option<((u32, u32), u32)> {
         })
 }
 
+/// Decomp ROMs can have code that loads segment 0x02 at the same place, but not the location of the scripts.
 fn is_retail_engine(rom: &[u8]) -> bool {
+    let find = |region| {
+        let load = find_segment_02_load(rom, region)?;
+        Ok(load.zip(Some(seg15_location(rom, region)?)))
+    };
     detect_region(rom)
-        .and_then(|region| find_segment_02_load(rom, region))
-        .is_ok_and(|load| load.is_some())
+        .and_then(find)
+        .is_ok_and(|found| found.is_some_and(|(_, (start, end))| is_range(rom, start, end)))
 }
 
 pub(crate) fn find_compressed_load(rom: &[u8], segment: u32) -> Option<(u32, u32)> {
+    find_load(rom, segment, |block| find_compressor(block).is_some())
+}
+
+fn find_segment_02(rom: &[u8]) -> Option<(u32, u32)> {
+    find_compressed_load(rom, 0x02)
+        .or_else(|| find_load(rom, 0x02, |b| decode_headerless_deflate(b).is_some()))
+        .or_else(|| find_load(rom, 0x02, is_uncompressed))
+}
+
+fn find_load(rom: &[u8], segment: u32, is_block: impl Fn(&[u8]) -> bool) -> Option<(u32, u32)> {
     let mut regs = [0u32; 32];
     let mut delay_slot = false;
     for (_, w) in words(rom, CODE_START) {
@@ -125,7 +151,7 @@ pub(crate) fn find_compressed_load(rom: &[u8], segment: u32) -> Option<(u32, u32
         if delay_slot
             && id == segment
             && is_range(rom, start, end)
-            && find_compressor(&rom[start as usize..end as usize]).is_some()
+            && is_block(&rom[start as usize..end as usize])
         {
             return Some((start, end));
         }
@@ -167,6 +193,112 @@ fn find_engine_segments(rom: &[u8]) -> Vec<EngineSegment> {
         delay_slot = matches!(w >> 26, 0x02 | 0x03);
     }
     found
+}
+
+fn function_starts(code: &[u8]) -> BTreeSet<u32> {
+    let mut starts = BTreeSet::new();
+    let mut after_return = None;
+    for (at, w) in words(code, CODE_START) {
+        after_return = match after_return {
+            _ if w == JR_RA || w >> 26 == 0x02 => Some(0),
+            Some(0) => Some(1),
+            Some(_) if w == 0 => after_return,
+            Some(_) => {
+                starts.insert(at as u32);
+                None
+            }
+            None => None,
+        };
+    }
+    starts
+}
+
+/// Finds code whose load is hidden: only in one place of the ROM functions start at the addresses of the handlers.
+fn locate_handlers(
+    rom: &[u8],
+    engine: &[EngineSegment],
+    handlers: &[u32],
+) -> Option<EngineSegment> {
+    let handlers: BTreeSet<u32> = handlers.iter().copied().collect();
+    let code = &rom[..rom.len().min(MAX_CODE_END)];
+    let starts = function_starts(code);
+    let rom_address = |ram: u32| {
+        let segment = engine
+            .iter()
+            .find(|s| (s.ram..s.ram + (s.rom.1 - s.rom.0)).contains(&ram))?;
+        Some(ram - segment.ram + segment.rom.0)
+    };
+    let is_mapped = |ram: &u32| rom_address(*ram).is_some_and(|at| starts.contains(&at));
+    let are_enough = |hits: usize| hits * 4 > handlers.len() * 3;
+    let mapped = handlers.iter().filter(|h| is_mapped(h)).count();
+    if handlers.len() < MIN_LOCATED_HANDLERS || are_enough(mapped) {
+        return None;
+    }
+    let (first, last) = (*handlers.first()?, *handlers.last()?);
+    let hits = |start: u32| {
+        let places = handlers.iter().map(|h| start + (h - first));
+        places.filter(|at| starts.contains(at)).count()
+    };
+    let anchors = handlers.iter().take(ANCHORS);
+    let places: BTreeSet<u32> = anchors
+        .flat_map(|h| starts.iter().filter_map(move |s| s.checked_sub(h - first)))
+        .filter(|start| *start >= CODE_START as u32)
+        .collect();
+    let start = places.into_iter().find(|start| are_enough(hits(*start)))?;
+    let before = ENGINE_MARGIN.min(start - CODE_START as u32);
+    let end = (start + (last - first) + ENGINE_MARGIN).min(code.len() as u32);
+    Some(EngineSegment {
+        ram: first - before,
+        rom: (start - before, end),
+    })
+}
+
+/// Constant arguments of the calls of `dma_read` in retail ROMs. Only what is loaded past the code of the game
+/// itself was put there by a hack.
+pub(crate) fn find_ram_loads(rom: &[u8]) -> Vec<EngineSegment> {
+    let mut found = Vec::new();
+    for code in RETAIL_CODE {
+        let code = code.start.min(rom.len())..code.end.min(rom.len());
+        let words: Vec<u32> = words(&rom[..code.end], code.start).map(|w| w.1).collect();
+        for call in words
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| (*w == JAL_DMA_READ).then_some(i))
+        {
+            let mut regs = [None; 32];
+            let before = &words[call.saturating_sub(MAX_ARGUMENT_SETUP)..call];
+            for w in before.iter().chain(words.get(call + 1)) {
+                let [rs, rt] = [21, 16].map(|shift| (w >> shift) as usize & 0x1F);
+                let source = if rs == 0 { Some(0) } else { regs[rs] };
+                match w >> 26 {
+                    0x09 => regs[rt] = source.map(|v: u32| v.wrapping_add(*w as i16 as u32)),
+                    0x0D => regs[rt] = source.map(|v| v | (w & 0xFFFF)),
+                    0x0F => regs[rt] = Some(w << 16),
+                    _ => {}
+                }
+            }
+            let [Some(ram), Some(start), Some(end)] = [regs[A0], regs[A0 + 1], regs[A0 + 2]] else {
+                continue;
+            };
+            let fits = |ram_end| ram_end <= HACK_ADDRESSES.end;
+            if HACK_ADDRESSES.contains(&ram)
+                && is_range(rom, start, end)
+                && ram.checked_add(end - start).is_some_and(fits)
+            {
+                found.push(EngineSegment {
+                    ram,
+                    rom: (start, end),
+                });
+            }
+        }
+    }
+    found
+}
+
+fn is_uncompressed(block: &[u8]) -> bool {
+    let is_list_end = |c: &&[u8; 8]| matches!(**c, [0xB8 | 0xDF, 0, 0, 0, 0, 0, 0, 0]);
+    let ends = block.as_chunks::<8>().0.iter().filter(is_list_end);
+    find_compressor(block).is_none() && ends.count() >= MIN_LIST_ENDS
 }
 
 fn is_macro_preset(e: &[u8; 8]) -> bool {
@@ -273,9 +405,14 @@ fn is_one_file(handlers: &[u32]) -> bool {
     unique.len() + 1 >= handlers.len() && *last - *first < MAX_HANDLER_SPREAD
 }
 
-fn find_behavior_handlers<'a>(tables: &'a [Vec<u32>], geo: &[u32]) -> Option<&'a [u32]> {
+fn find_behavior_handlers<'a>(
+    rom: &[u8],
+    engine: &[EngineSegment],
+    tables: &'a [Vec<u32>],
+    geo: &[u32],
+) -> Option<&'a [u32]> {
     let geo_start = *geo.iter().min()?;
-    tables
+    let before_geo = tables
         .iter()
         .filter_map(|t| match t.len() {
             ..BEHAVIOR_HANDLERS => None,
@@ -285,17 +422,34 @@ fn find_behavior_handlers<'a>(tables: &'a [Vec<u32>], geo: &[u32]) -> Option<&'a
         .find(|t| {
             let end = t.iter().max().copied().unwrap_or_default();
             is_one_file(t) && (1..MAX_HANDLER_GAP).contains(&geo_start.wrapping_sub(end))
-        })
+        });
+    let alone = || {
+        let ends = [BEHAVIOR_HANDLERS, LIT_BEHAVIOR_HANDLERS];
+        let ends = ends.map(|n| {
+            tables
+                .iter()
+                .filter_map(move |t| t.get(t.len().checked_sub(n)?..))
+        });
+        let known = |t: &&[u32]| {
+            let lengths = fixed_lengths(rom, engine, t);
+            lengths.iter().flatten().count()
+        };
+        ends.into_iter()
+            .flatten()
+            .filter(|t| is_one_file(t) && t[0].abs_diff(geo_start) < ENGINE_MARGIN)
+            .max_by_key(known)
+            .filter(|t| known(t) > BEHAVIOR_HANDLERS / 2)
+    };
+    before_geo.or_else(alone)
 }
 
-fn find_geo_handlers(tables: &[Vec<u32>]) -> &[u32] {
+fn find_geo_handlers(tables: &[Vec<u32>]) -> impl Iterator<Item = &[u32]> {
     let sizes = MIN_GEO_HANDLERS..=MAX_GEO_HANDLERS;
     let alone = tables.iter().map(Vec::as_slice);
     let after_behaviors = tables.iter().filter_map(|t| t.get(BEHAVIOR_HANDLERS..));
     alone
         .chain(after_behaviors)
-        .find(|t| sizes.contains(&t.len()) && is_one_file(t))
-        .unwrap_or_default()
+        .filter(move |t| sizes.contains(&t.len()) && is_one_file(t))
 }
 
 /// Among the handlers of level commands, those that run a script or load code read a ROM range and an address.
@@ -354,6 +508,9 @@ fn find_microcode(rom: &[u8]) -> Result<Microcode> {
     let mut names = find(MICROCODE_NAME).filter(|n| n.starts_with(b"F3D") || n.starts_with(b"L3D"));
     match names.next() {
         Some(name) if version(name) == Some(b'2') => Ok(Microcode::F3dex2),
+        Some(name) if version(name) == Some(b'1') && name.starts_with(b"F3DEX") => {
+            Ok(Microcode::F3dex)
+        }
         Some(name) => {
             let text = name
                 .iter()
@@ -372,14 +529,14 @@ fn find_microcode(rom: &[u8]) -> Result<Microcode> {
 
 impl DecompLayout {
     pub fn detect(rom: &[u8]) -> Result<Option<Self>> {
-        let is_decomp = || !is_retail_engine(rom) && find_compressed_load(rom, 0x02).is_some();
+        let is_decomp = || !is_retail_engine(rom) && find_segment_02(rom).is_some();
         let retail_length = || find_scripts(rom, SHORT_EXECUTE_LENGTH).filter(|_| is_decomp());
         let Some((scripts, script_entry)) =
             find_scripts(rom, EXECUTE_LENGTH).or_else(retail_length)
         else {
             return Ok(None);
         };
-        let segment_02 = find_compressed_load(rom, 0x02).ok_or_else(|| {
+        let segment_02 = find_segment_02(rom).ok_or_else(|| {
             Quad64CoreError::UnsupportedFormat(format!(
                 "a decomp ROM whose segment 0x02 is not compressed with any of {}",
                 compressor_names()
@@ -389,16 +546,27 @@ impl DecompLayout {
         let symbols = SymbolMap::find(rom);
         let code = &rom[..rom.len().min(MAX_CODE_END)];
         let named = |prefix, first| symbols.as_ref()?.jump_table(code, prefix, first);
-        let engine = find_engine_segments(rom);
+        let mut engine = find_engine_segments(rom);
+        let mut locate = |addresses: &[u32]| {
+            if let Some(located) = locate_handlers(rom, &engine, addresses) {
+                engine.insert(0, located);
+            }
+            lengths_by_params(rom, &engine, addresses)
+        };
         let (geo_handlers, geo) = match named(GEO_HANDLER_PREFIX, "branch_and_link") {
             Some(handlers) => {
                 let (addresses, names): (Vec<_>, Vec<_>) = handlers.into_iter().unzip();
-                let lengths = lengths_by_params(rom, &engine, &addresses);
+                let lengths = locate(&addresses);
                 (addresses, GeoFormat::from_handlers(names, lengths))
             }
             None => {
-                let addresses = find_geo_handlers(&tables).to_vec();
-                let lengths = lengths_by_params(rom, &engine, &addresses);
+                let candidates = find_geo_handlers(&tables).map(|t| (t.to_vec(), locate(t)));
+                let (addresses, lengths) = candidates
+                    .reduce(|best, next| {
+                        let is_read = best.1.iter().any(|l| !l.is_empty());
+                        if is_read { best } else { next }
+                    })
+                    .unwrap_or_default();
                 (addresses, GeoFormat::from_lengths(lengths))
             }
         };
@@ -408,7 +576,8 @@ impl DecompLayout {
                 BehaviorFormat::from_handlers(names, fixed_lengths(rom, &engine, &addresses))
             }
             None => {
-                let handlers = find_behavior_handlers(&tables, &geo_handlers).unwrap_or_default();
+                let handlers = find_behavior_handlers(rom, &engine, &tables, &geo_handlers)
+                    .unwrap_or_default();
                 BehaviorFormat::from_lengths(fixed_lengths(rom, &engine, handlers))
             }
         };
@@ -444,6 +613,9 @@ impl DecompLayout {
             },
             engine,
             materials,
+            is_uncompressed: rom
+                .get(segment_02.0 as usize..segment_02.1 as usize)
+                .is_some_and(is_uncompressed),
         }))
     }
 }
@@ -521,6 +693,7 @@ mod tests {
                 },
                 engine: Vec::new(),
                 materials: MaterialTables::default(),
+                is_uncompressed: false,
             })
         );
     }
@@ -574,6 +747,10 @@ mod tests {
             retail_loader,
             &[ADDIU | 4 << 16 | 2, 0x03 << 26, 0, 0x03E0_0008, 0],
         );
+        assert!(DecompLayout::detect(&rom).unwrap().is_some());
+
+        rom.resize(0x2A_6234, 0);
+        put(&mut rom, 0x2A_622C, &[0x3000, 0x3100]);
         assert_eq!(DecompLayout::detect(&rom).unwrap(), None);
     }
 
@@ -609,5 +786,43 @@ mod tests {
                 rom: (0x1_0000, 0x1_4000),
             }]
         );
+    }
+
+    #[test]
+    fn ram_loads_of_hacks_are_found_by_their_constants() {
+        let load = |ram: u32| {
+            [
+                0x3C04_0000 | ram >> 16,
+                0x3C05_0002,
+                0x24A5_8000,
+                0x3C06_0002,
+                JAL_DMA_READ,
+                0x24C6_8010,
+            ]
+        };
+        let mut rom = vec![0; 0x2_0000];
+        put(&mut rom, 0x2000, &load(0x8040_0000));
+        put(&mut rom, 0x3000, &load(0x8024_0000));
+        let want = EngineSegment {
+            ram: 0x8040_0000,
+            rom: (0x1_8000, 0x1_8010),
+        };
+        assert_eq!(find_ram_loads(&rom), [want]);
+        put(&mut rom, 0x2004, &[0]);
+        assert_eq!(find_ram_loads(&rom), []);
+    }
+
+    #[test]
+    fn handlers_are_located_by_the_starts_of_functions() {
+        let mut rom = vec![0xFF; 0x1_0000];
+        let starts: Vec<u32> = (0..20).map(|i| 0x4000 + i * (i + 3) * 8).collect();
+        for start in &starts {
+            put(&mut rom, *start as usize - 8, &[JR_RA, 0]);
+        }
+        let handlers: Vec<u32> = starts.iter().map(|s| s + 0x8020_0000).collect();
+        let found = locate_handlers(&rom, &[], &handlers).unwrap();
+        assert_eq!(found.ram - found.rom.0, 0x8020_0000);
+        assert_eq!(locate_handlers(&rom, &[found], &handlers), None);
+        assert_eq!(locate_handlers(&rom, &[], &handlers[..8]), None);
     }
 }

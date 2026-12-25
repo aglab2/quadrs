@@ -1,7 +1,7 @@
 use crate::behavior::naming::name_behaviors;
 use crate::behavior::{BehaviorScript, parse_behavior_script};
 use crate::combos::{BehaviorNames, ObjectCombos, undefined_combo_name};
-use crate::courses::{LevelInfo, find_levels};
+use crate::courses::{LevelInfo, find_levels, level_ids};
 use crate::descriptions::{
     LevelScriptDescriber, describe_f3dex2_command, describe_f3dex3_command,
     describe_fast3d_command, fast3d_layouts,
@@ -45,6 +45,7 @@ pub use textures::{
 const ROM_HEADER_SIZE: usize = 0x40;
 pub const UNRESOLVED_ROM_ADDRESS: u32 = 0xFFFF_FFFF;
 pub const STARTUP_LEVEL: u16 = 0x10;
+const LEVEL_IDS: std::ops::RangeInclusive<u16> = 0x04..=0x26;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -426,6 +427,11 @@ impl ScriptDump {
                     group_bytes(fast3d_layouts(bytes), bytes),
                     fast3d_indent_change(n.command.opcode()),
                 ),
+                Microcode::F3dex => (
+                    describe_f3dex2_command(&n.command),
+                    group_bytes_losslessly(fast3d_layouts(bytes), bytes),
+                    fast3d_indent_change(n.command.opcode()),
+                ),
                 Microcode::F3dex2 => (
                     describe_f3dex2_command(&n.command),
                     group_bytes_losslessly(fast3d_layouts(bytes), bytes),
@@ -629,17 +635,31 @@ pub struct RomSession {
     buffer: RomBuffer,
     base_banks: SegmentBanks,
     levels: Vec<LevelInfo>,
+    startup_error: Option<String>,
     level: Option<LoadedLevel>,
     behavior_names: BehaviorNames,
     object_combos: ObjectCombos,
 }
 
+/// Hacks can leave a level without a script. Any other level leads through the same startup script.
 pub(crate) fn load_startup_script(
     rom: &[u8],
     banks: &mut SegmentBanks,
 ) -> quad64_core::Result<LevelScript> {
     let (segment, offset) = split_segmented(banks.script_entry());
-    parse_level_script_with(rom, banks, STARTUP_LEVEL, segment, offset)
+    let load = |level| -> quad64_core::Result<_> {
+        let mut loaded = banks.clone();
+        let script = parse_level_script_with(rom, &mut loaded, level, segment, offset)?;
+        Ok((script, loaded))
+    };
+    let (script, loaded) = load(STARTUP_LEVEL).or_else(|error| {
+        LEVEL_IDS
+            .filter_map(|level| load(level).ok())
+            .find(|(script, _)| !level_ids(script).is_empty())
+            .ok_or(error)
+    })?;
+    *banks = loaded;
+    Ok(script)
 }
 
 pub fn open_rom<P: AsRef<Path>>(path: P) -> ServiceResult<RomSession> {
@@ -667,9 +687,14 @@ impl RomSession {
         let region = detect_region(&data)?;
         let base_banks = SegmentBanks::for_rom_bytes(&data, region)?;
         let mut startup_banks = base_banks.clone();
-        let levels = load_startup_script(&data, &mut startup_banks)
-            .map(|script| find_levels(&data, region, &base_banks, &script))
-            .unwrap_or_default();
+        let startup = load_startup_script(&data, &mut startup_banks)
+            .map(|script| find_levels(&data, region, &base_banks, &script));
+        let startup_error = match &startup {
+            Err(e) => Some(format!("the startup script cannot be read: {e}")),
+            Ok(levels) if levels.is_empty() => Some("the startup script has no levels".into()),
+            Ok(_) => None,
+        };
+        let levels = startup.unwrap_or_default();
         let (behavior_names, object_combos) = if base_banks.decomp().is_some() {
             (
                 name_behaviors(&data, &startup_banks),
@@ -688,6 +713,7 @@ impl RomSession {
             buffer: RomBuffer::new(data),
             base_banks,
             levels,
+            startup_error,
             level: None,
             behavior_names,
             object_combos,
@@ -712,6 +738,11 @@ impl RomSession {
             crc2: be32(0x14),
             size: d.len(),
         }
+    }
+
+    /// Why there are no levels.
+    pub fn startup_error(&self) -> Option<&str> {
+        self.startup_error.as_deref()
     }
 
     pub fn floor_rules(&self) -> FloorRules {

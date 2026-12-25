@@ -165,7 +165,7 @@ python3 tools/oracle/decomp/compression.py decomp-variants > quad64-sm64/golden/
 ```
 
 To support another format, implement `Compressor` (`quad64-sm64/src/compression/mod.rs`), add it to `COMPRESSORS`, and
-move the variant from `UNSUPPORTED` to `SUPPORTED` in `checks/decomp_compression.rs`.
+to `SUPPORTED` in `checks/decomp_compression.rs`.
 
 `decomp_fast3d` and `decomp_service` also compare geometry and backgrounds with the retail ROM. The app tests
 `decomp` and `viewer` open the same decomp ROM and are skipped without it.

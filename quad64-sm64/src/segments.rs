@@ -1,8 +1,9 @@
 use crate::assembly::find_jals_in_function;
+use crate::compression::deflate::decode_headerless_deflate;
 use crate::compression::find_compressor;
 #[cfg(test)]
 use crate::decomp::ForkFormat;
-use crate::decomp::{DecompLayout, EngineSegment};
+use crate::decomp::{DecompLayout, EngineSegment, find_ram_loads};
 use crate::dialect::{Dialect, HackerSm64, Vanilla};
 use crate::fast3d::{DisplayList, Microcode};
 use crate::geolayout::LevelContext;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 pub const SEG02_DEFAULT_LOCATION: (u32, u32) = (0x108A40, 0x114750);
 pub const MIO0_MAGIC: [u8; 4] = *b"MIO0";
 const ENGINE_SEGMENT: u8 = 0x80;
+const NULL_SEGMENT: u8 = 0x00;
 const BLOCK_HEADER_SIZE: usize = 0x10;
 pub const LEVEL_SCRIPT_START: u32 = 0x1500_0000;
 
@@ -43,6 +45,7 @@ pub struct SegmentBanks {
     fork: Option<&'static HackerSm64>,
     level_context: LevelContext,
     layer_modes: Arc<LayerModes>,
+    ram: Arc<Vec<(u32, u32)>>,
     global: BTreeMap<u8, SegmentBank>,
     per_area: BTreeMap<u8, BTreeMap<u8, SegmentBank>>,
 }
@@ -135,6 +138,9 @@ impl SegmentBanks {
         } else {
             banks.load_raw(rom, 0x02, seg02.rom_start, seg02.rom_end, None)?;
         }
+        if region == RomRegion::NorthAmerica {
+            banks.load_ram(rom);
+        }
         Ok(banks)
     }
 
@@ -149,6 +155,7 @@ impl SegmentBanks {
             format,
             engine: Vec::new(),
             materials: MaterialTables::default(),
+            is_uncompressed: false,
         }));
     }
 
@@ -259,6 +266,35 @@ impl SegmentBanks {
         Ok(())
     }
 
+    /// Hacks copy display lists and scripts to fixed addresses when the game starts.
+    fn load_ram(&mut self, rom: &[u8]) {
+        let loads = find_ram_loads(rom);
+        let offset = |ram: u32| split_segmented(ram).1 as usize;
+        let len = |l: &EngineSegment| (l.rom.1 - l.rom.0) as usize;
+        let Some(end) = loads.iter().map(|l| offset(l.ram) + len(l)).max() else {
+            return;
+        };
+        let mut data = vec![0; end];
+        for load in &loads {
+            data[offset(load.ram)..][..len(load)]
+                .copy_from_slice(&rom[load.rom.0 as usize..load.rom.1 as usize]);
+        }
+        let bank = SegmentBank {
+            rom_start: 0,
+            is_compressed: true,
+            data: Arc::new(data),
+        };
+        self.insert(NULL_SEGMENT, bank.clone(), None);
+        self.insert(ENGINE_SEGMENT, bank, None);
+        let range = |l: &EngineSegment| (offset(l.ram) as u32, (offset(l.ram) + len(l)) as u32);
+        self.ram = Arc::new(loads.iter().map(range).collect());
+    }
+
+    /// Segment 0x00 is the RAM: a pointer there is null unless something was copied to its address.
+    pub(crate) fn is_mapped_ram(&self, segment: u8, offset: u32) -> bool {
+        segment != NULL_SEGMENT || self.ram.iter().any(|r| (r.0..r.1).contains(&offset))
+    }
+
     pub fn load_raw(
         &mut self,
         rom: &[u8],
@@ -294,11 +330,22 @@ impl SegmentBanks {
             return Ok(());
         }
         let Some(compressor) = find_compressor(&rom[from..]) else {
-            return if start < end {
-                self.dialect().unknown_compression(segment, start)
-            } else {
-                Ok(())
-            };
+            if start == end || self.decomp.is_none() {
+                return Ok(());
+            }
+            if let Some(data) = decode_headerless_deflate(&rom[from..to]) {
+                let bank = SegmentBank {
+                    rom_start: 0,
+                    is_compressed: true,
+                    data: Arc::new(data),
+                };
+                self.insert(segment, bank, None);
+                return Ok(());
+            }
+            if self.decomp.as_ref().is_some_and(|d| d.is_uncompressed) {
+                return self.load_raw(rom, segment, start, to as u32, None);
+            }
+            return self.dialect().unknown_compression(segment, start);
         };
         let block = &rom[from..to];
         let data = Arc::new(compressor.decode(block)?);
@@ -324,7 +371,7 @@ impl SegmentBanks {
 
     pub fn clear_level(&mut self) {
         self.global
-            .retain(|seg, _| matches!(*seg, 0x02 | 0x15 | ENGINE_SEGMENT));
+            .retain(|seg, _| matches!(*seg, NULL_SEGMENT | 0x02 | 0x15 | ENGINE_SEGMENT));
         self.per_area.clear();
         self.level_context = LevelContext::default();
     }

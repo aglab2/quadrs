@@ -120,3 +120,21 @@ fn level_and_area_are_selected_through_the_ui() {
     assert_eq!(h.state.error, None);
     check(&mut h, 0x0C, 2);
 }
+
+#[test]
+fn unreadable_startup_scripts_are_reported() {
+    let Some(rom) = fixture() else { return };
+    let mut data = std::fs::read(&rom).unwrap();
+    let script = 0x2A_622C;
+    let start = u32::from_be_bytes(data[script..script + 4].try_into().unwrap()) as usize;
+    data[start..start + 0x10].fill(0);
+    let path = std::env::temp_dir().join(format!("quad64-startup-{}.z64", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+    let mut state = AppState::new();
+    let is_open = state.open_rom(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert!(is_open);
+    assert!(state.service.levels().is_empty());
+    let error = state.error.unwrap();
+    assert!(error.starts_with("No levels in "), "{error}");
+}

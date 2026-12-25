@@ -1,8 +1,11 @@
-use super::{Compressor, check_decoded_size, header_words};
-use miniz_oxide::inflate::decompress_to_vec_with_limit;
+use super::{Compressor, MAX_DECODED_SIZE, check_decoded_size, header_words};
+use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
+use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_with_limit};
 use quad64_core::{Quad64CoreError, Result};
 
 const HEADER_SIZE: usize = 0x10;
+const MAX_PADDING: usize = 0x40;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Deflate;
@@ -47,6 +50,29 @@ pub fn decode_deflate(data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Without a header only the end tells that this is a stream: it must come right before the end of the block.
+pub fn decode_headerless_deflate(block: &[u8]) -> Option<Vec<u8>> {
+    let mut state = DecompressorOxide::new();
+    let mut out = vec![0; block.len() * 4];
+    let (mut read, mut written) = (0, 0);
+    loop {
+        let rest = &block[read..];
+        let flags = TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+        let (status, used, added) = decompress(&mut state, rest, &mut out, written, flags);
+        read += used;
+        written += added;
+        match status {
+            TINFLStatus::Done => break,
+            TINFLStatus::HasMoreOutput if out.len() < MAX_DECODED_SIZE => {
+                out.resize(out.len() * 2, 0);
+            }
+            _ => return None,
+        }
+    }
+    out.truncate(written);
+    (block.len() > MAX_PADDING && block.len() - read <= MAX_PADDING).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +94,18 @@ mod tests {
         let mut packed = block(text);
         packed.extend([0xFF; 7]);
         assert_eq!(decode_deflate(&packed).unwrap(), text);
+    }
+
+    #[test]
+    fn streams_without_header_fill_their_block() {
+        let text: Vec<u8> = (0..4000u32).map(|i| ((i * i) >> 5) as u8).collect();
+        let mut packed = compress_to_vec(&text, 9);
+        packed.extend([0; 12]);
+        assert_eq!(decode_headerless_deflate(&packed).unwrap(), text);
+        assert!(decode_headerless_deflate(&packed[..packed.len() - 13]).is_none());
+        packed.extend([0; MAX_PADDING]);
+        assert!(decode_headerless_deflate(&packed).is_none());
+        assert!(decode_headerless_deflate(&[]).is_none());
     }
 
     #[test]

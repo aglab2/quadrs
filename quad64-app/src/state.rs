@@ -140,7 +140,11 @@ impl AppState {
                 );
                 self.load_user_combos();
                 self.remember_rom();
-                if self.load_level(STARTUP_LEVEL) {
+                let session = self.service.session();
+                let startup_error = session.and_then(|s| s.startup_error()).map(String::from);
+                if let Some(e) = startup_error {
+                    self.fail(format!("No levels in {}: {e}", path.display()));
+                } else if self.load_level(STARTUP_LEVEL) {
                     self.status = loaded;
                 }
                 true

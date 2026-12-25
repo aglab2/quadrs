@@ -186,6 +186,9 @@ fn inspect(s: &mut RomSession, areas: bool, out: &mut dyn Write) -> CliResult<()
     writeln!(out, "crc1:          {:08X}", m.crc1)?;
     writeln!(out, "crc2:          {:08X}", m.crc2)?;
     writeln!(out, "size:          {} (0x{:X})", m.size, m.size)?;
+    if let Some(e) = s.startup_error() {
+        writeln!(out, "error:         {e}")?;
+    }
     writeln!(out, "levels:")?;
     for info in s.list_levels().to_vec() {
         if !areas {

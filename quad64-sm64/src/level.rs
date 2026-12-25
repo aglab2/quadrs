@@ -9,7 +9,7 @@ use crate::segments::{SegmentBanks, split_segmented};
 use crate::service::load_startup_script;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MACRO_PRESET_COUNT: usize = 366;
 pub const MACRO_PRESET_FIRST_ID: u16 = 0x1F;
@@ -22,6 +22,38 @@ const COLLISION_TRIANGLES_END: u16 = 0x0041;
 const COLLISION_END: u16 = 0x0042;
 const COLLISION_SPECIAL_OBJECTS: u16 = 0x0043;
 const COLLISION_WATER_BOXES: u16 = 0x0044;
+const COLLISION_GROUP: GroupLayout = GroupLayout {
+    kind_size: 2,
+    header: 4,
+};
+const TAGGED_COLLISION_GROUP: GroupLayout = GroupLayout {
+    kind_size: 2,
+    header: 10,
+};
+const WIDE_COLLISION_GROUP: GroupLayout = GroupLayout {
+    kind_size: 4,
+    header: 6,
+};
+const MAX_COLLISION_STEPS: usize = 0x1_0000;
+
+/// A group of triangles starts with its type and ends its header with their count.
+#[derive(Debug, Clone, Copy)]
+struct GroupLayout {
+    kind_size: usize,
+    header: usize,
+}
+
+impl GroupLayout {
+    /// The upper bits of a 32-bit type are properties of the surface.
+    fn kind(self, data: &[u8], at: usize) -> Result<u16> {
+        if self.kind_size == 2 {
+            return be16_at(data, at);
+        }
+        let low = be16_at(data, at + 2)?;
+        let is_command = be16_at(data, at)? == 0 && low == COLLISION_TRIANGLES_END;
+        Ok(if is_command { low } else { low & 0xFF })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetTables {
@@ -469,23 +501,106 @@ pub(crate) fn decomp_collision_surfaces(
     ) {
         (Ok(standard), Some(_)) if plausible(&standard) => Ok(standard),
         (_, Some(forced)) => Ok(forced),
-        (standard, None) => standard,
+        (Ok(standard), None) if plausible(&standard) => Ok(standard),
+        (standard, None) => {
+            let tagged = || {
+                collision_groups(data, start, TAGGED_COLLISION_GROUP, |_| 8)
+                    .ok()
+                    .filter(plausible)
+            };
+            renumbered_collision_surfaces(data, start, vertex_count, COLLISION_GROUP)
+                .or_else(tagged)
+                .map_or(standard, Ok)
+        }
     }
+}
+
+/// Hacks that renumber the surface types have a force in the triangles of other types. The type of a group
+/// decides the size of its triangles, so only some sizes lead from group to group up to the end.
+fn renumbered_collision_surfaces(
+    data: &[u8],
+    start: usize,
+    vertex_count: usize,
+    layout: GroupLayout,
+) -> Option<(Vec<CollisionTriangles>, usize)> {
+    let mut lengths = BTreeMap::new();
+    let mut budget = MAX_COLLISION_STEPS;
+    if !find_triangle_lengths(data, start, vertex_count, layout, &mut lengths, &mut budget) {
+        return None;
+    }
+    let length = |kind| lengths.get(&kind).copied().unwrap_or(6);
+    collision_groups(data, start, layout, length).ok()
+}
+
+fn find_triangle_lengths(
+    data: &[u8],
+    at: usize,
+    vertex_count: usize,
+    layout: GroupLayout,
+    lengths: &mut BTreeMap<u16, usize>,
+    budget: &mut usize,
+) -> bool {
+    let Some(left) = budget.checked_sub(1) else {
+        return false;
+    };
+    *budget = left;
+    let half = |at| be16_at(data, at).ok();
+    let Ok(kind) = layout.kind(data, at) else {
+        return false;
+    };
+    if kind == COLLISION_TRIANGLES_END {
+        return half(at + layout.kind_size * 2 - 2).is_some_and(|next| {
+            matches!(
+                next,
+                COLLISION_END | COLLISION_SPECIAL_OBJECTS | COLLISION_WATER_BOXES
+            )
+        });
+    }
+    let first = at + layout.header;
+    let Some(count) = half(first - 2) else {
+        return false;
+    };
+    let is_vertex = |at| half(at).is_some_and(|i| usize::from(i) < vertex_count);
+    let known = lengths.get(&kind).copied();
+    for length in [6, 8].into_iter().filter(|l| known.is_none_or(|k| k == *l)) {
+        let end = first + usize::from(count) * length;
+        let mut triangles = (first..end).step_by(length);
+        if count == 0 || !triangles.all(|t| (0..3).all(|i| is_vertex(t + i * 2))) {
+            continue;
+        }
+        lengths.insert(kind, length);
+        if find_triangle_lengths(data, end, vertex_count, layout, lengths, budget) {
+            return true;
+        }
+        if known.is_none() {
+            lengths.remove(&kind);
+        }
+    }
+    false
 }
 
 pub(crate) fn collision_surfaces(
     data: &[u8],
+    at: usize,
+    triangle_len: impl Fn(u16) -> usize,
+) -> Result<(Vec<CollisionTriangles>, usize)> {
+    collision_groups(data, at, COLLISION_GROUP, triangle_len)
+}
+
+fn collision_groups(
+    data: &[u8],
     mut at: usize,
+    layout: GroupLayout,
     triangle_len: impl Fn(u16) -> usize,
 ) -> Result<(Vec<CollisionTriangles>, usize)> {
     let mut surfaces = Vec::new();
     loop {
-        let kind = be16_at(data, at)?;
+        let kind = layout.kind(data, at)?;
         if kind == COLLISION_TRIANGLES_END {
-            return Ok((surfaces, at + 2));
+            return Ok((surfaces, at + layout.kind_size));
         }
-        let count = be16_at(data, at + 2)? as usize;
-        at += 4;
+        let count = be16_at(data, at + layout.header - 2)? as usize;
+        at += layout.header;
         let mut indices = Vec::with_capacity(count);
         for _ in 0..count {
             let raw = slice(data, at, 6)?;
@@ -654,6 +769,11 @@ impl Builder<'_> {
             .ok_or(Quad64CoreError::UnmappedSegment { segment })?
             .clone();
         let mut off_u = off as usize;
+        let is_wide = v.banks.decomp().is_some()
+            && be16_at(&data, off_u)? == 0
+            && be16_at(&data, off_u + 2)? == COLLISION_START;
+        let command_padding = if is_wide { 2 } else { 0 };
+        off_u += command_padding;
         if be16_at(&data, off_u)? != COLLISION_START {
             return Ok(());
         }
@@ -668,11 +788,18 @@ impl Builder<'_> {
         }
         let has_special_objects = self.tables.special_table.is_some();
         let dialect = v.banks.dialect();
-        let (surfaces, end) = dialect.collision_surfaces(&data, off_u, num_verts)?;
+        let (surfaces, end) = if is_wide {
+            let layout = WIDE_COLLISION_GROUP;
+            renumbered_collision_surfaces(&data, off_u, num_verts, layout)
+                .map_or_else(|| collision_groups(&data, off_u, layout, |_| 6), Ok)?
+        } else {
+            dialect.collision_surfaces(&data, off_u, num_verts)?
+        };
         map.surfaces.extend(surfaces);
         self.current(v.seg_address)?.collision = map;
         off_u = end;
         loop {
+            off_u += command_padding;
             match be16_at(&data, off_u)? {
                 COLLISION_END => break,
                 COLLISION_TRIANGLES_END => off_u += 2,
@@ -1005,5 +1132,31 @@ mod tests {
         let mut banks = SegmentBanks::for_rom_bytes(&rom, RomRegion::Europe).unwrap();
         let level = parse_level_from(&rom, tables, &mut banks, 9).unwrap();
         assert!(level.areas[0].special_objects.is_empty());
+    }
+
+    #[test]
+    fn collision_of_hacks_with_other_surface_formats() {
+        let kinds = |found: Option<(Vec<CollisionTriangles>, usize)>| {
+            let (surfaces, end) = found.unwrap();
+            let surfaces: Vec<_> = surfaces.iter().map(|s| (s.kind, s.indices.len())).collect();
+            (surfaces, end)
+        };
+        let renumbered = hex("0030 0002 0000 0001 0002 0014 0003 0004 0005 0028
+             0001 0001 0006 0007 0008 0041 0042");
+        let found = decomp_collision_surfaces(&renumbered, 0, 9).ok();
+        assert_eq!(kinds(found), (vec![(0x30, 2), (1, 1)], 0x20));
+
+        let tagged = hex("0076 0000 0001 0001 0001 0000 0001 0002 0FCE
+             0000 0002 0003 0006 0001 0003 0004 0005 0002 0041 0042");
+        let found = decomp_collision_surfaces(&tagged, 0, 9).ok();
+        assert_eq!(kinds(found), (vec![(0x76, 1), (0, 1)], 0x26));
+
+        let wide = hex(
+            "6000 8015 0001 0000 0001 0002 0000 000E 0001 0003 0004 0005 1234
+             0000 0041 0000 0042",
+        );
+        let found = renumbered_collision_surfaces(&wide, 0, 9, WIDE_COLLISION_GROUP);
+        assert_eq!(kinds(found), (vec![(0x15, 1), (0x0E, 1)], 0x1E));
+        assert!(renumbered_collision_surfaces(&wide, 0, 5, WIDE_COLLISION_GROUP).is_none());
     }
 }
