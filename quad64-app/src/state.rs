@@ -22,6 +22,7 @@ pub struct AppState {
     pub quit_requested: bool,
     pub file_dialog: FileDialog,
     pub rom_info_open: bool,
+    pub controls_open: bool,
     pub error: Option<String>,
     pub selection: Selection,
     pub browser: Browser,
@@ -411,6 +412,7 @@ impl AppState {
                 self.export = self.service.is_loaded().then(ExportOptions::default);
             }
             MenuAction::ShowCoins => self.coins.open = self.service.is_loaded(),
+            MenuAction::ShowControls => self.controls_open = true,
             MenuAction::ShowRomInfo => self.rom_info_open = self.service.is_loaded(),
             MenuAction::CloseRom => {
                 self.service.close();

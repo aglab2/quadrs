@@ -14,6 +14,7 @@ pub enum MenuAction {
     CloseRom,
     RenameCombo,
     ShowSettings,
+    ShowControls,
     Quit,
 }
 
@@ -26,7 +27,7 @@ pub fn file_menu(ui: &mut egui::Ui, rom_loaded: bool) -> Option<MenuAction> {
                 action = Some(value);
             }
         };
-        item(ui, true, "Load ROM", "", MenuAction::OpenRom);
+        item(ui, true, "Load ROM", "Ctrl+O", MenuAction::OpenRom);
         item(ui, rom_loaded, "Save ROM", "Ctrl+S", MenuAction::SaveRom);
         item(ui, rom_loaded, "Save ROM as...", "", MenuAction::SaveRomAs);
         item(ui, rom_loaded, "Launch ROM", "", MenuAction::LaunchRom);
@@ -35,6 +36,7 @@ pub fn file_menu(ui: &mut egui::Ui, rom_loaded: bool) -> Option<MenuAction> {
         item(ui, rom_loaded, "Coin Counter", "", MenuAction::ShowCoins);
         item(ui, rom_loaded, "ROM Info", "", MenuAction::ShowRomInfo);
         item(ui, true, "Settings", "", MenuAction::ShowSettings);
+        item(ui, true, "Controls", "", MenuAction::ShowControls);
         ui.separator();
         item(ui, rom_loaded, "Close ROM", "", MenuAction::CloseRom);
         item(ui, true, "Exit", "", MenuAction::Quit);

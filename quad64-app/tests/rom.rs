@@ -4,7 +4,9 @@ mod common;
 mod golden;
 
 use common::{Harness, fixture};
+use eframe::egui;
 use golden::{id, records, text};
+use quad64_app::controls::CONTROLS;
 use quad64_app::{AppState, AreaSummary, MenuAction};
 use quad64_sm64::{RomFormat, RomRegion};
 use serde_json::Value;
@@ -137,4 +139,28 @@ fn unreadable_startup_scripts_are_reported() {
     assert!(state.service.levels().is_empty());
     let error = state.error.unwrap();
     assert!(error.starts_with("No levels in "), "{error}");
+}
+
+#[test]
+fn the_controls_are_listed_without_a_rom() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1280.0, 800.0);
+    assert!(!h.shows("Shift+drag"));
+    h.click("File");
+    h.click("Controls");
+    assert!(h.state.controls_open);
+    h.visible();
+    let visible = h.visible();
+    for (keys, effect) in CONTROLS.iter().flat_map(|group| group.rows) {
+        for text in [keys, effect] {
+            let shown = visible.iter().find(|(t, _)| t == text);
+            let at = shown.unwrap_or_else(|| panic!("{text:?} is not shown")).1;
+            assert!(at.y > 0.0 && at.y < 780.0, "{text:?} at {at}");
+        }
+    }
+    h.state.controls_open = false;
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    assert!(!h.shows("Shift+drag"));
 }
