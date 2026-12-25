@@ -51,6 +51,8 @@ pub enum ServiceError {
     Core(#[from] Quad64CoreError),
     #[error("The file could not be read or written: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Level 0x{0:02X} could not be exported: {1}")]
+    Export(u16, Box<ServiceError>),
     #[error("No level is loaded")]
     NoLevelLoaded,
     #[error("Level 0x{0:02X} has no area 0x{1:02X}")]
@@ -518,6 +520,69 @@ pub struct LoadedLevel {
 }
 
 impl LoadedLevel {
+    pub fn objects(&self, area_id: u8) -> ServiceResult<Vec<ObjectEntry>> {
+        let area = self
+            .area(area_id)
+            .ok_or(ServiceError::UnknownArea(self.level_id(), area_id))?;
+        let entry = |kind, index, object| ObjectEntry {
+            id: ObjectRef {
+                area_id,
+                kind,
+                index,
+            },
+            object,
+        };
+        let regular = area
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| entry(ObjectKind::Regular, i, LevelObject::Regular(*o)));
+        let macros = area
+            .macro_objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| entry(ObjectKind::Macro, i, LevelObject::Macro(*o)));
+        let specials = area
+            .special_objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| entry(ObjectKind::Special, i, LevelObject::Special(*o)));
+        Ok(regular.chain(macros).chain(specials).collect())
+    }
+
+    pub fn warps_in(&self, area_id: u8) -> ServiceResult<Vec<WarpEntry>> {
+        if !self.has_area(area_id) {
+            return Err(ServiceError::UnknownArea(self.level_id(), area_id));
+        }
+        let Some(a) = self.warps.iter().find(|w| w.area_id == area_id) else {
+            return Ok(Vec::new());
+        };
+        let entry = |kind, index, warp| WarpEntry {
+            id: WarpRef {
+                area_id,
+                kind,
+                index,
+            },
+            warp,
+        };
+        let normal = a
+            .warps
+            .iter()
+            .enumerate()
+            .map(|(i, w)| entry(WarpKind::Normal, i, LevelWarp::Normal(*w)));
+        let painting = a
+            .painting_warps
+            .iter()
+            .enumerate()
+            .map(|(i, w)| entry(WarpKind::Painting, i, LevelWarp::Painting(*w)));
+        let instant = a
+            .instant_warps
+            .iter()
+            .enumerate()
+            .map(|(i, w)| entry(WarpKind::Instant, i, LevelWarp::Instant(*w)));
+        Ok(normal.chain(painting).chain(instant).collect())
+    }
+
     pub fn level_id(&self) -> u16 {
         self.level.level_id
     }
@@ -690,13 +755,16 @@ impl RomSession {
     }
 
     pub fn object_name(&self, data: &ObjectData) -> ServiceResult<String> {
-        let combo = self
-            .level()?
-            .find_combo(&self.object_combos, data.model_id, data.behavior);
-        Ok(combo.map_or_else(
-            || self.name_without_combo(data.model_id, data.behavior),
-            |c| c.name.clone(),
-        ))
+        Ok(self.name_in(self.level()?, data))
+    }
+
+    pub(crate) fn name_in(&self, loaded: &LoadedLevel, data: &ObjectData) -> String {
+        loaded
+            .find_combo(&self.object_combos, data.model_id, data.behavior)
+            .map_or_else(
+                || self.name_without_combo(data.model_id, data.behavior),
+                |c| c.name.clone(),
+            )
     }
 
     pub(crate) fn name_without_combo(&self, model_id: u16, behavior: u32) -> String {
@@ -772,7 +840,7 @@ impl RomSession {
         Ok(self.level.insert(loaded))
     }
 
-    fn parse_level(&self, level_id: u16) -> ServiceResult<LoadedLevel> {
+    pub(crate) fn parse_level(&self, level_id: u16) -> ServiceResult<LoadedLevel> {
         let rom = self.buffer.data();
         let tables = self.base_banks.preset_tables(self.region);
         let mut banks = self.base_banks.clone();
@@ -816,34 +884,7 @@ impl RomSession {
     }
 
     pub fn list_objects(&self, area_id: u8) -> ServiceResult<Vec<ObjectEntry>> {
-        let loaded = self.level()?;
-        let area = loaded
-            .area(area_id)
-            .ok_or(ServiceError::UnknownArea(loaded.level_id(), area_id))?;
-        let entry = |kind, index, object| ObjectEntry {
-            id: ObjectRef {
-                area_id,
-                kind,
-                index,
-            },
-            object,
-        };
-        let regular = area
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(i, o)| entry(ObjectKind::Regular, i, LevelObject::Regular(*o)));
-        let macros = area
-            .macro_objects
-            .iter()
-            .enumerate()
-            .map(|(i, o)| entry(ObjectKind::Macro, i, LevelObject::Macro(*o)));
-        let specials = area
-            .special_objects
-            .iter()
-            .enumerate()
-            .map(|(i, o)| entry(ObjectKind::Special, i, LevelObject::Special(*o)));
-        Ok(regular.chain(macros).chain(specials).collect())
+        self.level()?.objects(area_id)
     }
 
     pub fn is_in_act(&self, object: &LevelObject, act: u8) -> bool {
@@ -922,37 +963,7 @@ impl RomSession {
     }
 
     pub fn list_warps(&self, area_id: u8) -> ServiceResult<Vec<WarpEntry>> {
-        let loaded = self.level()?;
-        if !loaded.has_area(area_id) {
-            return Err(ServiceError::UnknownArea(loaded.level_id(), area_id));
-        }
-        let Some(a) = loaded.warps.iter().find(|w| w.area_id == area_id) else {
-            return Ok(Vec::new());
-        };
-        let entry = |kind, index, warp| WarpEntry {
-            id: WarpRef {
-                area_id,
-                kind,
-                index,
-            },
-            warp,
-        };
-        let normal = a
-            .warps
-            .iter()
-            .enumerate()
-            .map(|(i, w)| entry(WarpKind::Normal, i, LevelWarp::Normal(*w)));
-        let painting = a
-            .painting_warps
-            .iter()
-            .enumerate()
-            .map(|(i, w)| entry(WarpKind::Painting, i, LevelWarp::Painting(*w)));
-        let instant = a
-            .instant_warps
-            .iter()
-            .enumerate()
-            .map(|(i, w)| entry(WarpKind::Instant, i, LevelWarp::Instant(*w)));
-        Ok(normal.chain(painting).chain(instant).collect())
+        self.level()?.warps_in(area_id)
     }
 
     pub fn warp(&self, id: WarpRef) -> ServiceResult<LevelWarp> {
@@ -1196,6 +1207,7 @@ mod tests {
             ServiceError::NoBackground(1),
             ServiceError::ScriptNotFound("Fast3D".into()),
             ServiceError::NoSkyFunction,
+            ServiceError::Export(9, Box::new(ServiceError::NoAreas(9))),
         ]);
         errors
     }
@@ -1228,6 +1240,7 @@ mod tests {
             ServiceError::NoBackground(_) => 21,
             ServiceError::ScriptNotFound(_) => 22,
             ServiceError::NoSkyFunction => 23,
+            ServiceError::Export(..) => 24,
         }
     }
 
@@ -1235,7 +1248,7 @@ mod tests {
     fn every_error_has_a_readable_message() {
         let errors = sample_errors();
         let order: Vec<usize> = errors.iter().map(variant).collect();
-        assert_eq!(order, (0..24).collect::<Vec<_>>());
+        assert_eq!(order, (0..25).collect::<Vec<_>>());
         for e in &errors {
             let message = e.to_string();
             assert!(message.len() > 15, "{message:?}");

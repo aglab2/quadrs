@@ -10,7 +10,7 @@ use crate::service::RomService;
 use crate::settings::{SETTINGS_FILE, Settings};
 use crate::textures::TextureEditor;
 use crate::viewer::{CameraMode, ViewportState};
-use quad64_sm64::{RomFormat, RomKind, STARTUP_LEVEL, object_combos_file_name};
+use quad64_sm64::{ExportOptions, RomFormat, RomKind, STARTUP_LEVEL, object_combos_file_name};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -30,6 +30,7 @@ pub struct AppState {
     pub unsaved: Option<MenuAction>,
     pub after_save: Option<MenuAction>,
     pub save_as_open: bool,
+    pub export: Option<ExportOptions>,
     pub settings: Settings,
     pub settings_draft: Option<Settings>,
     pub config_dir: Option<PathBuf>,
@@ -304,6 +305,40 @@ impl AppState {
         self.request_file(FileRequest::SaveRom(format));
     }
 
+    pub fn start_export(&mut self, options: ExportOptions) {
+        self.export = None;
+        self.request_file(FileRequest::ExportJson(options));
+    }
+
+    pub fn export_json<P: AsRef<Path>>(&mut self, path: P, options: ExportOptions) -> bool {
+        let Some(session) = self.service.session() else {
+            return false;
+        };
+        let path = path.as_ref();
+        match session.export_json_to(path, &options) {
+            Ok(()) => {
+                self.status = format!("Exported {}", path.display());
+                true
+            }
+            Err(e) => {
+                self.fail(format!("Failed to export {}: {e}", path.display()));
+                false
+            }
+        }
+    }
+
+    pub fn export_name(&self, options: &ExportOptions) -> String {
+        let path = self.rom_path();
+        let rom = path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or_else(|| "rom".into(), |s| s.to_string_lossy().into_owned());
+        match self.service.current_level_id() {
+            Some(level) if !options.whole_rom => format!("{rom}_{level:02X}.json"),
+            _ => format!("{rom}.json"),
+        }
+    }
+
     pub fn rename_combo(&mut self, name: &str) -> bool {
         let Some((_, object)) = self.primary_object() else {
             return false;
@@ -366,11 +401,15 @@ impl AppState {
                 self.load_level(level_id);
             }
             MenuAction::LoadArea(area_id) => self.load_area(area_id),
+            MenuAction::ShowExport => {
+                self.export = self.service.is_loaded().then(ExportOptions::default);
+            }
             MenuAction::ShowRomInfo => self.rom_info_open = self.service.is_loaded(),
             MenuAction::CloseRom => {
                 self.service.close();
                 self.reset_editing();
                 self.rom_info_open = false;
+                self.export = None;
                 self.status = "No ROM loaded".into();
             }
             MenuAction::RenameCombo => {

@@ -8,6 +8,7 @@ pub enum MenuAction {
     LaunchRom,
     LoadLevel(u16),
     LoadArea(u8),
+    ShowExport,
     ShowRomInfo,
     CloseRom,
     RenameCombo,
@@ -29,6 +30,7 @@ pub fn file_menu(ui: &mut egui::Ui, rom_loaded: bool) -> Option<MenuAction> {
         item(ui, rom_loaded, "Save ROM as...", "", MenuAction::SaveRomAs);
         item(ui, rom_loaded, "Launch ROM", "", MenuAction::LaunchRom);
         ui.separator();
+        item(ui, rom_loaded, "Export JSON...", "", MenuAction::ShowExport);
         item(ui, rom_loaded, "ROM Info", "", MenuAction::ShowRomInfo);
         item(ui, true, "Settings", "", MenuAction::ShowSettings);
         ui.separator();

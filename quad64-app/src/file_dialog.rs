@@ -1,6 +1,6 @@
 use crate::state::AppState;
 use eframe::egui;
-use quad64_sm64::RomFormat;
+use quad64_sm64::{ExportOptions, RomFormat};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -57,6 +57,7 @@ pub enum FileRequest {
     OpenRom,
     SaveRom(SaveFormat),
     Emulator,
+    ExportJson(ExportOptions),
 }
 
 #[derive(Default)]
@@ -71,6 +72,7 @@ fn spawn(
     ctx: &egui::Context,
     request: FileRequest,
     current: Option<PathBuf>,
+    export_name: impl Fn(&ExportOptions) -> String,
 ) -> Receiver<Option<PathBuf>> {
     let (tx, rx) = channel();
     let mut dialog = rfd::AsyncFileDialog::new();
@@ -100,6 +102,13 @@ fn spawn(
                         .save_file(),
                 )
             }
+            FileRequest::ExportJson(options) => Box::pin(
+                dialog
+                    .set_title("Export JSON")
+                    .add_filter("JSON", &["json"])
+                    .set_file_name(export_name(&options))
+                    .save_file(),
+            ),
             FileRequest::Emulator => {
                 Box::pin(dialog.set_title("Select N64 emulator program").pick_file())
             }
@@ -124,6 +133,14 @@ pub fn finish(state: &mut AppState, request: FileRequest, path: PathBuf) {
         FileRequest::Emulator => {
             state.set_emulator(path);
         }
+        FileRequest::ExportJson(options) => {
+            let path = if path.extension().is_some() {
+                path
+            } else {
+                path.with_extension("json")
+            };
+            state.export_json(path, options);
+        }
     }
 }
 
@@ -136,7 +153,10 @@ pub fn poll(ctx: &egui::Context, state: &mut AppState) {
                 FileRequest::Emulator => state.settings.emulator.clone(),
                 _ => state.rom_path(),
             };
-            state.file_dialog = FileDialog::Pending(request, spawn(ctx, request, current));
+            state.file_dialog = FileDialog::Pending(
+                request,
+                spawn(ctx, request, current, |options| state.export_name(options)),
+            );
         }
         FileDialog::Pending(request, rx) => {
             let request = *request;

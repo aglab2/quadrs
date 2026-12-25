@@ -79,6 +79,40 @@ fn objects_are_listed_by_name_and_edited_in_the_property_panel() {
 }
 
 #[test]
+fn json_is_exported_from_the_file_menu() {
+    let Some(mut h) = loaded() else { return };
+    h.click("Tilting Bridge");
+    h.enter("X", "-1234");
+    h.click("File");
+    h.click("Export JSON...");
+    assert!(h.shows("1 Bob-omb Battlefield (0x09)"));
+    h.click("Warps");
+    h.click("Export");
+    assert_eq!(h.state.export, None);
+    let FileDialog::Requested(FileRequest::ExportJson(options)) = h.state.file_dialog else {
+        panic!()
+    };
+    assert!(options.objects && options.warps && !options.collision && !options.whole_rom);
+    h.state.file_dialog = FileDialog::Closed;
+    assert!(h.state.export_name(&options).ends_with("_09.json"));
+
+    let dir = temp_dir("export");
+    let path = dir.join("bob.json");
+    assert!(h.state.export_json(&path, options));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("\"09:01:regular\"").count(), 30);
+    assert_eq!(text.matches(" -1234, ").count(), 1);
+    assert!(text.contains("\"warps\": ["));
+    assert!(h.state.service.is_dirty());
+
+    let nowhere = dir.join("missing/bob.json");
+    assert!(!h.state.export_json(&nowhere, options));
+    assert!(h.state.error.is_some());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn combo_and_behavior_pickers_replace_the_object() {
     let Some(mut h) = loaded() else { return };
     h.click("Tilting Bridge");

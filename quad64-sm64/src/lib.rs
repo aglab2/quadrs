@@ -10,6 +10,7 @@ pub mod descriptions;
 pub mod dialect;
 pub mod dump_objects;
 pub mod editing;
+pub mod export;
 pub mod fast3d;
 pub mod geolayout;
 mod handlers;
@@ -59,6 +60,7 @@ pub use descriptions::{LevelScriptDescriber, describe_fast3d_command};
 pub use dialect::{Dialect, HackerSm64, Vanilla};
 pub use dump_objects::{DumpObject, DumpObjectSort, compare_names};
 pub use editing::PresetChoice;
+pub use export::ExportOptions;
 pub use fast3d::{
     DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd, Fast3DModel, Fast3DNode, Fast3DState,
     Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS, MAX_DISPLAY_LIST_DEPTH, Mesh, Microcode,

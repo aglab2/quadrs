@@ -4,7 +4,7 @@ use crate::cases::{
 };
 use crate::format::{Failure, Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
 use crate::levels::RETAIL_LEVELS;
-use crate::placement::object_kind;
+use quad64_sm64::export::object_kind;
 use quad64_sm64::{
     CollisionMap, InstantWarp, LevelObject, LevelWarp, ObjectData, ObjectKind, RomSession,
     RomWrite, ServiceError, ServiceResult,

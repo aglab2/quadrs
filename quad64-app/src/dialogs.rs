@@ -35,6 +35,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     settings(ctx, state);
     rename(ctx, state);
     save_as(ctx, state);
+    export(ctx, state);
     unsaved(ctx, state);
     error(ctx, state);
 }
@@ -106,6 +107,49 @@ fn save_as(ctx: &egui::Context, state: &mut AppState) {
     } else if cancel || modal.should_close() {
         state.save_as_open = false;
         state.after_save = None;
+    }
+}
+
+fn export(ctx: &egui::Context, state: &mut AppState) {
+    let Some(mut options) = state.export else {
+        return;
+    };
+    let level = state
+        .service
+        .current_level_id()
+        .map_or_else(String::new, |id| level_label(state.service.levels(), id));
+    let mut accept = false;
+    let mut cancel = false;
+    let modal = egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
+        ui.heading("Export JSON");
+        ui.weak("One record per line, to compare versions of a ROM with a diff tool");
+        ui.separator();
+        ui.radio_value(&mut options.whole_rom, false, level);
+        ui.radio_value(&mut options.whole_rom, true, "Whole ROM");
+        ui.separator();
+        ui.checkbox(&mut options.objects, "Objects");
+        ui.checkbox(&mut options.warps, "Warps");
+        ui.checkbox(&mut options.levels, "Levels");
+        ui.checkbox(&mut options.areas, "Areas");
+        ui.checkbox(&mut options.collision, "Collision")
+            .on_hover_text("A checksum per area, which tells that it changed but not where");
+        ui.checkbox(&mut options.models, "Models")
+            .on_hover_text("A checksum per model, which tells that it changed but not where");
+        ui.separator();
+        ui.checkbox(&mut options.addresses, "ROM addresses")
+            .on_hover_text("They change whenever data in front of them grows");
+        ui.horizontal(|ui| {
+            accept = ui
+                .add_enabled(!options.is_empty(), egui::Button::new("Export"))
+                .clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+    });
+    state.export = Some(options);
+    if accept {
+        state.start_export(options);
+    } else if cancel || modal.should_close() {
+        state.export = None;
     }
 }
 

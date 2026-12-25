@@ -3,6 +3,7 @@
 mod cases;
 mod dumps;
 mod edits;
+mod export;
 #[path = "../support/extended_rom.rs"]
 mod extended_rom;
 mod format;
