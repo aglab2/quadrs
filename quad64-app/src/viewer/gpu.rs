@@ -5,7 +5,7 @@ use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::util::DeviceExt;
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec3};
-use quad64_sm64::{CulledFace, TextureWrap, Translucency};
+use quad64_sm64::{CulledFace, TextureFilter, TextureWrap, Translucency};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -126,7 +126,7 @@ pub struct Renderer {
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
-    samplers: HashMap<[TextureWrap; 2], wgpu::Sampler>,
+    samplers: HashMap<([TextureWrap; 2], TextureFilter), wgpu::Sampler>,
     scene: Option<(u64, Vec<GpuModel>)>,
     walls: Option<(u64, Vec<GpuWalls>)>,
     target: Option<Target>,
@@ -137,6 +137,13 @@ fn address_mode(wrap: TextureWrap) -> wgpu::AddressMode {
         TextureWrap::Repeat => wgpu::AddressMode::Repeat,
         TextureWrap::ClampToEdge => wgpu::AddressMode::ClampToEdge,
         TextureWrap::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
+    }
+}
+
+fn filter_mode(filter: TextureFilter) -> wgpu::FilterMode {
+    match filter {
+        TextureFilter::Point => wgpu::FilterMode::Nearest,
+        TextureFilter::Linear => wgpu::FilterMode::Linear,
     }
 }
 
@@ -499,9 +506,11 @@ impl Renderer {
     ) -> (wgpu::TextureView, wgpu::Sampler) {
         let limit = device.limits().max_texture_dimension_2d;
         let texture = texture.filter(|t| t.width <= limit && t.height <= limit);
-        let (width, height, rgba, wrap) = texture
-            .map_or((1, 1, &[0xFF; 4][..], [TextureWrap::Repeat; 2]), |t| {
-                (t.width, t.height, &t.rgba[..], t.wrap)
+        let (width, height, rgba) =
+            texture.map_or((1, 1, &[0xFF; 4][..]), |t| (t.width, t.height, &t.rgba[..]));
+        let (wrap, filter) = texture
+            .map_or(([TextureWrap::Repeat; 2], TextureFilter::Linear), |t| {
+                (t.wrap, t.filter)
             });
         let gpu = device.create_texture_with_data(
             queue,
@@ -522,13 +531,13 @@ impl Renderer {
             wgpu::util::TextureDataOrder::LayerMajor,
             rgba,
         );
-        let sampler = self.samplers.entry(wrap).or_insert_with(|| {
+        let sampler = self.samplers.entry((wrap, filter)).or_insert_with(|| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("viewer surface"),
                 address_mode_u: address_mode(wrap[0]),
                 address_mode_v: address_mode(wrap[1]),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
+                mag_filter: filter_mode(filter),
+                min_filter: filter_mode(filter),
                 ..Default::default()
             })
         });

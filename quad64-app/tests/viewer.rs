@@ -14,7 +14,7 @@ use quad64_app::viewer::{
 use quad64_app::{ItemRef, MenuAction, Selection, Settings};
 use quad64_sm64::{
     AlphaMode, CombinedMaterial, Combiner, CulledFace, ObjectKind, ObjectRef, RomSession,
-    Translucency, WallFinder, WallKind,
+    TextureFilter, Translucency, WallFinder, WallKind,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -261,9 +261,18 @@ fn decomp_levels_render_like_the_retail_rom_in_the_original_viewer() {
     }
 }
 
-// The original draws every surface as an opaque texture multiplied by its shade.
-fn without_materials(mut scene: Scene) -> Scene {
+// The original draws every surface as an opaque texture multiplied by its shade, half a texel off.
+fn like_the_original(mut scene: Scene) -> Scene {
     for mesh in scene.models.iter_mut().flat_map(|m| &mut m.meshes) {
+        if let Some(texture) = &mut mesh.texture {
+            if texture.filter == TextureFilter::Linear {
+                let size = [texture.width, texture.height];
+                for vertex in &mut mesh.vertices {
+                    vertex.uv = [0, 1].map(|i| vertex.uv[i] - 0.5 / size[i] as f32);
+                }
+            }
+            texture.filter = TextureFilter::Linear;
+        }
         mesh.material = SceneMaterial::default();
         mesh.translucency = None;
         for vertex in &mut mesh.vertices {
@@ -407,7 +416,7 @@ fn compare_renders(rom: PathBuf) {
             scene.models[visual].triangle_count().to_string(),
             golden[&format!("tri:{key}")][0]
         );
-        let scene = Arc::new(without_materials(scene));
+        let scene = Arc::new(like_the_original(scene));
         for shot in shots(&session, level, area) {
             let view = projector(
                 &shot.camera,
@@ -455,6 +464,40 @@ fn compare_renders(rom: PathBuf) {
     }
     assert_eq!(compared, 18);
     assert!(worst.is_empty(), "{worst:#?}");
+}
+
+#[test]
+fn sky_made_of_tiles_has_no_seams() {
+    const SKY_LAYER: u8 = 6;
+    const SKY_TILE: [u32; 2] = [32, 64];
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../_testing/EFTJDE.z64");
+    if !std::path::Path::new(path).exists() {
+        eprintln!("skipping: no {path}");
+        return;
+    }
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(0x09).unwrap();
+    let level = session.level().unwrap();
+    let scene = Scene::from_level(level);
+    let model = &scene.models[scene.areas[&1].visual.unwrap()];
+    let meshes = &level.area_model(1).unwrap().model.meshes;
+    let sky: Vec<_> = model
+        .meshes
+        .iter()
+        .zip(meshes)
+        .filter(|(_, m)| {
+            m.triangle_layers[0] == SKY_LAYER && [m.texture.width, m.texture.height] == SKY_TILE
+        })
+        .map(|(mesh, _)| mesh)
+        .collect();
+    assert_eq!(sky.len(), 16);
+    for mesh in sky {
+        let columns = mesh.vertices.iter().map(|v| v.uv[0] * SKY_TILE[0] as f32);
+        let rows = mesh.vertices.iter().map(|v| v.uv[1] * SKY_TILE[1] as f32);
+        assert_eq!(columns.clone().fold(f32::MAX, f32::min), 0.5);
+        assert_eq!(columns.fold(f32::MIN, f32::max), 31.5);
+        assert!(rows.into_iter().all(|row| (0.5..=63.5).contains(&row)));
+    }
 }
 
 #[test]

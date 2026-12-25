@@ -1,8 +1,8 @@
 # Handoff: display list rendering
 
-State on 2026-12-25, after tickets 46 (color combiners), 47 (translucent surfaces), 48 (TMEM), 49 (layer order), 50 (legacy combiners), 51 (areas without collision), 52 (masks) and 53 (opaque layers). All are committed and in `tickets/rust-rewrite/issues/completed/`. No ticket is in progress.
+State on 2026-12-25, after tickets 46 (color combiners), 47 (translucent surfaces), 48 (TMEM), 49 (layer order), 50 (legacy combiners), 51 (areas without collision), 52 (masks), 53 (opaque layers) and 54 (half texel). All are committed and in `tickets/rust-rewrite/issues/completed/`. No ticket is in progress.
 
-At the commit of ticket 53 all workspace tests passed, `rom_verify` gave 72 passed and 0 failed, and clippy had no warnings. The app itself was not opened.
+At the commit of ticket 54 all workspace tests passed, `rom_verify` gave 72 passed and 0 failed, and clippy had no warnings. The app itself was not opened.
 
 ## Decided with the user on 2026-12-25
 
@@ -50,7 +50,8 @@ Before and after pictures were compared for 11 views in 7 ROMs only. LDD, GreenS
 - The whole material is reset for every model. In the game it carries over.
 - Display lists run layer by layer, but `display_lists` keeps the order of the layout. All branches of a switch are run, so one can still leak into the next within a layer.
 - `ModelTexture::is_partial` means the texture is not stored in one piece in the ROM, so the editor cannot replace it.
-- `viewer` removes materials before it compares pictures with the original, which ignores combiners and translucency.
+- `viewer` removes materials before it compares pictures with the original, which ignores combiners and translucency. It also takes back the half texel, which the original lacks.
+- Filtered textures are moved by half a texel in `scene.rs`, not in `Mesh::tex_coords`, which stay as in the ROM. Point sampled ones are not moved.
 
 ## Known gaps
 
@@ -75,7 +76,7 @@ Texture editor:
 
 ## Practical notes
 
-- `orig` is not in this checkout, so tickets 46 to 53 were not cross-referenced with its source, only with its recorded pictures.
+- `orig` is not in this checkout, so tickets 46 to 54 were not cross-referenced with its source, only with its recorded pictures.
 - ROMs of hacks are in `_testing/`. Tests that need a missing one skip it.
 - After `QUAD64_BLESS=1`, mesh ids in `us.json` shift when meshes are added. Match meshes by texture and size, not by id, to review the diff.
 - Do not build a second worktree of this repo into the same `target`: cargo then links the library of the other one. Touch the sources if it happened.

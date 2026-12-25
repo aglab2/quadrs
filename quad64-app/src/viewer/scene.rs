@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use quad64_sm64::{
     AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, LoadedLevel, Mesh, ModelSource,
-    ModelTexture, TextureWrap, Translucency,
+    ModelTexture, TextureFilter, TextureWrap, Translucency,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +23,7 @@ pub struct SceneTexture {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub wrap: [TextureWrap; 2],
+    pub filter: TextureFilter,
 }
 
 #[repr(C)]
@@ -128,6 +129,14 @@ fn shown_size(t: &ModelTexture) -> [u32; 2] {
     ]
 }
 
+// Filtered textures have the centers of their texels at whole coordinates on the console, but at halves on the GPU.
+fn center_offset(t: &ModelTexture) -> f32 {
+    match t.filter {
+        TextureFilter::Point => 0.0,
+        TextureFilter::Linear => 0.5,
+    }
+}
+
 fn texture(t: &ModelTexture) -> Option<SceneTexture> {
     let expected = t.width as usize * t.height as usize * 4;
     if expected == 0 || t.rgba.len() != expected {
@@ -159,6 +168,7 @@ fn texture(t: &ModelTexture) -> Option<SceneTexture> {
         height,
         rgba,
         wrap: [t.wrap_s, t.wrap_t],
+        filter: t.filter,
     })
 }
 
@@ -167,13 +177,18 @@ impl SceneMesh {
         let shown = shown_size(&mesh.texture);
         let stored = [mesh.texture.width, mesh.texture.height];
         let uv_scale = [0, 1].map(|i| stored[i] as f32 / shown[i].max(1) as f32);
+        let center = center_offset(&mesh.texture);
+        let uv_offset = shown.map(|size| center / size.max(1) as f32);
         let second_uv = mesh
             .second_texture
             .as_ref()
             .map_or([1.0, 1.0, 0.0, 0.0], |second| {
                 let second_shown = shown_size(&second.texture).map(|size| size.max(1) as f32);
                 let scale = [0, 1].map(|i| shown[i] as f32 / second_shown[i] * second.scale[i]);
-                let offset = [0, 1].map(|i| second.offset[i] / second_shown[i]);
+                let second_center = center_offset(&second.texture);
+                let offset = [0, 1].map(|i| {
+                    (second.offset[i] + second_center - center * second.scale[i]) / second_shown[i]
+                });
                 [scale[0], scale[1], offset[0], offset[1]]
             });
         let vertices = mesh
@@ -183,7 +198,7 @@ impl SceneMesh {
             .zip(&mesh.colors)
             .map(|((position, uv), color)| Vertex {
                 position: *position,
-                uv: [uv[0] * uv_scale[0], uv[1] * uv_scale[1]],
+                uv: [0, 1].map(|i| uv[i] * uv_scale[i] + uv_offset[i]),
                 color: *color,
             })
             .collect();
@@ -356,6 +371,7 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quad64_sm64::{Combiner, SecondTexture};
 
     #[test]
     fn clamped_tiles_repeat_the_stored_texture_up_to_the_tile_edge() {
@@ -372,6 +388,7 @@ mod tests {
                 rgba: vec![1, 1, 1, 1, 2, 2, 2, 2],
                 wrap_s: wrap,
                 wrap_t: TextureWrap::Repeat,
+                filter: TextureFilter::Point,
             },
             second_texture: None,
             combined: None,
@@ -393,5 +410,52 @@ mod tests {
         let repeated = SceneMesh::from_mesh(&mesh(TextureWrap::Repeat, false));
         assert_eq!(repeated.texture.unwrap().width, 2);
         assert_eq!(repeated.vertices[0].uv, [2.5, 1.0]);
+    }
+
+    #[test]
+    fn whole_coordinates_are_centers_of_filtered_texels() {
+        let texture = |size, filter| ModelTexture {
+            address: 0x0700_0000,
+            format: Some(0x10),
+            width: size,
+            height: size,
+            stored: [size; 2],
+            tile: [size; 2],
+            is_partial: false,
+            is_mirrored: [false; 2],
+            rgba: vec![0xFF; (size * size * 4) as usize],
+            wrap_s: TextureWrap::Repeat,
+            wrap_t: TextureWrap::Repeat,
+            filter,
+        };
+        let combined = CombinedMaterial {
+            combiner: Combiner::one_cycle(0),
+            environment: [0; 4],
+            primitive: [0; 4],
+            primitive_lod: 0,
+            alpha: AlphaMode::Opaque,
+            translucency: None,
+        };
+        let texels = |filter| {
+            let mesh = SceneMesh::from_mesh(&Mesh {
+                texture: texture(4, filter),
+                second_texture: Some(SecondTexture {
+                    texture: texture(8, filter),
+                    scale: [2.0; 2],
+                    offset: [1.0; 2],
+                }),
+                combined: Some(combined),
+                positions: vec![[0.0; 3]],
+                tex_coords: vec![[0.75; 2]],
+                colors: vec![[1.0; 4]],
+                indices: vec![0; 3],
+                triangle_layers: vec![1],
+            });
+            let [scale, _, offset, _] = mesh.material.second_uv;
+            let uv = mesh.vertices[0].uv[0];
+            [uv * 4.0, (uv * scale + offset) * 8.0]
+        };
+        assert_eq!(texels(TextureFilter::Linear), [3.5, 7.5]);
+        assert_eq!(texels(TextureFilter::Point), [3.0, 7.0]);
     }
 }

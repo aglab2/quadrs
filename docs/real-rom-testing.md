@@ -179,7 +179,8 @@ env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s "-screen 0 1280x800x24" 
     tools/oracle/gen_golden.sh render ROMs/baserom.us.z64
 ```
 
-The original ignores combiners and translucency, so the test removes the materials before it compares pictures.
+The original ignores combiners and translucency, so the test removes the materials before it compares pictures. It also draws
+filtered textures half a texel off, so the test moves them back.
 
 Set `ORACLE_PNG=<dir>` to also save the original's full-size pictures. The viewer tests render offscreen and are
 skipped without a GPU adapter or ROM. `WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1` runs them on the CPU renderer.

@@ -867,6 +867,13 @@ pub enum TextureWrap {
     ClampToEdge,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TextureFilter {
+    Point,
+    #[default]
+    Linear,
+}
+
 impl TextureWrap {
     pub fn gl_enum(self) -> u32 {
         match self {
@@ -890,6 +897,8 @@ pub struct ModelTexture {
     pub rgba: Vec<u8>,
     pub wrap_s: TextureWrap,
     pub wrap_t: TextureWrap,
+    #[serde(default)]
+    pub filter: TextureFilter,
 }
 
 impl ModelTexture {
@@ -910,6 +919,7 @@ impl ModelTexture {
             rgba: vec![0xFF; 4],
             wrap_s: TextureWrap::Repeat,
             wrap_t: TextureWrap::Repeat,
+            filter: TextureFilter::Linear,
         }
     }
 }
@@ -1013,6 +1023,7 @@ struct MeshKey {
     texture: Option<TextureKey>,
     second: Option<SecondKey>,
     combined: Option<CombinedMaterial>,
+    filter: TextureFilter,
 }
 
 impl TempMaterial {
@@ -1057,12 +1068,14 @@ impl TempMaterial {
         let uses = |inputs: &[CombinerInput]| is_textured && self.combiner.uses(inputs);
         let uses_second = uses(&[CombinerInput::Texel1, CombinerInput::Texel1Alpha]);
         let uses_first = uses(&[CombinerInput::Texel0, CombinerInput::Texel0Alpha]);
+        let texture = (uses_first || uses_second)
+            .then(|| self.texture_key(self.tile()))
+            .flatten();
         MeshKey {
-            texture: (uses_first || uses_second)
-                .then(|| self.texture_key(self.tile()))
-                .flatten(),
+            texture,
             second: uses_second.then(|| self.second_key()).flatten(),
             combined: self.combiner.material(),
+            filter: texture.map_or_else(TextureFilter::default, |_| self.combiner.filter()),
         }
     }
 
@@ -1080,6 +1093,7 @@ impl TempMaterial {
             rgba: texture.rgba,
             wrap_s: texture.wrap[0],
             wrap_t: texture.wrap[1],
+            filter: self.combiner.filter(),
         })
     }
 }
@@ -1393,11 +1407,19 @@ impl ModelBuilder {
                 shift,
                 length,
                 data,
-            } => st.material.combiner.set_other_mode_h(shift, length, data),
+            } => {
+                let filter = st.material.combiner.filter();
+                st.material.combiner.set_other_mode_h(shift, length, data);
+                self.processing_texture |= filter != st.material.combiner.filter();
+            }
             SetOtherModeL { shift, data, .. } => {
                 st.material.combiner.set_other_mode_l(shift, data);
             }
-            RdpSetOtherMode { w0, w1 } => st.material.combiner.set_other_modes(w0, w1),
+            RdpSetOtherMode { w0, w1 } => {
+                let filter = st.material.combiner.filter();
+                st.material.combiner.set_other_modes(w0, w1);
+                self.processing_texture |= filter != st.material.combiner.filter();
+            }
             SetEnvColor { rgba } => st.material.combiner.environment = rgba,
             SetPrimColor {
                 lod_fraction, rgba, ..

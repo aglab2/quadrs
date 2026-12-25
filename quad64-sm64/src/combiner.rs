@@ -1,8 +1,12 @@
+use crate::fast3d::TextureFilter;
 use crate::render_mode::{AlphaMode, LayerModes, RenderMode};
 use serde::{Deserialize, Serialize};
 
 const CYCLE_TYPE_SHIFT: u32 = 20;
 const PALETTE_TYPE_SHIFT: u32 = 14;
+const FILTER_SHIFT: u32 = 12;
+const POINT_FILTER: u32 = 0;
+const BILINEAR_FILTER: u32 = 2;
 const IA_PALETTE: u32 = 3;
 const ONE_CYCLE: u32 = 0;
 const TWO_CYCLE: u32 = 1;
@@ -243,7 +247,7 @@ impl Default for CombinerState {
             primitive_lod: 0,
             culled: [true, false],
             is_legacy: false,
-            other_mode_h: 0,
+            other_mode_h: BILINEAR_FILTER << FILTER_SHIFT,
             render_mode: None,
             layer: 1,
             layer_mode: LayerModes::default().mode(1),
@@ -294,6 +298,13 @@ impl CombinerState {
     pub fn change_culling(&mut self, face_bits: [u32; 2], keep: u32, set: u32) {
         for (is_culled, bit) in self.culled.iter_mut().zip(face_bits) {
             *is_culled = (*is_culled && keep & bit != 0) || set & bit != 0;
+        }
+    }
+
+    pub fn filter(&self) -> TextureFilter {
+        match (self.other_mode_h >> FILTER_SHIFT) & 3 {
+            POINT_FILTER => TextureFilter::Point,
+            _ => TextureFilter::Linear,
         }
     }
 
@@ -385,6 +396,18 @@ mod tests {
             late_texel.cycles[1].color,
             [I::Texel1, I::Combined, I::Shade, I::Zero]
         );
+    }
+
+    #[test]
+    fn textures_are_filtered_unless_a_list_turns_it_off() {
+        let mut state = CombinerState::default();
+        assert_eq!(state.filter(), TextureFilter::Linear);
+        state.set_other_mode_h(20, 2, 0x10_0000);
+        assert_eq!(state.filter(), TextureFilter::Linear);
+        state.set_other_mode_h(12, 2, 0);
+        assert_eq!(state.filter(), TextureFilter::Point);
+        state.set_other_modes(0x2000, 0);
+        assert_eq!(state.filter(), TextureFilter::Linear);
     }
 
     #[test]

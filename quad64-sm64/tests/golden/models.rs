@@ -169,6 +169,7 @@ pub fn models(rom: &[u8]) -> Sections {
                     "id": format!("{key}:{i:03}"),
                     "texture": hex8(t.address),
                     "wrap": wrap,
+                    "filter": format!("{:?}", t.filter),
                     "size": format!("{}x{}", t.width, t.height),
                     "texture_sha1": sha1_hex(&t.rgba),
                     "vertices": m.positions.len(),

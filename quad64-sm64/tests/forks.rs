@@ -3,7 +3,7 @@ use quad64_sm64::{
     AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
     LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession,
-    TextureCategory, TextureFormat, TextureWrap, decode_texture,
+    TextureCategory, TextureFilter, TextureFormat, TextureWrap, decode_texture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -740,6 +740,19 @@ fn areas_without_collision_open() {
             .map(|a| (a.area_id, !a.collision.vertices.is_empty()))
             .collect();
         assert_eq!(has_collision, [(1, true), (0, false)]);
+    }
+}
+
+#[test]
+fn lists_choose_how_textures_are_filtered() {
+    for (rom, level, has_points) in [("EFTJDE.z64", 0x09, false), ("mm.z64", 0x04, true)] {
+        let Some(path) = rom_path(rom) else { continue };
+        let mut session = RomSession::open(path).unwrap();
+        session.load_level(level).unwrap();
+        let model = &session.level().unwrap().area_model(1).unwrap().model;
+        let has = |filter| model.textures().any(|t| t.filter == filter);
+        assert!(has(TextureFilter::Linear), "{rom}");
+        assert_eq!(has(TextureFilter::Point), has_points, "{rom}");
     }
 }
 
