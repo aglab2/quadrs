@@ -12,7 +12,7 @@ Read the ADRs first. They hold the decisions and the rejected options, this file
 | CSV export, ROM comparison | ADR 0003, JSON export |
 | Floor types, steepness | ADR 0004, collision overlay |
 | Coin counter | ADR 0005 |
-| Isometric camera | no ADR, ticket 47 |
+| Isometric camera | no ADR, ticket 55 |
 
 The order I suggested, not confirmed by the user: object browser, JSON export, collision overlay, coin counter. Isometric is independent.
 
@@ -116,6 +116,6 @@ Known traps:
 
 Agreed UI: a window opened from the File menu, one row per area of the open level, columns for acts 1 to 6, and a breakdown by object. A good final check is the known maximum number of coins of each retail course.
 
-## Isometric camera (ticket 47)
+## Isometric camera (ticket 55)
 
 One more camera mode, nothing else. `viewer/camera.rs` has the modes and the projection. These assume perspective: `Ray::through` in `picking.rs`, the size of gizmos in `gizmo.rs:52`, and `depth_offset` in `view.rs`, used by `strip_vertex` in `shader.wgsl` for walls. Top, Front and the other fixed views stay in perspective.
