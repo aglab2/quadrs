@@ -124,7 +124,6 @@ fn export(ctx: &egui::Context, state: &mut AppState) {
     let mut cancel = false;
     let modal = egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
         ui.heading("Export JSON");
-        ui.weak("One record per line, to compare versions of a ROM with a diff tool");
         ui.separator();
         ui.radio_value(&mut options.whole_rom, false, level);
         ui.radio_value(&mut options.whole_rom, true, "Whole ROM");
@@ -133,13 +132,10 @@ fn export(ctx: &egui::Context, state: &mut AppState) {
         ui.checkbox(&mut options.warps, "Warps");
         ui.checkbox(&mut options.levels, "Levels");
         ui.checkbox(&mut options.areas, "Areas");
-        ui.checkbox(&mut options.collision, "Collision")
-            .on_hover_text("A checksum per area, which tells that it changed but not where");
-        ui.checkbox(&mut options.models, "Models")
-            .on_hover_text("A checksum per model, which tells that it changed but not where");
+        ui.checkbox(&mut options.collision, "Collision");
+        ui.checkbox(&mut options.models, "Models");
         ui.separator();
-        ui.checkbox(&mut options.addresses, "ROM addresses")
-            .on_hover_text("They change whenever data in front of them grows");
+        ui.checkbox(&mut options.addresses, "ROM addresses");
         ui.horizontal(|ui| {
             accept = ui
                 .add_enabled(!options.is_empty(), egui::Button::new("Export"))

@@ -182,7 +182,7 @@ fn name_scripts(
         .collect();
     let aligned = align(scripts, known, &sure);
     let name = |i: usize| {
-        let calls = |function: &str| Some(format!("Only this behavior calls {function}"));
+        let calls = |function: &str| Some(format!("Guessed from {function}"));
         if let Some((known_index, function)) = known_by_function(i) {
             return Some((known[known_index].name.clone(), calls(function)));
         }
@@ -192,7 +192,7 @@ fn name_scripts(
             return Some((name_from_function(function), calls(function)));
         }
         if let Some(j) = aligned.get(&i) {
-            let evidence = "Has the same commands and place as in HackerSM64";
+            let evidence = "Guessed from HackerSM64";
             return Some((known[*j].name.clone(), Some(evidence.into())));
         }
         let shared = scripts[i]

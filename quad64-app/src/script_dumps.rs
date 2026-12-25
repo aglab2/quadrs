@@ -6,8 +6,8 @@ use quad64_sm64::{
 use std::ops::Range;
 
 pub const NO_SCRIPT: &str = "<No script found>";
-pub const UNREADABLE_LIST: &str = "<Error 80>";
-pub const UNREADABLE_LIST_TEXT: &str = "Error: Quad64 cannot read display lists from segment 0.";
+pub const UNREADABLE_LIST: &str = "<Unreadable>";
+pub const UNREADABLE_LIST_TEXT: &str = "This display list could not be read.";
 
 pub const DUMP_KINDS: [ScriptKind; 4] = [
     ScriptKind::LevelScript,

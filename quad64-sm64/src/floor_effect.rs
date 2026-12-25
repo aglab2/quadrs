@@ -208,12 +208,13 @@ pub struct Floor {
     pub degrees: f32,
 }
 
-pub fn surface_name(kind: u16) -> Option<&'static str> {
+pub fn surface_name(kind: u16, rules: FloorRules) -> Option<&'static str> {
     Some(match kind {
         0x00 => "Default",
         0x01 => "Lava or frostbite",
         0x05 => "Hangable ceiling",
-        0x07 => "Super slippery in HackerSM64",
+        _ if rules.super_slippery == Some(kind) => "Super slippery",
+        0x07 => "Unused",
         0x09 => "Slow",
         0x0A => "Death plane",
         0x0B => "Close camera",
@@ -334,5 +335,14 @@ mod tests {
         assert_eq!(effects(0x38), (FloorEffect::VerticalWind, deadly));
         assert_eq!(effects(0x23), (FloorEffect::Quicksand, deadly));
         assert_eq!(effects(0x30), (FloorEffect::Hard, None));
+    }
+
+    #[test]
+    fn type_7_is_named_after_the_rules_of_the_game() {
+        assert_eq!(surface_name(0x07, FloorRules::RETAIL), Some("Unused"));
+        assert_eq!(
+            surface_name(0x07, FloorRules::HACKERSM64),
+            Some("Super slippery")
+        );
     }
 }

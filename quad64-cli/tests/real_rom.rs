@@ -539,5 +539,5 @@ fn errors_exit_non_zero_with_stderr_and_help_lists_subcommands() {
         .output()
         .unwrap();
     assert!(!read_only.status.success());
-    assert!(String::from_utf8_lossy(&read_only.stderr).contains("cannot be edited"));
+    assert!(String::from_utf8_lossy(&read_only.stderr).contains("needs an extended ROM"));
 }

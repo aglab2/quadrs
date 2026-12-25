@@ -1022,7 +1022,7 @@ fn floor_effects_follow_the_level_its_objects_and_the_pointer() {
     let floors = &h.state.viewport.floors;
     let steps = || (0..40).flat_map(|y| (0..40).map(move |x| Vec2::new(x as f32, y as f32)));
     let hit = steps().find_map(|p| floors.floor_at(service, &projector, p * projector.size / 40.0));
-    let text = floor_text(&hit.unwrap());
+    let text = floor_text(&hit.unwrap(), service.session().unwrap().floor_rules());
     assert!(text[1].starts_with("Effect: ") && text[2].contains('°'));
 
     h.state.apply(MenuAction::LoadLevel(0x1B));
@@ -1225,7 +1225,7 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
 
     let session = h.state.service.session().unwrap();
     let map = &session.level().unwrap().area(1).unwrap().collision;
-    let rows = surface_rows(map);
+    let rows = surface_rows(map, session.floor_rules());
     let mut listed: Vec<[u8; 3]> = rows.iter().map(|r| r.color).collect();
     let model = SceneModel::from_collision(map);
     let mut drawn: Vec<[u8; 3]> = model.meshes[0]
@@ -1247,7 +1247,10 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
         .clone();
     let (first, second) = vertices.split_at(vertices.len() / 2);
     assert!(first.iter().zip(second).all(|(a, b)| a.color == b.color));
-    assert_eq!(surface_rows(&split).len(), rows.len());
+    assert_eq!(
+        surface_rows(&split, session.floor_rules()).len(),
+        rows.len()
+    );
 
     h.click("Floor effects");
     assert!(h.shows("Steep jump") && h.shows(not_slippery));

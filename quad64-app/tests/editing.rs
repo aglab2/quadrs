@@ -41,7 +41,7 @@ fn rom_bytes(h: &Harness) -> Vec<u8> {
 fn objects_are_listed_by_name_and_edited_in_the_property_panel() {
     let Some(mut h) = loaded() else { return };
     let original = rom_bytes(&h);
-    assert!(h.shows("No object selected"));
+    assert!(h.shows("Nothing selected"));
     assert!(!h.shows(UNSAVED_LABEL));
     h.click("Tilting Bridge");
     assert_eq!(h.state.selection.items(), [ItemRef::Object(regular(1))]);

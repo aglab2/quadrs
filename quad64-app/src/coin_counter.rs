@@ -83,10 +83,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         .default_width(340.0)
         .show(ctx, |ui| {
             totals(ui, &report, &acts, state.service.has_acts(), &mut chosen);
-            ui.weak(
-                "The most coins the objects can give in the retail game, \
-                 whether or not Mario can reach them",
-            );
             ui.separator();
             let groups = coin_groups(&state.service, &report, area, act);
             egui::ScrollArea::vertical()
@@ -106,9 +102,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                         if divided {
                             ui.separator();
                         }
-                        ui.strong("Not counted").on_hover_text(
-                            "Behaviors the retail game does not have, which may give coins",
-                        );
+                        ui.strong("Not counted").on_hover_text("Custom behaviors");
                     }
                     for group in others {
                         picked = show_group(ui, state, group).or(picked);

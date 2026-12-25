@@ -10,6 +10,7 @@ use crate::dialect::Dialect;
 use crate::fast3d::{
     DisplayList, Fast3DCommandKind, LevelModel, Microcode, ModelSource, parse_level_models,
 };
+use crate::floor_effect::FloorRules;
 use crate::geolayout::{GeoLayout, GeoSource};
 use crate::invisible_walls::WallScene;
 use crate::level::{
@@ -65,15 +66,11 @@ pub enum ServiceError {
     WarpNotFound(WarpRef),
     #[error("A {got} cannot replace a {expected}")]
     KindMismatch { expected: String, got: String },
-    #[error(
-        "This item is stored in compressed data and cannot be edited. You will need to use an extended ROM file."
-    )]
+    #[error("Compressed: needs an extended ROM")]
     ReadOnly,
     #[error("The ROM has no file yet. Use \"Save ROM as\" to choose one.")]
     NoPath,
-    #[error(
-        "Texture 0x{0:08X} is stored in compressed data and cannot be replaced. You will need to use an extended ROM file."
-    )]
+    #[error("Compressed: needs an extended ROM")]
     CompressedTexture(u32),
     #[error("{0} texture importing is not supported")]
     UnsupportedTextureFormat(&'static str),
@@ -715,6 +712,10 @@ impl RomSession {
             crc2: be32(0x14),
             size: d.len(),
         }
+    }
+
+    pub fn floor_rules(&self) -> FloorRules {
+        self.base_banks.dialect().floor_rules()
     }
 
     pub fn is_decomp(&self) -> bool {

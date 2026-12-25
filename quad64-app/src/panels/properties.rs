@@ -18,7 +18,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| match state.selection.primary() {
-            None => placeholder(ui, "No object selected"),
+            None => placeholder(ui, "Nothing selected"),
             Some(item) => {
                 if state.selection.len() > 1 {
                     ui.weak(format!("{} items selected", state.selection.len()));

@@ -13,7 +13,8 @@ use crate::viewer::{CameraMode, frame_for};
 use eframe::{egui, egui_wgpu};
 use glam::Vec2;
 use quad64_sm64::{
-    CollisionMap, Floor, FloorEffect, ObjectData, ObjectRef, Steepness, WallKind, surface_name,
+    CollisionMap, Floor, FloorEffect, FloorRules, ObjectData, ObjectRef, Steepness, WallKind,
+    surface_name,
 };
 
 const WHEEL_NOTCH: f32 = 180.0;
@@ -100,7 +101,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             let floors = &state.viewport.floors;
             floors.floor_at(&state.service, &view, pointer)
         });
-        if let Some(floor) = floor {
+        let rules = state.service.session().map(|s| s.floor_rules());
+        if let Some((floor, rules)) = floor.zip(rules) {
             egui::Tooltip::always_open(
                 ui.ctx().clone(),
                 ui.layer_id(),
@@ -109,7 +111,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             )
             .gap(12.0)
             .show(|ui| {
-                for line in floor_text(&floor) {
+                for line in floor_text(&floor, rules) {
                     ui.label(line);
                 }
             });
@@ -117,8 +119,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-pub fn floor_text(floor: &Floor) -> [String; 3] {
-    let name = surface_name(floor.kind).unwrap_or("Unknown");
+pub fn floor_text(floor: &Floor, rules: FloorRules) -> [String; 3] {
+    let name = surface_name(floor.kind, rules).unwrap_or("Unknown");
     let effect = match floor.second_effect {
         Some(second) => format!(
             "{}, {}",
@@ -149,11 +151,11 @@ pub struct SurfaceRow {
     pub color: [u8; 3],
 }
 
-pub fn surface_rows(map: &CollisionMap) -> Vec<SurfaceRow> {
+pub fn surface_rows(map: &CollisionMap, rules: FloorRules) -> Vec<SurfaceRow> {
     surface_kinds(map)
         .into_iter()
         .map(|kind| {
-            let name = surface_name(kind).unwrap_or("Unknown");
+            let name = surface_name(kind, rules).unwrap_or("Unknown");
             SurfaceRow {
                 label: format!("{name} (0x{kind:02X})"),
                 color: surface_color(kind),
@@ -180,15 +182,15 @@ fn legends(ui: &mut egui::Ui, view: egui::Rect, state: &AppState) {
         ui.set_clip_rect(view);
         ui.style_mut().interaction.selectable_labels = false;
         if let Some(mesh) = floors {
-            floor_legend(ui, mesh, session.is_some_and(|s| s.is_decomp()));
+            floor_legend(ui, mesh);
         }
-        if let Some(map) = map {
-            surface_legend(ui, map, view.height() * 0.5);
+        if let Some((map, session)) = map.zip(session) {
+            surface_legend(ui, map, session.floor_rules(), view.height() * 0.5);
         }
     });
 }
 
-fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, max_height: f32) {
+fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, rules: FloorRules, max_height: f32) {
     egui::Frame::popup(ui.style()).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         egui::ScrollArea::vertical()
@@ -196,7 +198,7 @@ fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, max_height: f32) {
             .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for row in surface_rows(map) {
+                for row in surface_rows(map, rules) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         swatch(ui, row.color);
@@ -208,7 +210,7 @@ fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, max_height: f32) {
     });
 }
 
-fn floor_legend(ui: &mut egui::Ui, mesh: &FloorMesh, is_decomp: bool) {
+fn floor_legend(ui: &mut egui::Ui, mesh: &FloorMesh) {
     egui::Frame::popup(ui.style()).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         for (effect, is_hard) in &mesh.effects {
@@ -230,14 +232,6 @@ fn floor_legend(ui: &mut egui::Ui, mesh: &FloorMesh, is_decomp: bool) {
                 ui.small(steepness.label());
             }
         });
-        let game = if is_decomp {
-            "HackerSM64"
-        } else {
-            "the retail game"
-        };
-        ui.small(format!(
-            "Steep jumps depend on the direction Mario faces. Limits are those of {game}."
-        ));
     });
 }
 
@@ -520,8 +514,7 @@ fn move_pad(ui: &mut egui::Ui, state: &mut AppState, enabled: bool) {
     let button = egui::Button::new("Move X/Z").sense(egui::Sense::drag());
     let response = ui
         .add_enabled(enabled, button)
-        .on_hover_cursor(egui::CursorIcon::Grab)
-        .on_hover_text("Drag to move the selected objects");
+        .on_hover_cursor(egui::CursorIcon::Grab);
     if response.drag_started() {
         state.viewport.pad = Some(PadDrag {
             offset: Vec2::ZERO,
@@ -615,14 +608,11 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
     });
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.viewport.walls.enabled, "Invisible walls");
-        ui.checkbox(&mut state.viewport.floors.enabled, "Floor effects")
-            .on_hover_text("What each floor does to Mario, and how steep it is");
+        ui.checkbox(&mut state.viewport.floors.enabled, "Floor effects");
         let walls = &mut state.viewport.walls;
         if walls.enabled || state.viewport.floors.enabled {
             ui.checkbox(&mut walls.objects, "Object collision")
-                .on_hover_text(
-                    "Solid objects where the level places them, in the act chosen in the object search",
-                );
+                .on_hover_text("Uses the act selected in the object search");
         }
         wall_controls(ui, walls);
     });
@@ -649,11 +639,11 @@ fn wall_controls(ui: &mut egui::Ui, walls: &mut WallOverlay) {
         }
     }
     ui.checkbox(&mut walls.mild, format!("Include mild ones ({mild})"))
-        .on_hover_text("Leaky edges that cover less than a third of their wall");
+        .on_hover_text("Leaks under a third of the wall");
     if walls.is_searching() {
         ui.weak("Searching...");
     } else if !engine_known {
-        ui.weak("Unknown collision code, walls are those of the retail game");
+        ui.weak("Unknown collision code, using vanilla rules");
     }
 }
 

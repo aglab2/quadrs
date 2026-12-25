@@ -30,5 +30,5 @@ In areas with the slide terrain type, default floors count as very slippery and 
 - A steep jump only happens when Mario is not facing downhill, so the legend must not promise that a floor always causes one.
 - A floor that slides is drawn as "slide" even if it also causes steep jumps; hovering tells both.
 - `Area` has to keep the terrain type, which is parsed but dropped today.
-- The limits are those of the retail game or of HackerSM64. Hacks can change them, and the view says whose they are. For example, smmm uses type `3A` for super slippery floors, which is shown as a default floor.
+- The limits are those of the retail game or of HackerSM64. Hacks can change them. For example, smmm uses type `3A` for super slippery floors, which is shown as a default floor.
 - Solid objects such as platforms are included, as in the invisible wall search.
