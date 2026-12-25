@@ -33,7 +33,7 @@ impl SortBy {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Rom => "ROM order",
+            Self::Rom => "ROM",
             Self::Name => "Name",
         }
     }

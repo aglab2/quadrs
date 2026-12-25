@@ -98,11 +98,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                     }
                     let (counted, others): (Vec<_>, Vec<_>) =
                         groups.iter().partition(|g| g.value.is_some());
+                    let divided = !counted.is_empty();
                     for group in counted {
                         picked = show_group(ui, state, group).or(picked);
                     }
                     if !others.is_empty() {
-                        ui.separator();
+                        if divided {
+                            ui.separator();
+                        }
                         ui.strong("Not counted").on_hover_text(
                             "Behaviors the retail game does not have, which may give coins",
                         );

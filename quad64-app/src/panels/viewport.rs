@@ -187,16 +187,17 @@ fn legends(ui: &mut egui::Ui, view: egui::Rect, state: &AppState) {
             floor_legend(ui, mesh, session.is_some_and(|s| s.is_decomp()));
         }
         if let Some(map) = map {
-            surface_legend(ui, map);
+            surface_legend(ui, map, view.height() * 0.5);
         }
     });
 }
 
-fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap) {
+fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, max_height: f32) {
     egui::Frame::popup(ui.style()).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         egui::ScrollArea::vertical()
             .id_salt("surface_legend")
+            .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for row in surface_rows(map) {
