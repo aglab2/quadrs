@@ -1,5 +1,6 @@
 pub mod assembly;
 pub mod behavior;
+pub mod coins;
 pub mod collision;
 mod combiner;
 pub mod combos;
@@ -38,6 +39,7 @@ pub use behavior::{
     BehaviorCommand, BehaviorCommandKind, BehaviorFormat, BehaviorHandler, BehaviorParser,
     BehaviorScript, behavior_field_offset, parse_behavior_script,
 };
+pub use coins::{ACT_COUNT, CoinKind, CoinReport, CoinRule, CoinSource, CoinTotal};
 pub use collision::{CollisionMap, CollisionTriangles};
 pub use combiner::{
     CombinedMaterial, Combiner, CombinerCycle, CombinerInput, CombinerTerms, CulledFace,

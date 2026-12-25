@@ -1,3 +1,4 @@
+use crate::coins::CoinRule;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -55,6 +56,7 @@ pub struct KnownObject {
     pub address: Option<u32>,
     pub name: Option<String>,
     pub category: ObjectCategory,
+    pub coins: Option<CoinRule>,
 }
 
 fn hex_address<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {

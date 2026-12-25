@@ -1,4 +1,5 @@
 use crate::browser::Browser;
+use crate::coin_counter::CoinCounter;
 use crate::dialogs::level_label;
 use crate::file_dialog::{FileDialog, FileRequest};
 use crate::layout::{LayoutState, SidebarTab};
@@ -31,6 +32,7 @@ pub struct AppState {
     pub after_save: Option<MenuAction>,
     pub save_as_open: bool,
     pub export: Option<ExportOptions>,
+    pub coins: CoinCounter,
     pub settings: Settings,
     pub settings_draft: Option<Settings>,
     pub config_dir: Option<PathBuf>,
@@ -404,12 +406,14 @@ impl AppState {
             MenuAction::ShowExport => {
                 self.export = self.service.is_loaded().then(ExportOptions::default);
             }
+            MenuAction::ShowCoins => self.coins.open = self.service.is_loaded(),
             MenuAction::ShowRomInfo => self.rom_info_open = self.service.is_loaded(),
             MenuAction::CloseRom => {
                 self.service.close();
                 self.reset_editing();
                 self.rom_info_open = false;
                 self.export = None;
+                self.coins = CoinCounter::default();
                 self.status = "No ROM loaded".into();
             }
             MenuAction::RenameCombo => {

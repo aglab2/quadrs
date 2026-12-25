@@ -85,7 +85,7 @@ The slope limits come from `mario_get_floor_class`, `mario_floor_is_slippery` an
 
 ## Coin counter (ADR 0005)
 
-Read from the same HackerSM64 sources, by searching, not by playing. **Check every value against retail.** A value is what the coins are worth, a blue coin being 5.
+Read from the same HackerSM64 sources, by searching, not by playing. **Every value was checked against retail in ticket 61, which corrects some of them.** A value is what the coins are worth, a blue coin being 5.
 
 | Object | Value | Source |
 |---|---|---|

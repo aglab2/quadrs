@@ -1,5 +1,6 @@
 pub mod app;
 pub mod browser;
+pub mod coin_counter;
 pub mod dialogs;
 pub mod editor;
 pub mod file_dialog;

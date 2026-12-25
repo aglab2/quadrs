@@ -1,3 +1,4 @@
+use crate::coin_counter;
 use crate::file_dialog::{FileDialog, FileRequest, SAVE_FORMATS};
 use crate::numbers::NumberFormat;
 use crate::settings::{FAR_RANGE, FOV_RANGE, NEAR_RANGE, ThemeChoice};
@@ -32,6 +33,7 @@ pub fn rom_info_rows(meta: &RomMetadata) -> [(&'static str, String); 5] {
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     rom_info(ctx, state);
+    coin_counter::show(ctx, state);
     settings(ctx, state);
     rename(ctx, state);
     save_as(ctx, state);

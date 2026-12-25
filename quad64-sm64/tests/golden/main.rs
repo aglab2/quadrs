@@ -1,6 +1,7 @@
 #[allow(dead_code)]
 #[path = "../regression/cases.rs"]
 mod cases;
+mod coins;
 mod dumps;
 mod edits;
 mod export;
@@ -166,4 +167,5 @@ groups!(
     edits::choices,
     walls::invisible_walls,
     floors::floors,
+    coins::coins,
 );

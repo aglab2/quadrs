@@ -16,3 +16,6 @@ Objects whose behavior is not in the table are listed as "not counted" instead o
 - Enemies that respawn count once.
 - Macro and special objects count in every act.
 - The amounts are those of the retail game, so a hack that changes a known behavior gets a wrong total.
+- A Whomp counts 10: standing on it gives up to five coins, and the ground pound sets the count back to five before it pays out. Whomp's Fortress only reaches its published 141 that way.
+- A huge Goomba counts 5, the blue coin of a ground pound, because that is the most it can give.
+- A Boo's coin is blue in Big Boo's Haunt and yellow elsewhere in retail. HackerSM64 decides by behavior parameter 1 instead, so decomp ROMs use that rule.
