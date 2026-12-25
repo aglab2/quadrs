@@ -11,4 +11,4 @@
 - [x] Both apply only to ROMs with the Fast3D microcode of the retail game, as `LegacySm64ToolsHacks` in GLideN64. F3DEX2 and F3DEX3 follow the console
 - [x] Real-ROM verification: `cargo test --test forks` counts textured triangles in two models of `li.z64`. `us.json` does not change, and neither do the triangles of the other ROMs in `_testing`
 
-Not ported from GLideN64, because no display list in the ROMs we have needs them: 2-cycle combiners with two equal halves, the fog render mode `C8113078` in 1-cycle mode, and masks of 16x2 tiles.
+Not ported from GLideN64: 2-cycle combiners with two equal halves and the fog render mode `C8113078` in 1-cycle mode, which no display list in the ROMs we have needs, and masks of 16x2 tiles, which already work (ticket 51).

@@ -585,7 +585,9 @@ impl Builder<'_> {
             CommandKind::MacroObjects { address } if self.tables.macro_count > 0 => {
                 self.macro_objects(&v, *address)?
             }
-            CommandKind::Terrain { address } => self.special_objects(&v, *address)?,
+            CommandKind::Terrain { address } if *address != 0 => {
+                self.special_objects(&v, *address)?
+            }
             _ => {}
         }
         Ok(())

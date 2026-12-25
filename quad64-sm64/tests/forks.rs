@@ -3,7 +3,7 @@ use quad64_sm64::{
     AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
     LevelObject, LoadedLevel, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession,
-    TextureCategory, TextureFormat, decode_texture,
+    TextureCategory, TextureFormat, TextureWrap, decode_texture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -725,6 +725,46 @@ fn legacy_levels_that_forget_the_second_cycle_are_textured() {
     assert_eq!(textured(&session, GeoSource::Area(1)), [12080, 145]);
     session.load_level(0x0B).unwrap();
     assert_eq!(textured(&session, GeoSource::Model(24)), [432, 978]);
+}
+
+#[test]
+fn areas_without_collision_open() {
+    let Some(path) = rom_path("ma-opt.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    for level in [0x12, 0x1C] {
+        let areas = &session.load_level(level).unwrap().level.areas;
+        let has_collision: Vec<_> = areas
+            .iter()
+            .map(|a| (a.area_id, !a.collision.vertices.is_empty()))
+            .collect();
+        assert_eq!(has_collision, [(1, true), (0, false)]);
+    }
+}
+
+#[test]
+fn solid_colors_repeat_although_their_masks_are_too_large() {
+    let Some(path) = rom_path("ma-opt.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    let levels: Vec<_> = session.list_levels().iter().map(|l| l.level_id).collect();
+    let mut colors = BTreeSet::new();
+    for level in levels {
+        let models = &session.load_level(level).unwrap().models;
+        for texture in models.iter().flat_map(|m| m.model.textures()) {
+            if texture.tile != [16, 2] {
+                continue;
+            }
+            assert_eq!([texture.width, texture.height], [16, 2]);
+            assert_eq!(texture.wrap_t, TextureWrap::Repeat);
+            let (texels, _) = texture.rgba.as_chunks::<4>();
+            assert!(texels.iter().all(|t| *t == texels[0]));
+            colors.insert((level, texture.address));
+        }
+    }
+    assert_eq!(colors.len(), 25);
 }
 
 #[test]
