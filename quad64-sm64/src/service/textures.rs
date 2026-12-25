@@ -139,8 +139,8 @@ pub(super) fn unique_textures<'a>(
                     false => loaded.banks.resolve(t.address, area).ok(),
                 },
                 format,
-                width: t.width,
-                height: t.height,
+                width: t.stored[0],
+                height: t.stored[1],
             })
         })
         .collect()

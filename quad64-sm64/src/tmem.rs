@@ -15,6 +15,8 @@ const LINE_SHIFT: u16 = 9;
 const SIZE_32_BITS: u8 = 3;
 const MIRROR: u8 = 1;
 const CLAMP: u8 = 2;
+const MAX_MASK: u8 = 10;
+const SOLID_COLOR_SIZE: [u16; 2] = [16, 2];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Tile {
@@ -52,6 +54,36 @@ impl Tile {
     pub fn set_size(&mut self, start: [u16; 2], end: [u16; 2]) {
         self.start = start;
         self.size = [0, 1].map(|i| (end[i] >> 2).saturating_sub(start[i] >> 2) + 1);
+    }
+
+    /// Old level importers give the 16x2 textures of solid colors masks for more than they load.
+    pub fn shrink_masks_of_solid_colors(&mut self, end: [u16; 2]) {
+        if end.map(|v| (v >> 2) + 1) == SOLID_COLOR_SIZE {
+            for (mask, size) in self.masks.iter_mut().zip(SOLID_COLOR_SIZE) {
+                *mask = (*mask).min(size.trailing_zeros() as u8);
+            }
+        }
+    }
+
+    fn limited_size(&self) -> [usize; 2] {
+        [0, 1].map(|i| {
+            let size = usize::from(self.size[i]);
+            match self.masks[i] {
+                0 => size,
+                mask => size.min(1 << mask.min(MAX_MASK)),
+            }
+        })
+    }
+
+    fn period(&self) -> [usize; 2] {
+        let limited = self.limited_size();
+        [0, 1].map(|i| {
+            if self.is_clamped(i) {
+                limited[i]
+            } else {
+                1 << self.masks[i].min(MAX_MASK)
+            }
+        })
     }
 
     fn size_code(&self) -> u8 {
@@ -135,6 +167,7 @@ pub(crate) struct Texture {
     pub address: u32,
     pub format: u8,
     pub size: [usize; 2],
+    pub stored_size: [usize; 2],
     pub tile_size: [u16; 2],
     pub is_partial: bool,
     pub rgba: Vec<u8>,
@@ -302,24 +335,13 @@ impl Tmem {
         })
     }
 
+    /// The part of the texture that is one image in the ROM. Hacks load less than their masks say.
     fn stored_size(&self, tile: &Tile) -> [usize; 2] {
-        let tile_size = tile.size.map(usize::from);
-        let limited = [0, 1].map(|i| match tile.masks[i] {
-            0 => tile_size[i],
-            mask => tile_size[i].min(1 << mask),
-        });
-        let wrapped = [0, 1].map(|i| {
-            if tile.is_clamped(i) {
-                limited[i]
-            } else {
-                1 << tile.masks[i]
-            }
-        });
-        let bytes = Self::row_bytes(tile, wrapped[0]) * wrapped[1];
-        if wrapped != limited && bytes <= SIZE && self.is_contiguous(tile, wrapped) {
-            wrapped
+        let period = tile.period();
+        if self.is_contiguous(tile, period) {
+            period
         } else {
-            limited
+            tile.limited_size()
         }
     }
 
@@ -328,7 +350,7 @@ impl Tmem {
         if tile.size == [0; 2] {
             return None;
         }
-        let size = self.stored_size(tile);
+        let size = tile.period();
         let mut hasher = DefaultHasher::new();
         for (word, ..) in Self::row_words(tile, size).take(WORDS) {
             self.sources[word].hash(&mut hasher);
@@ -413,13 +435,15 @@ impl Tmem {
 
     pub fn texture(&self, tile: &Tile, has_ia_palette: bool) -> Option<Texture> {
         let address = self.address(tile)?;
-        let size = self.stored_size(tile);
+        let size = tile.period();
+        let stored_size = self.stored_size(tile);
         Some(Texture {
             address,
             format: tile.format,
             size,
+            stored_size,
             tile_size: tile.size,
-            is_partial: !self.is_contiguous(tile, size),
+            is_partial: !self.is_contiguous(tile, stored_size),
             rgba: self.decode(tile, size, has_ia_palette),
             wrap: [0, 1].map(|axis| tile.wrap(axis)),
             is_mirrored: tile.flags.map(|flags| flags & MIRROR != 0),
@@ -550,6 +574,31 @@ mod tests {
         let texels = tmem.texels(&render, [8, 4]);
         assert_eq!((texels[0], texels[8], texels[31]), (37, 53, 92));
         assert_eq!(render.coordinates([5.0 * 32.0, 96.0]), [0.0, 32.0]);
+    }
+
+    #[test]
+    fn rows_that_were_not_loaded_show_what_earlier_loads_left() {
+        let masks = 4 << 4 | 7 << 14;
+        let mut render = tile(0x10, 4, 0, masks, [16, 2]);
+        let mut tmem = Tmem::default();
+        let earlier = Image {
+            address: ADDRESS + 0x1000,
+            ..image(0x10, 1)
+        };
+        tmem.load_block(&render, &earlier, &[1; 4096], [0; 2], 2047, 0x200);
+        tmem.load_block(&render, &image(0x10, 1), &[2; 64], [0; 2], 31, 0x200);
+        let texture = tmem.texture(&render, false).unwrap();
+        assert_eq!(texture.size, [16, 128]);
+        assert_eq!(texture.stored_size, [16, 2]);
+        assert!(!texture.is_partial);
+        let texels = tmem.texels(&render, [16, 128]);
+        assert_eq!((texels[63], texels[64]), (2, 1));
+
+        render.shrink_masks_of_solid_colors([15 << 2, 1 << 2]);
+        assert_eq!(tmem.texture(&render, false).unwrap().size, [16, 2]);
+        let mut other = tile(0x10, 2, 0, 3 << 4 | 7 << 14, [8, 8]);
+        other.shrink_masks_of_solid_colors([7 << 2, 7 << 2]);
+        assert_eq!(other.period(), [8, 128]);
     }
 
     #[test]

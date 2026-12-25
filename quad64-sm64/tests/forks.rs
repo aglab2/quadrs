@@ -768,6 +768,31 @@ fn solid_colors_repeat_although_their_masks_are_too_large() {
 }
 
 #[test]
+fn tiles_smaller_than_their_mask_repeat_the_whole_texture() {
+    let Some(path) = rom_path("EFTJDE.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    for (level, address, tile, size) in [
+        (0x05, 0x0701_8D30, [11, 32], [32, 32]),
+        (0x18, 0x0701_F0E0, [18, 42], [64, 64]),
+    ] {
+        session.load_level(level).unwrap();
+        let model = &session.level().unwrap().area_model(1).unwrap().model;
+        let second = model
+            .meshes
+            .iter()
+            .filter_map(|m| m.second_texture.as_ref());
+        let mut water = second.filter(|s| s.texture.address == address).peekable();
+        assert!(water.peek().is_some());
+        for texture in water.map(|s| &s.texture) {
+            assert_eq!(texture.tile, tile);
+            assert_eq!([texture.width, texture.height], size);
+        }
+    }
+}
+
+#[test]
 fn slices_of_large_textures_are_cut_where_the_tile_starts() {
     let Some(path) = rom_path("PJ74/build/us_n64/sm64.z64") else {
         return;

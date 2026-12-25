@@ -98,7 +98,8 @@ and blends two textures. `mm.z64` has the most combiners, so look at it after ch
 game therefore use the first half, and turning the texture off selects the shade, as `LegacySm64ToolsHacks` of the GLideN64 fork does.
 The test counts triangles with and without a texture; those without have it turned off in their display lists.
 
-`ma-opt.z64` (Mario Adventure) has areas without collision, and solid colors in 16x2 textures whose masks say 16x128. `za.z64` (Ztar Attack)
+`ma-opt.z64` (Mario Adventure) has areas without collision, and solid colors in 16x2 textures whose masks
+say 16x128. Masks alone decide how a texture repeats, but with the Fast3D microcode those of 16x2 tiles are shrunk. `za.z64` (Ztar Attack)
 has the same wrong combiners as `li.z64`. Its second area in level `0A` is a leftover: its display lists start in the middle of
 those of the first area.
 

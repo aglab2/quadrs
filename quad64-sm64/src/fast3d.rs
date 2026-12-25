@@ -883,6 +883,7 @@ pub struct ModelTexture {
     pub format: Option<u8>,
     pub width: u32,
     pub height: u32,
+    pub stored: [u32; 2],
     pub tile: [u32; 2],
     pub is_partial: bool,
     pub is_mirrored: [bool; 2],
@@ -902,6 +903,7 @@ impl ModelTexture {
             format: None,
             width: 1,
             height: 1,
+            stored: [1, 1],
             tile: [1, 1],
             is_partial: false,
             is_mirrored: [false; 2],
@@ -1071,6 +1073,7 @@ impl TempMaterial {
             format: Some(texture.format),
             width: texture.size[0] as u32,
             height: texture.size[1] as u32,
+            stored: texture.stored_size.map(|v| v as u32),
             tile: texture.tile_size.map(u32::from),
             is_partial: texture.is_partial,
             is_mirrored: texture.is_mirrored,
@@ -1362,7 +1365,11 @@ impl ModelBuilder {
                 lrt,
             } => {
                 self.processing_texture = true;
-                st.material.tiles[usize::from(tile) % TILES].set_size([uls, ult], [lrs, lrt]);
+                let tile = &mut st.material.tiles[usize::from(tile) % TILES];
+                tile.set_size([uls, ult], [lrs, lrt]);
+                if banks.microcode() == Microcode::Fast3D {
+                    tile.shrink_masks_of_solid_colors([lrs, lrt]);
+                }
             }
             SetTile {
                 format,

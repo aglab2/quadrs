@@ -365,6 +365,7 @@ mod tests {
                 format: Some(0x10),
                 width: 2,
                 height: 1,
+                stored: [2, 1],
                 tile: [5, 1],
                 is_partial: false,
                 is_mirrored: [is_mirrored, false],
