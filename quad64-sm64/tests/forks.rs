@@ -2,7 +2,7 @@ use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
     AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
-    LevelObject, LoadedLevel, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession,
+    LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession,
     TextureCategory, TextureFormat, TextureWrap, decode_texture,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -790,6 +790,26 @@ fn tiles_smaller_than_their_mask_repeat_the_whole_texture() {
             assert_eq!([texture.width, texture.height], size);
         }
     }
+}
+
+#[test]
+fn opaque_layers_ignore_the_alpha_of_their_textures() {
+    let Some(path) = rom_path("za.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(0x10).unwrap();
+    let model = &session.level().unwrap().area_model(1).unwrap().model;
+    let has_holes = |m: &&Mesh| m.texture.rgba.as_chunks::<4>().0.iter().any(|t| t[3] == 0);
+    let in_layer = |layer| {
+        let meshes = model.meshes.iter().filter(has_holes);
+        meshes.filter(move |m| m.triangle_layers.contains(&layer))
+    };
+    let ground: Vec<_> = in_layer(1).map(|m| m.combined.unwrap().alpha).collect();
+    assert!(!ground.is_empty());
+    assert!(ground.iter().all(|alpha| *alpha == AlphaMode::Opaque));
+    assert!(in_layer(4).count() > 0);
+    assert!(in_layer(4).all(|m| m.combined.is_none_or(|c| c.alpha == AlphaMode::Cutout)));
 }
 
 #[test]

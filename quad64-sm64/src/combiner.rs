@@ -332,7 +332,7 @@ impl CombinerState {
         });
         let combiner = match cycle_type {
             ONE_CYCLE => Some(self.one_cycle(self.mux?))
-                .filter(|c| mode.alpha == AlphaMode::Translucent || !c.is_texture_and_shade()),
+                .filter(|c| mode.alpha != AlphaMode::Cutout || !c.is_texture_and_shade()),
             TWO_CYCLE => Some(Combiner::two_cycle(self.mux?)),
             _ => None,
         }?;
@@ -398,7 +398,10 @@ mod tests {
         let texel = [I::Texel0];
         let mut legacy = state(true);
         assert!(legacy.uses(&texel));
-        assert_eq!(legacy.material(), None);
+        assert_eq!(
+            legacy.material().unwrap().combiner,
+            Combiner::first_cycle(FOG)
+        );
         assert!(!state(false).uses(&texel));
 
         legacy.set_other_mode_h(20, 2, 0x10_0000);
@@ -415,12 +418,14 @@ mod tests {
     }
 
     #[test]
-    fn texture_times_shade_in_one_cycle_needs_no_material() {
+    fn only_cut_out_texture_times_shade_needs_no_material() {
         let mut state = CombinerState {
             mux: Some(0x12_7E24_FFFF_FBFD),
             environment: [0x86, 0xC1, 0xCB, 0xFF],
             ..CombinerState::default()
         };
+        assert_eq!(state.material().unwrap().alpha, AlphaMode::Opaque);
+        state.start_layer(4, &LayerModes::default());
         assert_eq!(state.material(), None);
         state.set_other_mode_h(20, 2, 0x10_0000);
         state.mux = Some(0x15_FE04_5FFE_FFFE);
@@ -451,7 +456,7 @@ mod tests {
             environment: [0xFE, 0xFE, 0xFE, 0x6F],
             ..CombinerState::default()
         };
-        assert_eq!(state.material(), None);
+        assert_eq!(state.material().unwrap().translucency, None);
         state.start_layer(5, &LayerModes::default());
         let water = state.material().unwrap();
         assert_eq!(water.environment[3], 0x6F);
