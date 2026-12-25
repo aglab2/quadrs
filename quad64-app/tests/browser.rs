@@ -315,3 +315,87 @@ fn objects_are_grouped_by_category() {
     let got: BTreeMap<&str, usize> = groups.iter().map(|(t, r)| (t.as_str(), r.len())).collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn the_arrows_step_through_the_plain_list_while_the_camera_orbits() {
+    let Some(mut h) = loaded(0x09) else { return };
+    let order: Vec<ObjectKey> = listed(&h).into_iter().flat_map(|(_, rows)| rows).collect();
+    let title = h
+        .visible()
+        .into_iter()
+        .find(|(t, _)| t.starts_with("3D Objects ("))
+        .unwrap()
+        .1;
+    let row = title + egui::vec2(0.0, 23.0);
+    h.click_at(row);
+    let mut at = order.iter().position(|k| *k == selected(&h)).unwrap();
+    h.key(Key::ArrowDown);
+    at += 1;
+    assert_eq!(selected(&h), order[at]);
+
+    h.state.viewport.camera.set_mode(CameraMode::Orbit, None);
+    h.visible();
+    let from = h.state.viewport.rect.left_top() + egui::vec2(30.0, 30.0);
+    h.frame(vec![egui::Event::PointerMoved(from)]);
+    h.button(from, true);
+    let offset = |h: &Harness| {
+        let camera = &h.state.viewport.camera;
+        camera.position() - camera.look_at()
+    };
+    for i in 1..=6u8 {
+        let before = offset(&h);
+        let step = egui::vec2(12.0 * f32::from(i), 0.0);
+        h.frame(vec![egui::Event::PointerMoved(from + step)]);
+        h.frame(Vec::new());
+        let turned = offset(&h);
+        assert!(before.distance(turned) > 1.0, "{before} {turned}");
+        h.key(Key::ArrowDown);
+        h.visible();
+        at += 1;
+        assert_eq!(selected(&h), order[at]);
+        assert!(offset(&h).distance(turned) < 0.5);
+    }
+    h.button(from + egui::vec2(72.0, 0.0), false);
+    let turned = offset(&h);
+    h.key(Key::ArrowUp);
+    h.visible();
+    assert_eq!(selected(&h), order[at - 1]);
+    assert!(offset(&h).distance(turned) < 0.5);
+
+    h.state.viewport.drag = Some(quad64_app::viewer::view::Drag::Look);
+    h.state.viewport.camera.set_mode(CameraMode::Fly, None);
+    h.visible();
+    let (picked, position) = (selected(&h), h.state.viewport.camera.position());
+    h.hold(Key::ArrowDown, 3);
+    assert_eq!(selected(&h), picked);
+    assert_ne!(h.state.viewport.camera.position(), position);
+}
+
+#[test]
+fn the_arrows_do_not_change_the_selection_while_a_gizmo_is_dragged() {
+    use quad64_app::viewer::gizmo::GizmoMode;
+    use quad64_app::viewer::view::Drag;
+    let Some(mut h) = loaded(0x09) else { return };
+    let item = listed(&h)[0].1[1];
+    let id = quad64_sm64::ObjectRef {
+        area_id: item.0,
+        kind: ObjectKind::Regular,
+        index: item.2,
+    };
+    h.state.select_item(ItemRef::Object(id), false);
+    h.state.viewport.camera.set_mode(CameraMode::Orbit, None);
+    let gizmo = Drag::Gizmo {
+        axis: 0,
+        mode: GizmoMode::Move,
+        press: Default::default(),
+        last: Default::default(),
+        total: 0.0,
+        start: Vec::new(),
+    };
+    for (drag, steps) in [(Some(gizmo), false), (None, true)] {
+        h.state.viewport.takes_keys = true;
+        h.state.viewport.drag = drag;
+        assert_eq!(h.state.viewport.steps_objects(), steps);
+        assert!(!h.state.viewport.steps_objects());
+    }
+}

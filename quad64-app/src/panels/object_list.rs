@@ -72,9 +72,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         placeholder(ui, empty);
         return;
     };
-    if browsing {
+    let on_objects = state.layout.sidebar_tab == SidebarTab::Objects;
+    if on_objects {
         keep_arrows(ui);
     }
+    let steps = on_objects && (has_focus(ui.ctx()) || state.viewport.steps_objects());
     let extend = ui.input(|i| i.modifiers.command);
     let reveal = std::mem::take(&mut state.reveal_selection);
     let mut stepped = Vec::new();
@@ -92,7 +94,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         .open(revealed.then_some(true))
                         .show(ui, |ui| {
                             for row in group.rows {
-                                show_row(ui, state, row, extend, reveal, browsing);
+                                show_row(ui, state, row, extend, reveal);
                             }
                         });
                 if shown.body_returned.is_some() {
@@ -100,7 +102,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
         });
-    if browsing && has_focus(ui.ctx()) {
+    if steps {
         let (up, down) = ui.input(|i| {
             let presses = |key| i.num_presses(key);
             (presses(egui::Key::ArrowUp), presses(egui::Key::ArrowDown))
@@ -115,14 +117,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-fn show_row(
-    ui: &mut egui::Ui,
-    state: &mut AppState,
-    row: Row,
-    extend: bool,
-    reveal: bool,
-    browsing: bool,
-) {
+fn show_row(ui: &mut egui::Ui, state: &mut AppState, row: Row, extend: bool, reveal: bool) {
     let selected = state.selection.contains(row.item);
     let mut name = egui::RichText::new(row.name);
     if row.absent {
@@ -138,7 +133,7 @@ fn show_row(
     let response = ui.push_id(row.item, |ui| ui.add(button)).inner;
     if response.clicked() {
         state.pick(row.item, extend);
-        if browsing {
+        if matches!(row.item, ItemRef::Object(_)) {
             ui.memory_mut(|m| m.request_focus(focus_id()));
         }
     }

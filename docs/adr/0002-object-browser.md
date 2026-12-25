@@ -16,5 +16,5 @@ An object's category (coins, stars, containers, enemies and so on) comes only fr
 
 - Act masks `0x1F` and `0x3F` are one "All acts" group, together with macro and special objects, which have no act mask. An empty mask is its own "Never appears" group.
 - Search lists matches from every area of the level; choosing one in another area switches to that area.
-- Up and Down step through the list as filtered and grouped, only while the list has focus, because the 3D view uses the arrows to fly. Orbit mode already follows the selection, so stepping there tours the matches.
+- Up and Down step through the list as filtered and grouped, also in the plain list. In Fly mode they only do so while the list has focus, because the 3D view uses the arrows to fly. In every other mode they also step while the 3D view has focus, even during a drag. Orbit mode follows the selection, so stepping there tours the matches.
 - The selected act is shared with the invisible wall search, which already takes an act.

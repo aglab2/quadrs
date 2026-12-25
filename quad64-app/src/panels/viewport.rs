@@ -372,7 +372,8 @@ fn input(ui: &egui::Ui, state: &mut AppState, response: &egui::Response, view: &
             );
         });
     }
-    if response.has_focus() || (response.hovered() && nothing_focused) {
+    state.viewport.takes_keys = response.has_focus() || (response.hovered() && nothing_focused);
+    if state.viewport.takes_keys {
         keyboard(ui, state, modifiers, !list_focused);
     }
 }

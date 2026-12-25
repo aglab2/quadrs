@@ -164,7 +164,7 @@ impl Harness {
         self.frame(Vec::new());
     }
 
-    fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+    pub fn button(&mut self, pos: egui::Pos2, pressed: bool) {
         self.frame(vec![egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

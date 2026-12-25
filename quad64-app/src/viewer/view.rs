@@ -1,7 +1,7 @@
 use crate::selection::{ItemRef, Selection};
 use crate::service::RomService;
 use crate::settings::Settings;
-use crate::viewer::camera::{Camera, OrbitTarget};
+use crate::viewer::camera::{Camera, CameraMode, OrbitTarget};
 use crate::viewer::floors::FloorOverlay;
 use crate::viewer::gizmo::{GizmoMode, Projector};
 use crate::viewer::gpu::{CORNFLOWER_BLUE, Draw, Frame, LineVertex};
@@ -82,6 +82,7 @@ pub struct ViewportState {
     pub keep_on_ground: bool,
     pub object_speed: f32,
     pub rect: egui::Rect,
+    pub takes_keys: bool,
     pub walls: WallOverlay,
     pub floors: FloorOverlay,
     scene: Option<(u64, Arc<Scene>)>,
@@ -98,6 +99,7 @@ impl Default for ViewportState {
             keep_on_ground: false,
             object_speed: 1.0,
             rect: egui::Rect::NOTHING,
+            takes_keys: false,
             walls: WallOverlay::default(),
             floors: FloorOverlay::default(),
             scene: None,
@@ -106,6 +108,12 @@ impl Default for ViewportState {
 }
 
 impl ViewportState {
+    pub fn steps_objects(&mut self) -> bool {
+        std::mem::take(&mut self.takes_keys)
+            && self.camera.mode() != CameraMode::Fly
+            && !matches!(self.drag, Some(Drag::Gizmo { .. }))
+    }
+
     pub fn scene(&mut self, service: &RomService) -> Arc<Scene> {
         let level = service.session().and_then(|s| s.level().ok());
         let revision = level.map_or(0, |l| l.revision);
