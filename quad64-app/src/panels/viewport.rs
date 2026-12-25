@@ -1,5 +1,6 @@
 use crate::editor::ROTATION_FLAGS;
 use crate::menu::MenuAction;
+use crate::panels::object_list;
 use crate::selection::ItemRef;
 use crate::state::AppState;
 use crate::viewer::gizmo::{Gizmo, GizmoMode, Projector};
@@ -215,7 +216,8 @@ fn input(ui: &egui::Ui, state: &mut AppState, response: &egui::Response, view: &
             state.viewport.camera.advance(scroll * WHEEL_NOTCH, target);
         }
     }
-    let nothing_focused = ui.memory(|m| m.focused().is_none());
+    let list_focused = object_list::has_focus(ui.ctx());
+    let nothing_focused = list_focused || ui.memory(|m| m.focused().is_none());
     if response.has_focus() {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
@@ -229,11 +231,11 @@ fn input(ui: &egui::Ui, state: &mut AppState, response: &egui::Response, view: &
         });
     }
     if response.has_focus() || (response.hovered() && nothing_focused) {
-        keyboard(ui, state, modifiers);
+        keyboard(ui, state, modifiers, !list_focused);
     }
 }
 
-fn keyboard(ui: &egui::Ui, state: &mut AppState, modifiers: egui::Modifiers) {
+fn keyboard(ui: &egui::Ui, state: &mut AppState, modifiers: egui::Modifiers, arrows: bool) {
     use egui::Key;
     const AREAS: [Key; 8] = [
         Key::Num0,
@@ -255,7 +257,7 @@ fn keyboard(ui: &egui::Ui, state: &mut AppState, modifiers: egui::Modifiers) {
         return;
     }
     let (forward, side, seconds) = ui.input(|i| {
-        let down = |keys: [Key; 2]| keys.iter().any(|k| i.key_down(*k));
+        let down = |[letter, arrow]: [Key; 2]| i.key_down(letter) || (arrows && i.key_down(arrow));
         let axis = |plus, minus| {
             if down(plus) {
                 1.0

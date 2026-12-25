@@ -1,46 +1,28 @@
+use crate::browser::{Group, Row, step};
 use crate::layout::SidebarTab;
 use crate::panels::placeholder;
 use crate::selection::ItemRef;
 use crate::state::AppState;
 use eframe::egui;
-use quad64_sm64::{ObjectKind, WarpKind};
-
-struct Group {
-    title: &'static str,
-    items: Vec<(ItemRef, String)>,
-}
+use quad64_sm64::WarpKind;
 
 fn object_groups(state: &AppState) -> Option<Vec<Group>> {
-    let session = state.service.session()?;
-    let level = session.level().ok()?;
-    let entries = session.list_objects(level.current_area_id()).ok()?;
-    let group = |title, kind| Group {
-        title,
-        items: entries
-            .iter()
-            .filter(|e| e.id.kind == kind)
-            .filter_map(|e| {
-                let name = session.object_name(e.object.data()).ok()?;
-                Some((ItemRef::Object(e.id), name))
-            })
-            .collect(),
-    };
-    Some(vec![
-        group("3D Objects", ObjectKind::Regular),
-        group("Macro 3D Objects", ObjectKind::Macro),
-        group("Special 3D Objects", ObjectKind::Special),
-    ])
+    state.browser.groups(state.service.session()?).ok()
 }
 
 fn warp_groups(state: &AppState) -> Option<Vec<Group>> {
     let session = state.service.session()?;
     let entries = session.list_warps(session.current_area_id().ok()?).ok()?;
-    let group = |title, kind| Group {
-        title,
-        items: entries
+    let group = |title: &str, kind| Group {
+        title: title.into(),
+        rows: entries
             .iter()
             .filter(|e| e.id.kind == kind)
-            .map(|e| (ItemRef::Warp(e.id), session.warp_name(&e.warp)))
+            .map(|e| Row {
+                item: ItemRef::Warp(e.id),
+                name: session.warp_name(&e.warp),
+                area: None,
+            })
             .collect(),
     };
     Some(vec![
@@ -50,48 +32,111 @@ fn warp_groups(state: &AppState) -> Option<Vec<Group>> {
     ])
 }
 
+fn focus_id() -> egui::Id {
+    egui::Id::unique("object_list")
+}
+
+pub fn has_focus(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(focus_id()))
+}
+
+fn keep_arrows(ui: &egui::Ui) {
+    ui.interact(
+        ui.available_rect_before_wrap(),
+        focus_id(),
+        egui::Sense::focusable_noninteractive(),
+    );
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            focus_id(),
+            egui::EventFilter {
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+}
+
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
+    let browsing = state.layout.sidebar_tab == SidebarTab::Objects && state.browser.open;
     let (groups, empty) = match state.layout.sidebar_tab {
+        SidebarTab::Objects if browsing && !state.browser.filter.is_empty() => {
+            (object_groups(state), "No matches")
+        }
         SidebarTab::Objects => (object_groups(state), "No objects"),
         SidebarTab::Warps => (warp_groups(state), "No warps"),
     };
-    let Some(groups) = groups.filter(|g| g.iter().any(|g| !g.items.is_empty())) else {
+    let Some(groups) = groups.filter(|g| g.iter().any(|g| !g.rows.is_empty())) else {
         placeholder(ui, empty);
         return;
     };
+    if browsing {
+        keep_arrows(ui);
+    }
     let extend = ui.input(|i| i.modifiers.command);
     let reveal = std::mem::take(&mut state.reveal_selection);
+    let mut stepped = Vec::new();
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
             for group in groups {
-                egui::CollapsingHeader::new(format!("{} ({})", group.title, group.items.len()))
-                    .id_salt(group.title)
-                    .default_open(true)
-                    .open(
-                        (reveal
-                            && group
-                                .items
-                                .iter()
-                                .any(|(i, _)| state.selection.contains(*i)))
-                        .then_some(true),
-                    )
-                    .show(ui, |ui| {
-                        for (item, name) in group.items {
-                            let selected = state.selection.contains(item);
-                            let row = ui
-                                .push_id(item, |ui| {
-                                    ui.add(egui::Button::selectable(selected, name).truncate())
-                                })
-                                .inner;
-                            if row.clicked() {
-                                state.selection.click(item, extend);
+                let revealed =
+                    reveal && group.rows.iter().any(|r| state.selection.contains(r.item));
+                let items: Vec<ItemRef> = group.rows.iter().map(|r| r.item).collect();
+                let shown =
+                    egui::CollapsingHeader::new(format!("{} ({})", group.title, group.rows.len()))
+                        .id_salt(&group.title)
+                        .default_open(true)
+                        .open(revealed.then_some(true))
+                        .show(ui, |ui| {
+                            for row in group.rows {
+                                show_row(ui, state, row, extend, reveal, browsing);
                             }
-                            if reveal && selected {
-                                row.scroll_to_me(Some(egui::Align::Center));
-                            }
-                        }
-                    });
+                        });
+                if shown.body_returned.is_some() {
+                    stepped.extend(items);
+                }
             }
         });
+    if browsing && has_focus(ui.ctx()) {
+        let (up, down) = ui.input(|i| {
+            let presses = |key| i.num_presses(key);
+            (presses(egui::Key::ArrowUp), presses(egui::Key::ArrowDown))
+        });
+        if up != down
+            && let Some(item) = step(&stepped, state.selection.primary(), down > up)
+        {
+            state.pick(item, false);
+            state.reveal_selection = true;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+fn show_row(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    row: Row,
+    extend: bool,
+    reveal: bool,
+    browsing: bool,
+) {
+    let selected = state.selection.contains(row.item);
+    let mut button = egui::Button::selectable(selected, row.name).truncate();
+    if let Some(area) = row.area {
+        let width = ui.available_width();
+        button = button
+            .min_size(egui::vec2(width, 0.0))
+            .right_text(egui::RichText::new(format!("Area {area}")).weak());
+    }
+    let response = ui.push_id(row.item, |ui| ui.add(button)).inner;
+    if response.clicked() {
+        state.pick(row.item, extend);
+        if browsing {
+            ui.memory_mut(|m| m.request_focus(focus_id()));
+        }
+    }
+    if reveal && selected {
+        response.scroll_to_me(Some(egui::Align::Center));
+    }
 }

@@ -1,4 +1,5 @@
 pub mod app;
+pub mod browser;
 pub mod dialogs;
 pub mod editor;
 pub mod file_dialog;
@@ -16,6 +17,7 @@ pub mod textures;
 pub mod viewer;
 
 pub use app::{APP_TITLE, Quad64App, native_options, run};
+pub use browser::{Browser, GroupBy, SortBy};
 pub use file_dialog::{FileDialog, FileRequest, ROM_FILTERS, SAVE_FORMATS, SaveFormat};
 pub use layout::{CentralView, LayoutState, SidebarTab};
 pub use menu::MenuAction;

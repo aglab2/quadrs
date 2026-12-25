@@ -1,3 +1,4 @@
+use crate::browser::Browser;
 use crate::dialogs::level_label;
 use crate::file_dialog::{FileDialog, FileRequest};
 use crate::layout::{LayoutState, SidebarTab};
@@ -22,6 +23,7 @@ pub struct AppState {
     pub rom_info_open: bool,
     pub error: Option<String>,
     pub selection: Selection,
+    pub browser: Browser,
     pub reveal_selection: bool,
     pub picker: Option<Picker>,
     pub rename: Option<String>,
@@ -187,6 +189,17 @@ impl AppState {
                 self.status = format!("Switched to area {area_id}");
             }
             Err(e) => self.fail(format!("Failed to load area {area_id}: {e}")),
+        }
+    }
+
+    pub fn pick(&mut self, item: ItemRef, extend: bool) {
+        let area = match item {
+            ItemRef::Object(id) => id.area_id,
+            ItemRef::Warp(id) => id.area_id,
+        };
+        self.load_area(area);
+        if self.service.current_area_id() == Some(area) {
+            self.selection.click(item, extend);
         }
     }
 

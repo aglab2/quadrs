@@ -1,3 +1,4 @@
+use crate::browser::{Browser, GroupBy, SortBy};
 use crate::layout::{
     SidebarTab, properties_default_height, properties_height_range, sidebar_default_width,
     sidebar_width_range,
@@ -24,7 +25,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> egui::Rect {
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 level_select::show(ui, state);
                 ui.separator();
-                tabs(ui, &mut state.layout.sidebar_tab);
+                tabs(ui, state);
                 ui.separator();
                 object_list::show(ui, state);
             });
@@ -33,10 +34,69 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> egui::Rect {
         .rect
 }
 
-fn tabs(ui: &mut egui::Ui, current: &mut SidebarTab) {
+fn tabs(ui: &mut egui::Ui, state: &mut AppState) {
     ui.horizontal(|ui| {
         for tab in SidebarTab::ALL {
-            ui.selectable_value(current, tab, tab.label());
+            ui.selectable_value(&mut state.layout.sidebar_tab, tab, tab.label());
         }
+        if state.layout.sidebar_tab == SidebarTab::Objects {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if search_button(ui, state.browser.open).clicked() {
+                    state.browser.open = !state.browser.open;
+                }
+            });
+        }
+    });
+    if state.layout.sidebar_tab == SidebarTab::Objects && state.browser.open {
+        browser(ui, &mut state.browser);
+    }
+}
+
+fn search_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+    const HINT: &str = "Search, group and sort objects";
+    let icon = egui::IdSalt::new("search_icon");
+    let button = egui::Button::selectable(open, egui::Atom::custom(icon, egui::Vec2::splat(12.0)))
+        .atom_ui(ui);
+    let response = button.response.clone();
+    if let Some(rect) = button.rect(icon) {
+        let stroke = egui::Stroke::new(
+            1.5,
+            ui.style().interact_selectable(&response, open).text_color(),
+        );
+        let center = rect.min + egui::vec2(5.0, 5.0);
+        ui.painter().circle_stroke(center, 4.0, stroke);
+        ui.painter()
+            .line_segment([center + egui::Vec2::splat(3.0), rect.max], stroke);
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, HINT));
+    response.on_hover_text(HINT)
+}
+
+fn browser(ui: &mut egui::Ui, browser: &mut Browser) {
+    ui.add_space(2.0);
+    ui.add(
+        egui::TextEdit::singleline(&mut browser.filter)
+            .hint_text("Filter objects in all areas")
+            .desired_width(f32::INFINITY),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Group");
+        egui::ComboBox::from_id_salt("group_by")
+            .width(0.0)
+            .selected_text(browser.group_by.label())
+            .show_ui(ui, |ui| {
+                for option in GroupBy::ALL {
+                    ui.selectable_value(&mut browser.group_by, option, option.label());
+                }
+            });
+        ui.label("Sort");
+        egui::ComboBox::from_id_salt("sort_by")
+            .width(0.0)
+            .selected_text(browser.sort_by.label())
+            .show_ui(ui, |ui| {
+                for option in SortBy::ALL {
+                    ui.selectable_value(&mut browser.sort_by, option, option.label());
+                }
+            });
     });
 }
