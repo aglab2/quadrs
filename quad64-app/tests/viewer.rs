@@ -1226,8 +1226,7 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
     let session = h.state.service.session().unwrap();
     let map = &session.level().unwrap().area(1).unwrap().collision;
     let rows = surface_rows(map);
-    let mut listed: Vec<[u8; 3]> = rows.iter().flat_map(|r| r.colors.clone()).collect();
-    assert_eq!(listed.len(), map.surfaces.len());
+    let mut listed: Vec<[u8; 3]> = rows.iter().map(|r| r.color).collect();
     let model = SceneModel::from_collision(map);
     let mut drawn: Vec<[u8; 3]> = model.meshes[0]
         .vertices
@@ -1239,6 +1238,16 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
         colors.dedup();
     }
     assert_eq!(listed, drawn);
+    assert_eq!(listed.len(), rows.len());
+
+    let mut split = map.clone();
+    split.surfaces.extend(map.surfaces.clone());
+    let vertices = SceneModel::from_collision(&split).meshes[0]
+        .vertices
+        .clone();
+    let (first, second) = vertices.split_at(vertices.len() / 2);
+    assert!(first.iter().zip(second).all(|(a, b)| a.color == b.color));
+    assert_eq!(surface_rows(&split).len(), rows.len());
 
     h.click("Floor effects");
     assert!(h.shows("Steep jump") && h.shows(not_slippery));

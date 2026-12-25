@@ -6,7 +6,7 @@ use crate::state::AppState;
 use crate::viewer::floors::{FloorMesh, floor_color};
 use crate::viewer::gizmo::{Gizmo, GizmoMode, Projector};
 use crate::viewer::gpu::ViewportCallback;
-use crate::viewer::scene::surface_color;
+use crate::viewer::scene::{surface_color, surface_kinds};
 use crate::viewer::view::{Drag, PadDrag, orbit_target, pick, projector};
 use crate::viewer::walls::{WALL_KINDS, WallOverlay, wall_color, wall_label};
 use crate::viewer::{CameraMode, frame_for};
@@ -146,24 +146,22 @@ fn swatch(ui: &mut egui::Ui, [r, g, b]: [u8; 3]) {
 
 pub struct SurfaceRow {
     pub label: String,
-    pub colors: Vec<[u8; 3]>,
+    pub color: [u8; 3],
 }
 
 pub fn surface_rows(map: &CollisionMap) -> Vec<SurfaceRow> {
-    let mut rows: Vec<SurfaceRow> = Vec::new();
-    for (i, surface) in map.surfaces.iter().enumerate() {
-        let [r, g, b, _] = surface_color(i).map(|c| (c * 255.0).round() as u8);
-        let name = surface_name(surface.kind).unwrap_or("Unknown");
-        let label = format!("{name} (0x{:02X})", surface.kind);
-        match rows.iter_mut().find(|row| row.label == label) {
-            Some(row) => row.colors.push([r, g, b]),
-            None => rows.push(SurfaceRow {
-                label,
-                colors: vec![[r, g, b]],
-            }),
-        }
-    }
-    rows
+    surface_kinds(map)
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            let [r, g, b, _] = surface_color(i).map(|c| (c * 255.0).round() as u8);
+            let name = surface_name(kind).unwrap_or("Unknown");
+            SurfaceRow {
+                label: format!("{name} (0x{kind:02X})"),
+                color: [r, g, b],
+            }
+        })
+        .collect()
 }
 
 fn legends(ui: &mut egui::Ui, view: egui::Rect, state: &AppState) {
@@ -203,9 +201,7 @@ fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, max_height: f32) {
                 for row in surface_rows(map) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        for color in row.colors {
-                            swatch(ui, color);
-                        }
+                        swatch(ui, row.color);
                         ui.add_space(4.0);
                         ui.add(egui::Label::new(row.label).truncate());
                     });

@@ -255,8 +255,10 @@ impl SceneModel {
         let count = map.vertices.len();
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
-        for (i, surface) in map.surfaces.iter().enumerate() {
-            let color = surface_color(i);
+        let kinds = surface_kinds(map);
+        for surface in &map.surfaces {
+            let index = kinds.iter().position(|kind| *kind == surface.kind);
+            let color = surface_color(index.unwrap_or_default());
             for t in surface
                 .indices
                 .iter()
@@ -300,6 +302,16 @@ impl SceneModel {
     pub fn triangle_count(&self) -> usize {
         self.meshes.iter().map(|m| m.triangles.len() / 3).sum()
     }
+}
+
+pub fn surface_kinds(map: &CollisionMap) -> Vec<u16> {
+    let mut kinds = Vec::new();
+    for surface in &map.surfaces {
+        if !kinds.contains(&surface.kind) {
+            kinds.push(surface.kind);
+        }
+    }
+    kinds
 }
 
 pub fn surface_color(index: usize) -> [f32; 4] {
