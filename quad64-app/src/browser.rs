@@ -6,15 +6,17 @@ pub enum GroupBy {
     #[default]
     Kind,
     Acts,
+    Category,
 }
 
 impl GroupBy {
-    pub const ALL: [Self; 2] = [Self::Kind, Self::Acts];
+    pub const ALL: [Self; 3] = [Self::Kind, Self::Acts, Self::Category];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Kind => "Kind",
             Self::Acts => "Acts",
+            Self::Category => "Category",
         }
     }
 }
@@ -160,6 +162,11 @@ impl Browser {
         let mut groups = match self.group_by {
             GroupBy::Kind => by_kind(entries),
             GroupBy::Acts => grouped(entries, ActGroup::of, |acts| acts.title()),
+            GroupBy::Category => grouped(
+                entries,
+                |e| session.object_category(e.object.data().behavior),
+                |category| category.label().into(),
+            ),
         };
         groups.retain(|g| !g.rows.is_empty());
         Ok(groups)

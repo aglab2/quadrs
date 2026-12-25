@@ -2,8 +2,8 @@ use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
     AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
-    LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectKind, RomFormat, RomSession,
-    TextureCategory, TextureFilter, TextureFormat, TextureWrap, decode_texture,
+    LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectCategory, ObjectKind, RomFormat,
+    RomSession, TextureCategory, TextureFilter, TextureFormat, TextureWrap, decode_texture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -44,6 +44,7 @@ struct Fork {
     behavior_names: [usize; 4],
     behavior_names_without_symbols: [usize; 4],
     placed_behaviors_without_names: usize,
+    objects_without_category: [usize; 2],
     levels_with_matching_collision: &'static [u16],
 }
 
@@ -473,6 +474,7 @@ fn check(fork: &Fork) {
     };
     let want = capitals(source_levels(fork.source));
     assert_eq!(capitals(levels.clone()), want, "{}", fork.rom);
+    let mut categories = [0; 2];
     let mut totals = [0; 3];
     let mut behaviors = BTreeSet::new();
     let mut matching = BTreeSet::new();
@@ -501,6 +503,13 @@ fn check(fork: &Fork) {
                 .filter(|o| o.id.kind == ObjectKind::Regular)
                 .count();
         }
+        for area in session.level().unwrap().area_ids() {
+            for entry in session.list_objects(area).unwrap() {
+                let category = session.object_category(entry.object.data().behavior);
+                categories[0] += usize::from(category == ObjectCategory::Other);
+                categories[1] += 1;
+            }
+        }
         for behavior in used {
             if behaviors.insert(behavior) {
                 let dump = session
@@ -513,6 +522,11 @@ fn check(fork: &Fork) {
         assert!(!textures.is_empty() || id == ENDING, "{name}");
     }
     assert_eq!(totals, fork.totals, "areas, warps, objects");
+    assert_eq!(
+        categories, fork.objects_without_category,
+        "{}: categories",
+        fork.rom
+    );
     let names = session.behavior_names();
     let unnamed = behaviors.iter().filter(|b| names.get(**b).is_none());
     assert_eq!(
@@ -547,6 +561,7 @@ forks! {
         behavior_names: [516, 1, 3, 1],
         behavior_names_without_symbols: [497, 1, 0, 23],
         placed_behaviors_without_names: 1,
+        objects_without_category: [109, 2087],
         levels_with_matching_collision: &[0x09, 0x05, 0x04, 0x07, 0x0B, 0x06, 0x1A, 0x15],
     };
     green_stars_parses: Fork {
@@ -560,6 +575,7 @@ forks! {
         behavior_names: [520, 1, 0, 0],
         behavior_names_without_symbols: [517, 0, 0, 4],
         placed_behaviors_without_names: 0,
+        objects_without_category: [16, 1747],
         levels_with_matching_collision: &[0x09, 0x04, 0x16, 0x08, 0x0A, 0x0D, 0x06, 0x1A, 0x13, 0x15, 0x1C, 0x12],
     };
     pj74_parses: Fork {
@@ -573,6 +589,7 @@ forks! {
         behavior_names: [595, 34, 16, 3],
         behavior_names_without_symbols: [490, 0, 0, 158],
         placed_behaviors_without_names: 1,
+        objects_without_category: [567, 3534],
         levels_with_matching_collision: &[0x04, 0x0B, 0x1B, 0x27, 0x29, 0x2A, 0x2B, 0x2C, 0x2E],
     };
     hackersm64_parses: Fork {
@@ -593,6 +610,7 @@ forks! {
         behavior_names: [521, 0, 0, 0],
         behavior_names_without_symbols: [521, 0, 0, 0],
         placed_behaviors_without_names: 0,
+        objects_without_category: [24, 2735],
         levels_with_matching_collision: &[0x09, 0x04, 0x0B, 0x12],
     };
     golf_course_parses: Fork {
@@ -609,6 +627,7 @@ forks! {
         behavior_names: [523, 2, 0, 0],
         behavior_names_without_symbols: [520, 0, 0, 5],
         placed_behaviors_without_names: 0,
+        objects_without_category: [45, 1194],
         levels_with_matching_collision: &[0x04, 0x0B, 0x12],
     };
     sm74_parses: Fork {
@@ -622,6 +641,7 @@ forks! {
         behavior_names: [265, 5, 1, 0],
         behavior_names_without_symbols: [261, 8, 0, 2],
         placed_behaviors_without_names: 0,
+        objects_without_category: [31, 1665],
         levels_with_matching_collision: &[],
     };
     star_road_parses: Fork {
@@ -635,6 +655,7 @@ forks! {
         behavior_names: [307, 22, 57, 7],
         behavior_names_without_symbols: [0, 0, 0, 393],
         placed_behaviors_without_names: 7,
+        objects_without_category: [546, 2506],
         levels_with_matching_collision: &[0x24, 0x21],
     };
     ma2_parses: Fork {
@@ -652,6 +673,7 @@ forks! {
         behavior_names: [407, 0, 0, 0],
         behavior_names_without_symbols: [221, 16, 0, 170],
         placed_behaviors_without_names: 2,
+        objects_without_category: [1769, 6479],
         levels_with_matching_collision: &[0x09, 0x25, 0x28, 0x33],
     };
     monstrous_manor_parses: Fork {
@@ -668,6 +690,7 @@ forks! {
         behavior_names: [0, 0, 0, 0],
         behavior_names_without_symbols: [0, 0, 0, 0],
         placed_behaviors_without_names: 353,
+        objects_without_category: [2515, 3003],
         levels_with_matching_collision: &[0x09, 0x12],
     };
 }

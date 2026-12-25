@@ -19,6 +19,7 @@ pub mod levelscript;
 mod listing;
 pub mod materials;
 pub mod mutation;
+mod object_table;
 pub mod render_mode;
 pub mod rom;
 pub mod segments;
@@ -89,6 +90,7 @@ pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
     encode_macro_rotation, encode_special_rotation,
 };
+pub use object_table::{KnownObject, ObjectCategory};
 pub use render_mode::{AlphaMode, LayerModes, RenderMode};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
 pub use segments::{

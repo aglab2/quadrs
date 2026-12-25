@@ -18,7 +18,7 @@ unique in its section. Levels, areas and models are in hex: `09:01:macro:007` is
 
 | Sections | Built by |
 |---|---|
-| `levels`, `areas`, `objects`, `objects_in_acts`, `warps`, `macro_presets`, `special_presets` | `placement.rs` |
+| `levels`, `areas`, `objects`, `objects_in_acts`, `object_categories`, `warps`, `macro_presets`, `special_presets` | `placement.rs` |
 | `rom_info`, `level_scripts`, `segments`, `mio0`, `behaviors`, `data_files` | `scripts.rs` |
 | `geo_*`, `models`, `meshes`, `combined_meshes` | `models.rs` |
 | `texture_codecs`, `texture_lists`, `textures`, `other_textures`, `skies`, `texture_edits` | `textures.rs` |

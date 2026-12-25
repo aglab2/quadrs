@@ -295,3 +295,23 @@ fn the_selected_act_grays_out_objects_and_drives_the_wall_search() {
     h.state.apply(MenuAction::LoadLevel(0x1E));
     assert_eq!(h.state.service.game_act(h.state.browser.act), 1);
 }
+
+#[test]
+fn objects_are_grouped_by_category() {
+    let Some(mut h) = loaded(0x09) else { return };
+    click_search(&mut h);
+    h.click("Kind");
+    h.click("Category");
+    assert!(h.visible().iter().any(|(t, _)| t.starts_with("Coins (")));
+    let mut want: BTreeMap<&str, usize> = BTreeMap::new();
+    for object in records("objects") {
+        if id(object).starts_with("09:") {
+            let known = golden::record("object_categories", text(object, "behavior"));
+            *want.entry(text(known, "category")).or_default() += 1;
+        }
+    }
+    let groups = listed(&h);
+    assert_eq!(groups[0].0, "Coins");
+    let got: BTreeMap<&str, usize> = groups.iter().map(|(t, r)| (t.as_str(), r.len())).collect();
+    assert_eq!(got, want);
+}

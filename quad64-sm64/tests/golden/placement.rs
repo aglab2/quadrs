@@ -1,7 +1,8 @@
-use crate::format::{Sections, hex_bytes, hex8, line, sha1_hex};
+use crate::format::{Sections, hex_bytes, hex8, line, row, sha1_hex};
 use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{LevelObject, LevelWarp, ObjectKind, PresetMacroEntry, RomSession, WarpKind};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 struct Rom {
@@ -177,6 +178,7 @@ pub fn placement(rom: &[u8]) -> Sections {
     });
     let (mut levels, mut areas, mut objects, mut warps) = (vec![], vec![], vec![], vec![]);
     let mut acts = vec![];
+    let mut behaviors = BTreeMap::<u32, usize>::new();
     let (mut macro_presets, mut special_presets) = (vec![], vec![]);
     for info in session.list_levels().to_vec() {
         let loaded = session.load_level(info.level_id)?;
@@ -210,6 +212,7 @@ pub fn placement(rom: &[u8]) -> Sections {
                 acts: [1, 2, 3, 4, 5, 6].map(in_act),
             }));
             for entry in entries {
+                *behaviors.entry(entry.object.data().behavior).or_default() += 1;
                 let kind = object_kind(entry.id.kind);
                 let key = format!("{id:02X}:{:02X}:{kind}:{:03}", area.area_id, entry.id.index);
                 let name = session.object_name(entry.object.data()).unwrap();
@@ -248,12 +251,23 @@ pub fn placement(rom: &[u8]) -> Sections {
             .map(|(i, p)| preset_row(format!("macro:{i:03}"), p))
             .collect();
     }
+    let categories = behaviors
+        .into_iter()
+        .map(|(behavior, objects)| {
+            row! {
+                "id": hex8(behavior),
+                "category": session.object_category(behavior).label(),
+                "objects": objects,
+            }
+        })
+        .collect();
     Ok(vec![
         ("rom", vec![header]),
         ("levels", levels),
         ("areas", areas),
         ("objects", objects),
         ("objects_in_acts", acts),
+        ("object_categories", categories),
         ("warps", warps),
         ("macro_presets", macro_presets),
         ("special_presets", special_presets),

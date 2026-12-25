@@ -18,6 +18,7 @@ use crate::level::{
 use crate::levelscript::{LevelScript, parse_level_script_with};
 use crate::listing::{Listing, group_bytes, group_bytes_losslessly, plain_bytes};
 use crate::mutation::{RomBuffer, RomPatch, RomWrite};
+use crate::object_table::{KnownObject, ObjectCategory};
 use crate::rom::{
     RomFormat, RomKind, RomRegion, detect_format, detect_kind, detect_region,
     normalize_to_big_endian,
@@ -673,6 +674,19 @@ impl RomSession {
 
     pub fn behavior_names(&self) -> &BehaviorNames {
         &self.behavior_names
+    }
+
+    pub fn known_object(&self, behavior: u32) -> Option<&'static KnownObject> {
+        if self.is_decomp() {
+            KnownObject::named(self.behavior_names.name(behavior)?)
+        } else {
+            KnownObject::at(behavior)
+        }
+    }
+
+    pub fn object_category(&self, behavior: u32) -> ObjectCategory {
+        self.known_object(behavior)
+            .map_or(ObjectCategory::Other, |o| o.category)
     }
 
     pub fn object_name(&self, data: &ObjectData) -> ServiceResult<String> {
