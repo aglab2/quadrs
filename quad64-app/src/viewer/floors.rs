@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const OPACITY: u8 = 0xF0;
 const LIFT: [f32; 3] = [0.0, 30.0, 0.0];
 
-fn effect_color(effect: FloorEffect) -> [u8; 3] {
+pub(crate) fn effect_color(effect: FloorEffect) -> [u8; 3] {
     match effect {
         FloorEffect::Default => [0xB8, 0xB8, 0xB8],
         FloorEffect::NotSlippery => [0x5B, 0xE0, 0x2E],

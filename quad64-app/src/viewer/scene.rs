@@ -1,3 +1,4 @@
+use crate::viewer::surfaces::surface_color;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use quad64_sm64::{
@@ -255,10 +256,9 @@ impl SceneModel {
         let count = map.vertices.len();
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
-        let kinds = surface_kinds(map);
         for surface in &map.surfaces {
-            let index = kinds.iter().position(|kind| *kind == surface.kind);
-            let color = surface_color(index.unwrap_or_default());
+            let [r, g, b] = surface_color(surface.kind).map(|c| f32::from(c) / 255.0);
+            let color = [r, g, b, 1.0];
             for t in surface
                 .indices
                 .iter()
@@ -302,27 +302,6 @@ impl SceneModel {
     pub fn triangle_count(&self) -> usize {
         self.meshes.iter().map(|m| m.triangles.len() / 3).sum()
     }
-}
-
-pub fn surface_kinds(map: &CollisionMap) -> Vec<u16> {
-    let mut kinds = Vec::new();
-    for surface in &map.surfaces {
-        if !kinds.contains(&surface.kind) {
-            kinds.push(surface.kind);
-        }
-    }
-    kinds
-}
-
-pub fn surface_color(index: usize) -> [f32; 4] {
-    let hue = (index as f32 * 0.618_034).fract() * 6.0;
-    let level = [0.95, 0.75, 0.55][index % 3];
-    let channel = |offset: f32| {
-        let h = (hue + offset) % 6.0;
-        let ramp = (2.0 - (h - 2.0).abs()).clamp(0.0, 1.0);
-        level * (0.35 + 0.65 * ramp)
-    };
-    [channel(2.0), channel(0.0), channel(4.0), 1.0]
 }
 
 impl Scene {

@@ -4,6 +4,7 @@ pub mod gizmo;
 pub mod gpu;
 pub mod picking;
 pub mod scene;
+pub mod surfaces;
 pub mod view;
 pub mod walls;
 

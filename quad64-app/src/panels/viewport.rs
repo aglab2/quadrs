@@ -6,7 +6,7 @@ use crate::state::AppState;
 use crate::viewer::floors::{FloorMesh, floor_color};
 use crate::viewer::gizmo::{Gizmo, GizmoMode, Projector};
 use crate::viewer::gpu::ViewportCallback;
-use crate::viewer::scene::{surface_color, surface_kinds};
+use crate::viewer::surfaces::{surface_color, surface_kinds};
 use crate::viewer::view::{Drag, PadDrag, orbit_target, pick, projector};
 use crate::viewer::walls::{WALL_KINDS, WallOverlay, wall_color, wall_label};
 use crate::viewer::{CameraMode, frame_for};
@@ -152,13 +152,11 @@ pub struct SurfaceRow {
 pub fn surface_rows(map: &CollisionMap) -> Vec<SurfaceRow> {
     surface_kinds(map)
         .into_iter()
-        .enumerate()
-        .map(|(i, kind)| {
-            let [r, g, b, _] = surface_color(i).map(|c| (c * 255.0).round() as u8);
+        .map(|kind| {
             let name = surface_name(kind).unwrap_or("Unknown");
             SurfaceRow {
                 label: format!("{name} (0x{kind:02X})"),
-                color: [r, g, b],
+                color: surface_color(kind),
             }
         })
         .collect()
