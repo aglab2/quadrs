@@ -409,11 +409,6 @@ fn text_is_cached_and_invalidated() {
     assert_eq!(h.state.script_dumps.area_id, 2);
     h.click("LevelScript");
     assert_eq!(h.copy(), level_text);
-
-    h.state.apply(MenuAction::CloseRom);
-    h.state.resolve_unsaved(false);
-    assert!(h.shows("No level loaded"));
-    assert_eq!(h.state.script_dumps.text().as_str(), "");
 }
 
 #[test]

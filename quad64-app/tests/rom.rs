@@ -69,9 +69,6 @@ fn app_state_area_summaries_match_goldens() {
     assert!(state.error.take().unwrap().contains("area 7"));
     assert!(!state.open_rom("/nonexistent/quad64.z64"));
     assert_eq!(state.service.area_summary().unwrap(), before);
-
-    state.apply(MenuAction::CloseRom);
-    assert!(!state.service.is_loaded());
 }
 
 #[test]

@@ -180,7 +180,8 @@ fn settings(ctx: &egui::Context, state: &mut AppState) {
     let Some(mut draft) = state.settings_draft.take() else {
         return;
     };
-    let mut save = false;
+    let button_focused = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
+    let mut save = !button_focused && ctx.input(|i| i.key_pressed(egui::Key::Enter));
     let mut cancel = false;
     let mut browse = false;
     let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
@@ -237,7 +238,7 @@ fn settings(ctx: &egui::Context, state: &mut AppState) {
         );
         ui.separator();
         ui.horizontal(|ui| {
-            save = ui.button("Save").clicked();
+            save |= ui.button("Save").clicked();
             cancel = ui.button("Cancel").clicked();
         });
     });

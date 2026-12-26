@@ -11,7 +11,6 @@ pub enum MenuAction {
     ShowExport,
     ShowCoins,
     ShowRomInfo,
-    CloseRom,
     RenameCombo,
     ShowSettings,
     ShowControls,
@@ -35,11 +34,8 @@ pub fn file_menu(ui: &mut egui::Ui, rom_loaded: bool) -> Option<MenuAction> {
         item(ui, rom_loaded, "Export JSON...", "", MenuAction::ShowExport);
         item(ui, rom_loaded, "Coin Counter", "", MenuAction::ShowCoins);
         item(ui, rom_loaded, "ROM Info", "", MenuAction::ShowRomInfo);
-        item(ui, true, "Settings", "", MenuAction::ShowSettings);
+        item(ui, true, "Settings", "Ctrl+T", MenuAction::ShowSettings);
         item(ui, true, "Controls", "", MenuAction::ShowControls);
-        ui.separator();
-        item(ui, rom_loaded, "Close ROM", "", MenuAction::CloseRom);
-        item(ui, true, "Exit", "", MenuAction::Quit);
     });
     action
 }

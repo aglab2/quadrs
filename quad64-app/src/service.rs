@@ -33,10 +33,6 @@ impl RomService {
         Ok(self.session.insert(session).metadata())
     }
 
-    pub fn close(&mut self) -> Option<RomSession> {
-        self.session.take()
-    }
-
     pub fn is_loaded(&self) -> bool {
         self.session.is_some()
     }

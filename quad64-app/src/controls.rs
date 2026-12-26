@@ -44,6 +44,7 @@ pub const CONTROLS: [ControlGroup; 3] = [
             ("Ctrl+Shift+Z, Ctrl+Y", "Redo"),
             ("Ctrl+O", "Load ROM"),
             ("Ctrl+S", "Save ROM"),
+            ("Ctrl+T", "Settings"),
         ],
     },
 ];

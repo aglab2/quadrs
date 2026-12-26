@@ -81,8 +81,6 @@ fn the_window_shows_areas_acts_and_objects() {
     assert_eq!([count("141"), count("146")], [1, 4]);
     assert_eq!(columns(&h), [1, 3, 4, 5, 6]);
     assert!(h.shows("Act 1") && !h.shows("Act 2") && h.shows("Act 3"));
-    h.state.apply(MenuAction::CloseRom);
-    assert!(!h.state.coins.open);
 }
 
 #[test]

@@ -325,7 +325,7 @@ fn unsaved_changes_are_guarded() {
     h.state.file_dialog = FileDialog::Closed;
 
     h.enter("Z", "112");
-    h.state.apply(MenuAction::CloseRom);
+    h.state.apply(MenuAction::OpenRom);
     assert!(h.state.service.is_loaded());
     std::fs::remove_dir_all(&dir).unwrap();
     h.click("Yes");
@@ -352,6 +352,45 @@ fn unsaved_changes_are_guarded() {
 }
 
 #[test]
+fn enter_saves_the_settings() {
+    let Some(rom) = fixture() else { return };
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(&rom));
+    h.state.apply(MenuAction::LoadLevel(BOB));
+    h.click("Tilting Bridge");
+    let open = |h: &mut Harness| {
+        h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        h.key(egui::Key::T);
+        h.modifiers = egui::Modifiers::NONE;
+        assert!(h.state.settings_draft.is_some());
+    };
+
+    open(&mut h);
+    h.click("Enable wireframe");
+    h.key(egui::Key::Enter);
+    assert!(h.state.settings_draft.is_none());
+    assert!(h.state.settings.wireframe);
+
+    open(&mut h);
+    let value = format!("{:.0}", h.state.settings.field_of_view);
+    h.click(&value);
+    h.frame(Vec::new());
+    h.type_text("77");
+    h.key(egui::Key::Enter);
+    assert!(h.state.settings_draft.is_none());
+    assert_eq!(h.state.settings.field_of_view, 77.0);
+
+    open(&mut h);
+    h.click("Enable wireframe");
+    h.modifiers = egui::Modifiers::SHIFT;
+    h.key(egui::Key::Tab);
+    h.modifiers = egui::Modifiers::NONE;
+    h.key(egui::Key::Enter);
+    assert!(h.state.settings_draft.is_none());
+    assert!(h.state.settings.wireframe);
+}
+
+#[test]
 fn settings_and_combo_names_survive_a_restart() {
     let Some(rom) = fixture() else { return };
     let dir = temp_dir("settings");
@@ -373,8 +412,14 @@ fn settings_and_combo_names_survive_a_restart() {
     h.click("Enable wireframe");
     h.click("Cancel");
     assert!(!h.state.settings.wireframe);
-    h.state.apply(MenuAction::ShowSettings);
+    h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    h.key(egui::Key::T);
+    h.modifiers = egui::Modifiers::NONE;
     h.click("Enable wireframe");
+    h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    h.key(egui::Key::T);
+    h.modifiers = egui::Modifiers::NONE;
+    assert!(h.state.settings_draft.as_ref().unwrap().wireframe);
     h.state.settings_draft.as_mut().unwrap().number_format = NumberFormat::SignedHex;
     h.click("Save");
     assert!(h.state.open_rom(&rom));

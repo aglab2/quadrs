@@ -371,7 +371,7 @@ impl AppState {
 
     fn guarded(&self, action: MenuAction) -> bool {
         match action {
-            MenuAction::OpenRom | MenuAction::CloseRom | MenuAction::Quit => true,
+            MenuAction::OpenRom | MenuAction::Quit => true,
             MenuAction::LaunchRom => self.settings.emulator.is_some(),
             _ => false,
         }
@@ -414,14 +414,6 @@ impl AppState {
             MenuAction::ShowCoins => self.coins.open = self.service.is_loaded(),
             MenuAction::ShowControls => self.controls_open = true,
             MenuAction::ShowRomInfo => self.rom_info_open = self.service.is_loaded(),
-            MenuAction::CloseRom => {
-                self.service.close();
-                self.reset_editing();
-                self.rom_info_open = false;
-                self.export = None;
-                self.coins = CoinCounter::default();
-                self.status = "No ROM loaded".into();
-            }
             MenuAction::RenameCombo => {
                 self.rename = self.primary_object().and_then(|(_, object)| {
                     let session = self.service.session()?;
@@ -466,11 +458,8 @@ mod tests {
     }
 
     #[test]
-    fn menu_actions_update_state() {
+    fn quit_without_changes_is_immediate() {
         let mut state = AppState::new();
-        state.apply(MenuAction::CloseRom);
-        assert!(!state.service.is_loaded());
-        assert_eq!(state.status, "No ROM loaded");
         state.apply(MenuAction::Quit);
         assert!(state.quit_requested);
     }

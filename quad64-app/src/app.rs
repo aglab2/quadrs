@@ -64,6 +64,9 @@ pub fn shortcuts(ctx: &egui::Context, state: &mut AppState) {
     if pressed(egui::Key::S) && state.service.is_loaded() {
         state.apply(MenuAction::SaveRom);
     }
+    if pressed(egui::Key::T) && state.settings_draft.is_none() {
+        state.apply(MenuAction::ShowSettings);
+    }
     if ctx.text_edit_focused() || ctx.input(|i| i.pointer.any_down()) {
         return;
     }

@@ -206,8 +206,6 @@ fn compressed_level_textures_are_shown_but_not_importable() {
     h.state.apply(MenuAction::LoadLevel(0x05));
     let count = &record("texture_lists", "us:05:level")["textures"];
     assert!(h.shows(&format!("{count} textures, none selected")));
-    h.state.apply(MenuAction::CloseRom);
-    assert!(h.shows("Texture editor"));
 }
 
 #[test]
