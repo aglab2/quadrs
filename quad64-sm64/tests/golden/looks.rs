@@ -1,4 +1,4 @@
-use crate::format::{Rows, Sections, hex2, row};
+use crate::format::{Rows, Sections, hex2, hex8, row};
 use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{Pose, RomSession};
 use std::collections::BTreeSet;
@@ -20,6 +20,7 @@ pub fn looks(rom: &[u8]) -> Sections {
                     "scale": look.scale,
                     "faces_camera": look.faces_camera,
                     "state": look.pose.state,
+                    "animation": look.pose.animation.map(hex8),
                 });
             }
         }
@@ -31,7 +32,7 @@ pub fn looks(rom: &[u8]) -> Sections {
             let corners = model.visible_bounds();
             let billboards = model.billboards.iter();
             models.push(row! {
-                "id": format!("{id:02X}:{}:{}", hex2(model_id as u8), pose.state),
+                "id": format!("{id:02X}:{}:{}:{}", hex2(model_id as u8), pose.state, hex8(pose.animation.unwrap_or(0))),
                 "triangles": model.body.triangle_count,
                 "billboards": billboards
                     .map(|b| (rounded(b.pivot), b.model.triangle_count))

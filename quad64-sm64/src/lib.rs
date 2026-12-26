@@ -1,3 +1,4 @@
+mod animation;
 pub mod assembly;
 pub mod behavior;
 pub mod coins;

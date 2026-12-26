@@ -2,8 +2,9 @@ use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
     AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
-    LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectCategory, ObjectKind, RomFormat,
-    RomSession, TextureCategory, TextureFilter, TextureFormat, TextureWrap, decode_texture,
+    LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectCategory, ObjectKind, Pose,
+    RomFormat, RomSession, TextureCategory, TextureFilter, TextureFormat, TextureWrap,
+    decode_texture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -1009,4 +1010,110 @@ fn solid_objects_with_behaviors_in_main_memory_are_found() {
     session.load_level(DEATH_CHAMBER).unwrap();
     let scene = session.wall_scene(1, Some(1)).unwrap();
     assert_eq!(scene.object_surface_count(), 946);
+}
+
+const POSED_ROMS: [&str; 15] = [
+    "EFTJDE.z64",
+    "li.z64",
+    "ma-opt.z64",
+    "mgs.z64",
+    "mm.z64",
+    "za.z64",
+    "GolfCourse/build/us_n64/sm64.z64",
+    "GreenStars/build/us_n64/sm64.z64",
+    "HackerSM64/build/us_n64/sm64.z64",
+    "LDD/build/us_n64/sm64.z64",
+    "MA2/build/us_n64/ma2.z64",
+    "PJ74/build/us_n64/sm64.z64",
+    "SM74/build/us_n64/sm64.z64",
+    "StarRoadN64/build/us_n64/sm64.z64",
+    "../ROMs/baserom.us.z64",
+];
+
+fn check_poses(rom: &str) {
+    let Some(path) = rom_path(rom) else { return };
+    let mut session = RomSession::open(path).unwrap();
+    let (mut animated, mut moved) = (0, 0);
+    let levels: Vec<_> = session.list_levels().iter().map(|l| l.level_id).collect();
+    for id in levels {
+        let Ok(level) = session.load_level(id) else {
+            continue;
+        };
+        let areas = level.area_ids();
+        let objects = areas
+            .into_iter()
+            .flat_map(|area| session.list_objects(area).unwrap());
+        let poses: BTreeSet<_> = objects
+            .map(|e| {
+                (
+                    e.object.data().model_id,
+                    session.object_look(e.object.data()).pose,
+                )
+            })
+            .filter(|(_, pose)| pose.animation.is_some())
+            .collect();
+        let level = session.level().unwrap();
+        for (model_id, pose) in poses {
+            let Some(model) = level.object_model(model_id, pose) else {
+                continue;
+            };
+            let unposed = Pose {
+                animation: None,
+                ..pose
+            };
+            animated += 1;
+            moved += usize::from(level.object_model(model_id, unposed).unwrap() != model);
+            let corners = model.visible_bounds().unwrap_or_default();
+            assert!(
+                corners.iter().flatten().all(|c| c.abs() < 20_000.0),
+                "{rom} {id:02X}:{model_id:02X}: {corners:?}"
+            );
+        }
+    }
+    eprintln!("{rom}: {moved} of {animated} models are moved by their animation");
+    assert!(animated > 40 && moved * 10 >= animated * 8, "{rom}");
+}
+
+#[test]
+fn animations_pose_the_models_of_every_rom() {
+    std::thread::scope(|scope| {
+        for roms in POSED_ROMS.chunks(POSED_ROMS.len().div_ceil(4)) {
+            scope.spawn(|| roms.iter().for_each(|rom| check_poses(rom)));
+        }
+    });
+}
+
+#[test]
+fn poses_of_a_decomp_rom_are_those_of_the_retail_rom() {
+    const POSED_MODELS: [u16; 4] = [0xC0, 0xBC, 0x56, 0x66];
+    let shapes = |rom| {
+        let mut session = RomSession::open(rom_path(rom)?).unwrap();
+        session.load_level(BOB).unwrap();
+        let level = session.level().unwrap();
+        let mut found = BTreeMap::new();
+        for entry in session.list_objects(1).unwrap() {
+            let data = entry.object.data();
+            let pose = session.object_look(data).pose;
+            if POSED_MODELS.contains(&data.model_id) && pose.animation.is_some() {
+                let model = level.object_model(data.model_id, pose).unwrap();
+                let parts = std::iter::once(&model.body);
+                let parts = parts.chain(model.billboards.iter().map(|b| &b.model));
+                let extents: Vec<_> = parts
+                    .map(|p| bounds(p.meshes.iter().flat_map(|m| m.positions.iter().copied())))
+                    .collect();
+                let pivots = model
+                    .billboards
+                    .iter()
+                    .map(|b| b.pivot.map(|c| c.round() as i32));
+                found.insert(data.model_id, (extents, pivots.collect::<Vec<_>>()));
+            }
+        }
+        Some(found)
+    };
+    let roms = ["../ROMs/baserom.us.z64", "HackerSM64/build/us_n64/sm64.z64"];
+    let [Some(retail), Some(decomp)] = roms.map(shapes) else {
+        return;
+    };
+    assert!(retail.len() >= 3, "{retail:?}");
+    assert_eq!(decomp, retail);
 }

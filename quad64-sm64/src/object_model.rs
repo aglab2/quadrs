@@ -1,3 +1,4 @@
+use crate::animation::AnimationFrame;
 use crate::fast3d::{Fast3DModel, Fast3DState, ModelBuilder, ModelSource};
 use crate::geolayout::{GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode, GeoSource};
 use crate::looks::Pose;
@@ -5,6 +6,7 @@ use crate::segments::SegmentBanks;
 use crate::service::LoadedLevel;
 use crate::transform::Transform;
 use crate::visible::Corners;
+use quad64_core::Result;
 
 /// A part of a model that always faces the camera. It is not scaled by its geo layout, only by the object.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,7 +70,8 @@ struct Drawn {
 }
 
 struct Walker<'a> {
-    pose: Pose,
+    state: u16,
+    animation: Option<AnimationFrame<'a>>,
     lists: std::iter::Peekable<std::slice::Iter<'a, GeoDisplayList>>,
     levels: Vec<Level>,
     last: Node,
@@ -93,21 +96,30 @@ fn is_node(kind: &GeoCommandKind) -> bool {
 }
 
 impl Walker<'_> {
-    fn node(&mut self, kind: &GeoCommandKind) -> Node {
+    fn node(&mut self, kind: &GeoCommandKind) -> Result<Node> {
         let level = self.levels.last_mut().unwrap();
         let place = level.children;
         level.children += 1;
         let parent = level.parent;
+        let is_hidden = parent.is_hidden || parent.shown_child.is_some_and(|shown| shown != place);
+        let local = match (kind, &mut self.animation) {
+            (GeoCommandKind::DisplayListWithOffset { translation, .. }, Some(animation))
+                if !is_hidden =>
+            {
+                animation.part(*translation)?
+            }
+            _ => kind.transform(),
+        };
         let mut node = Node {
-            transform: parent.transform.then_local(&kind.transform()),
+            transform: parent.transform.then_local(&local),
             billboard: parent.billboard,
-            is_hidden: parent.is_hidden || parent.shown_child.is_some_and(|shown| shown != place),
+            is_hidden,
             shown_child: None,
         };
         match kind {
             GeoCommandKind::Switch { param, .. } => {
-                let is_known = self.pose.state < *param;
-                node.shown_child = Some(if is_known { self.pose.state.into() } else { 0 });
+                let is_known = self.state < *param;
+                node.shown_child = Some(if is_known { self.state.into() } else { 0 });
             }
             GeoCommandKind::RenderRange { min, .. } => node.is_hidden |= *min > 0,
             GeoCommandKind::Billboard { .. } if node.billboard.is_none() && !node.is_hidden => {
@@ -117,10 +129,10 @@ impl Walker<'_> {
             }
             _ => {}
         }
-        node
+        Ok(node)
     }
 
-    fn walk(&mut self, nodes: &[GeoLayoutNode]) {
+    fn walk(&mut self, nodes: &[GeoLayoutNode]) -> Result<()> {
         for n in nodes {
             match &n.command.kind {
                 GeoCommandKind::OpenNode => self.levels.push(Level {
@@ -132,7 +144,7 @@ impl Walker<'_> {
                         self.last = self.levels.pop().unwrap().parent;
                     }
                 }
-                kind if is_node(kind) => self.last = self.node(kind),
+                kind if is_node(kind) => self.last = self.node(kind)?,
                 _ => {}
             }
             let most = if n.command.attached_batches.is_some() {
@@ -153,21 +165,38 @@ impl Walker<'_> {
                     });
                 }
             }
-            self.walk(&n.children);
+            self.walk(&n.children)?;
         }
+        Ok(())
     }
 }
 
-fn posed_model(banks: &SegmentBanks, layout: &GeoLayout, pose: Pose) -> ObjectModel {
+fn walked<'a>(
+    layout: &'a GeoLayout,
+    state: u16,
+    animation: Option<AnimationFrame<'a>>,
+) -> Result<Walker<'a>> {
     let mut walker = Walker {
-        pose,
+        state,
+        animation,
         lists: layout.display_lists.iter().peekable(),
         levels: vec![Level::default()],
         last: Node::default(),
         pivots: Vec::new(),
         drawn: Vec::new(),
     };
-    walker.walk(&layout.nodes);
+    walker.walk(&layout.nodes)?;
+    Ok(walker)
+}
+
+fn posed_model(banks: &SegmentBanks, layout: &GeoLayout, pose: Pose) -> ObjectModel {
+    let animated = pose.animation.and_then(|address| {
+        let frame = AnimationFrame::new(banks, address, layout.area).ok()?;
+        walked(layout, pose.state, Some(frame)).ok()
+    });
+    let Some(walker) = animated.or_else(|| walked(layout, pose.state, None).ok()) else {
+        return ObjectModel::default();
+    };
     let mut drawn = walker.drawn;
     drawn.sort_by_key(|d| d.list.layer);
     let mut state = Fast3DState::for_model(banks);
@@ -252,6 +281,13 @@ mod tests {
         posed_model(&banks, &layout, pose)
     }
 
+    fn of_state(state: u16) -> Pose {
+        Pose {
+            state,
+            ..Pose::default()
+        }
+    }
+
     fn starts(model: &Fast3DModel) -> Vec<[f32; 3]> {
         model
             .meshes
@@ -275,7 +311,7 @@ mod tests {
              05000000
              13010032 00000000 0E000300
              01000000";
-        let shown = |state| starts(&model(geo, Pose { state }).body);
+        let shown = |state| starts(&model(geo, of_state(state)).body);
         assert_eq!(
             shown(0),
             [[1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [50.0, 0.0, 0.0]]
@@ -325,5 +361,22 @@ mod tests {
             model.visible_bounds(),
             Some([[-7.0, 0.0, -12.0], [17.0, 8.0, 12.0]])
         );
+    }
+
+    #[test]
+    fn broken_animations_leave_the_model_as_it_is() {
+        let geo = "13010005 00000000 0E000300 01000000";
+        let posed = |animation| {
+            let pose = Pose {
+                state: 0,
+                animation,
+            };
+            model(geo, pose)
+        };
+        let unposed = posed(None);
+        assert_eq!(starts(&unposed.body), [[5.0, 0.0, 0.0]]);
+        for address in [0, 0x0E00_0000, 0x0E00_FFFF, 0x0600_0000] {
+            assert_eq!(posed(Some(address)), unposed);
+        }
     }
 }

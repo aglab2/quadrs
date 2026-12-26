@@ -1,3 +1,4 @@
+use crate::animation::word;
 use crate::behavior::{BehaviorCommandKind, parse_behavior_script};
 use crate::level::ObjectData;
 use crate::segments::SegmentBanks;
@@ -6,6 +7,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+const ANIMATIONS_FIELD: u8 = 0x26;
 const OBJECT_LOOKS_JSON: &str = include_str!("../data/ObjectLooks.json");
 
 static NATIVE_LOOKS: LazyLock<HashMap<String, NativeLook>> = LazyLock::new(|| {
@@ -22,6 +24,8 @@ struct NativeLook {
     scale: Vec<Option<f32>>,
     #[serde(default)]
     state: Vec<u16>,
+    #[serde(default)]
+    animation: Option<u8>,
 }
 
 fn for_parameter<T: Copy>(values: &[T], parameter: u8) -> Option<T> {
@@ -35,6 +39,7 @@ fn for_parameter<T: Copy>(values: &[T], parameter: u8) -> Option<T> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Pose {
     pub state: u16,
+    pub animation: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,12 +60,13 @@ impl Default for ObjectLook {
 }
 
 impl ObjectLook {
-    fn from_script(banks: &SegmentBanks, behavior: u32) -> Self {
+    fn from_script(banks: &SegmentBanks, behavior: u32, native: Option<u8>) -> Self {
         use BehaviorCommandKind as K;
         let mut look = Self::default();
         let Ok(script) = parse_behavior_script(banks, behavior) else {
             return look;
         };
+        let (mut animations, mut started) = (None, None);
         for command in &script.commands {
             match command.kind {
                 K::BeginLoop => break,
@@ -68,9 +74,18 @@ impl ObjectLook {
                     look.scale = f32::from(percent) / 100.0;
                 }
                 K::Billboard => look.faces_camera = true,
+                K::SetWord {
+                    field: ANIMATIONS_FIELD,
+                    value,
+                } => animations = Some(value),
+                K::Animate { index } => started = Some(index),
                 _ => {}
             }
         }
+        look.pose.animation = animations.and_then(|table| {
+            let index = started.or(native).unwrap_or_default();
+            word(banks, table + u32::from(index) * 4, None).ok()
+        });
         look
     }
 }
@@ -80,12 +95,12 @@ impl RomSession {
         let Ok(level) = self.level() else {
             return ObjectLook::default();
         };
-        let mut look = ObjectLook::from_script(&level.banks, data.behavior);
         let native = self
             .known_object(data.behavior)
-            .filter(|_| !self.is_decomp())
             .and_then(|known| NATIVE_LOOKS.get(known.name.as_deref()?));
-        if let Some(native) = native {
+        let animation = native.and_then(|n| n.animation);
+        let mut look = ObjectLook::from_script(&level.banks, data.behavior, animation);
+        if let Some(native) = native.filter(|_| !self.is_decomp()) {
             let parameter = data.behavior_params[1];
             if let Some(Some(scale)) = for_parameter(&native.scale, parameter) {
                 look.scale = scale;

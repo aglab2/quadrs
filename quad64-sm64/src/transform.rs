@@ -49,6 +49,21 @@ impl Transform {
         }
     }
 
+    /// The game turns animated parts around x first, then y and z, unlike everything else.
+    pub fn turned_part(angles: [i16; 3], translation: [f32; 3]) -> Self {
+        let [(sx, cx), (sy, cy), (sz, cz)] =
+            angles.map(|a| (f64::from(a) * PI / 32768.0).sin_cos());
+        let linear = [
+            [cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz],
+            [cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz],
+            [-sy, sx * cy, cx * cy],
+        ];
+        Self {
+            linear: linear.map(|row| row.map(|c| c as f32)),
+            translation,
+        }
+    }
+
     pub fn apply(&self, p: [f32; 3]) -> [f32; 3] {
         let rotated = self.rotate(p);
         [0, 1, 2].map(|i| rotated[i] + self.translation[i])
@@ -98,6 +113,21 @@ mod tests {
             Transform::rotate_translate([90, 90, 90], [10, 0, 0]).apply([1.0, 2.0, 3.0]),
             [11.0, -3.0, 2.0],
         );
+    }
+
+    #[test]
+    fn turns_animated_parts_around_x_then_y_then_z() {
+        let quarter = 0x4000;
+        for (angles, want) in [
+            ([quarter, 0, 0], [1.0, -3.0, 2.0]),
+            ([quarter, quarter, 0], [2.0, -3.0, -1.0]),
+            ([quarter, quarter, quarter], [3.0, 2.0, -1.0]),
+        ] {
+            close(
+                Transform::turned_part(angles, [0.0; 3]).apply([1.0, 2.0, 3.0]),
+                want,
+            );
+        }
     }
 
     #[test]
