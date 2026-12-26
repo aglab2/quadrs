@@ -1,4 +1,4 @@
-use crate::decomp::{EngineSegment, find_compressed_load, word};
+use crate::decomp::{EngineSegment, boot_segment, find_compressed_load, word};
 use crate::handlers::table_of_second_argument;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptCommand};
 use crate::rom::RomRegion;
@@ -138,9 +138,11 @@ fn courses(
         ram: seg02_init_function(region).1 + RETAIL_ENGINE.0,
         rom: RETAIL_ENGINE,
     }];
-    let engine = banks.decomp().map_or(&retail[..], |d| &d.engine);
+    let engine = banks.decomp().map_or(retail.to_vec(), |d| {
+        d.engine.iter().copied().chain(boot_segment(rom)).collect()
+    });
     let function = set_current_level(rom, banks, startup)?;
-    let table = table_of_second_argument(rom, engine, function)?;
+    let table = table_of_second_argument(rom, &engine, function)?;
     let course = |id: &u16| {
         let address = table.wrapping_add(u32::from(*id));
         engine.iter().find_map(|s| {
@@ -223,11 +225,7 @@ fn course_names(rom: &[u8], region: RomRegion, banks: &SegmentBanks) -> Vec<Stri
         .data(TEXT_SEGMENT, None)
         .and_then(|data| course_names_in(data, TEXT_SEGMENT, region))
         .or_else(translation)
-        .or_else(|| {
-            let is_binary = banks.decomp().is_none();
-            is_binary.then(|| VANILLA_NAMES.map(Into::into).to_vec())
-        })
-        .unwrap_or_default()
+        .unwrap_or_else(|| VANILLA_NAMES.map(Into::into).to_vec())
 }
 
 pub(crate) fn find_levels(
@@ -245,8 +243,7 @@ pub(crate) fn find_levels(
         .map(|(i, level_id)| {
             let course = match &courses {
                 Some(courses) => Some(courses[i]),
-                None if banks.decomp().is_none() => vanilla_course(level_id),
-                None => None,
+                None => vanilla_course(level_id),
             };
             let name = course
                 .and_then(|c| names.get(usize::from(c).checked_sub(1)?))
@@ -289,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_binary_hacks_have_vanilla_courses() {
+    fn unreadable_roms_have_vanilla_courses() {
         let startup = LevelScript {
             level_id: 0,
             nodes: Vec::new(),

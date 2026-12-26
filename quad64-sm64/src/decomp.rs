@@ -515,17 +515,26 @@ fn find_dispatched_handlers(rom: &[u8]) -> Option<DispatchedHandlers> {
     })
 }
 
-/// The console itself loads the first code. What it loads ends where the first part loaded by that code starts.
-fn whole_engine(rom: &[u8]) -> Option<Vec<EngineSegment>> {
+/// The console itself loads the first code.
+pub(crate) fn boot_segment(rom: &[u8]) -> Option<EngineSegment> {
     let ram = word(rom, ENTRY_POINT).filter(|ram| is_code_address(*ram))?;
-    let mut engine = find_engine_segments(rom, MAX_CODE_END);
-    let is_beside = |s: &EngineSegment| s.ram.wrapping_sub(s.rom.0) != ram - CODE_START as u32;
-    engine.retain(is_beside);
-    let loaded = engine.iter().map(|s| s.rom.0).min();
-    let end = loaded.unwrap_or(rom.len().min(MAX_CODE_END) as u32);
-    engine.push(EngineSegment {
+    let end = rom.len().min(MAX_CODE_END) as u32;
+    (end > CODE_START as u32).then_some(EngineSegment {
         ram,
         rom: (CODE_START as u32, end),
+    })
+}
+
+/// What the console loads ends where the first part loaded by that code starts.
+fn whole_engine(rom: &[u8]) -> Option<Vec<EngineSegment>> {
+    let boot = boot_segment(rom)?;
+    let mut engine = find_engine_segments(rom, MAX_CODE_END);
+    let is_beside = |s: &EngineSegment| s.ram.wrapping_sub(s.rom.0) != boot.ram - boot.rom.0;
+    engine.retain(is_beside);
+    let loaded = engine.iter().map(|s| s.rom.0).min();
+    engine.push(EngineSegment {
+        rom: (boot.rom.0, loaded.unwrap_or(boot.rom.1)),
+        ..boot
     });
     Some(engine)
 }

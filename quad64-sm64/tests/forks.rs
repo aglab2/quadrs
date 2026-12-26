@@ -1006,6 +1006,23 @@ fn layer_tables_match_the_render_mode_tables_of_the_sources() {
 }
 
 #[test]
+fn courses_are_read_from_code_loaded_by_the_console() {
+    let Some(path) = rom_path("cccsa.z64") else {
+        return;
+    };
+    let session = RomSession::open(path).unwrap();
+    let level = |id| {
+        let info = session.list_levels().iter().find(|l| l.level_id == id);
+        info.map(|l| (l.course, l.title())).unwrap()
+    };
+    assert_eq!(level(0x09), (Some(1), "1 Bob-omb Battlefield".into()));
+    assert_eq!(level(0x24), (Some(12), "12 Tall, Tall Mountain".into()));
+    assert_eq!(level(0x22), (Some(18), "Bowser in the Sky".into()));
+    assert_eq!(level(0x19), (Some(25), "Course 25".into()));
+    assert_eq!(level(0x06), (Some(0), "No course".into()));
+}
+
+#[test]
 fn solid_objects_with_behaviors_in_main_memory_are_found() {
     const DEATH_CHAMBER: u16 = 0x0C;
     let Some(path) = rom_path("MA2/build/us_n64/ma2.z64") else {
