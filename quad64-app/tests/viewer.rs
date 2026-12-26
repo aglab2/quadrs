@@ -1185,7 +1185,16 @@ fn floor_effects_follow_the_level_its_objects_and_the_pointer() {
         rows.iter()
             .any(|r| r.label.ends_with(&format!("(0x{kind:02X})")))
     };
-    assert!(kinds.into_iter().all(listed));
+    assert!(kinds.iter().all(|k| listed(*k)));
+    for row in &rows {
+        let shades = kinds
+            .iter()
+            .find(|k| row.label.ends_with(&format!("(0x{k:02X})")));
+        let want = shades.map(|k| Steepness::ALL.map(|s| floor_color(*k, s)).to_vec());
+        assert_eq!(row.colors.len(), want.as_ref().map_or(1, Vec::len));
+        assert!(want.is_none_or(|w| w == row.colors));
+    }
+    assert!(rows.iter().any(|r| r.colors.len() == 1));
     assert!(floors.floors.iter().all(|f| f.effect != FloorEffect::Death));
     h.state.settings.render_collision_map = false;
     assert!(!h.shows("Floor effects") && !h.shows("Object collision"));
@@ -1421,7 +1430,7 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
     let session = h.state.service.session().unwrap();
     let map = &session.level().unwrap().area(1).unwrap().collision;
     let rows = surface_rows(map, None, session.floor_rules());
-    let mut listed: Vec<[u8; 3]> = rows.iter().map(|r| r.color).collect();
+    let mut listed: Vec<[u8; 3]> = rows.iter().flat_map(|r| r.colors.clone()).collect();
     let model = SceneModel::from_collision(map);
     let mut drawn: Vec<[u8; 3]> = model.meshes[0]
         .vertices

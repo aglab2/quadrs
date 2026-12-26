@@ -15,7 +15,9 @@ use quad64_sm64::{
     CollisionMap, Floor, FloorEffect, FloorRules, ObjectData, ObjectRef, Steepness, WallKind,
     surface_name,
 };
+use std::collections::BTreeSet;
 
+const SWATCH: f32 = 11.0;
 const WHEEL_NOTCH: f32 = 180.0;
 const FLY_SPEED: f32 = 50.0 / 0.010;
 const SLIDE_PIXELS: f32 = 600.0;
@@ -138,14 +140,14 @@ pub fn floor_text(floor: &Floor, rules: FloorRules) -> Vec<String> {
 }
 
 fn swatch(ui: &mut egui::Ui, [r, g, b]: [u8; 3]) {
-    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(11.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(SWATCH), egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
 }
 
 pub struct SurfaceRow {
     pub label: String,
-    pub color: [u8; 3],
+    pub colors: Vec<[u8; 3]>,
 }
 
 pub fn surface_rows(
@@ -153,15 +155,21 @@ pub fn surface_rows(
     floors: Option<&FloorMesh>,
     rules: FloorRules,
 ) -> Vec<SurfaceRow> {
+    let floors = floors.into_iter().flat_map(|m| &m.floors);
+    let walkable: BTreeSet<u16> = floors.map(|f| f.kind).collect();
     let mut kinds = surface_kinds(map);
-    kinds.extend(floors.into_iter().flat_map(|m| &m.floors).map(|f| f.kind));
+    kinds.extend(&walkable);
     kinds
         .into_iter()
         .map(|kind| {
             let name = surface_name(kind, rules).unwrap_or("Unknown");
             SurfaceRow {
                 label: format!("{name} (0x{kind:02X})"),
-                color: surface_color(kind),
+                colors: if walkable.contains(&kind) {
+                    Steepness::ALL.map(|s| floor_color(kind, s)).into()
+                } else {
+                    vec![surface_color(kind)]
+                },
             }
         })
         .collect()
@@ -194,6 +202,7 @@ fn legends(ui: &mut egui::Ui, view: egui::Rect, state: &AppState) {
 }
 
 fn surface_legend(ui: &mut egui::Ui, rows: &[SurfaceRow], has_steepness: bool, max_height: f32) {
+    let columns = rows.iter().map(|r| r.colors.len()).max().unwrap_or(0);
     egui::Frame::popup(ui.style()).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         egui::ScrollArea::vertical()
@@ -204,8 +213,11 @@ fn surface_legend(ui: &mut egui::Ui, rows: &[SurfaceRow], has_steepness: bool, m
                 for row in rows {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        swatch(ui, row.color);
-                        ui.add_space(4.0);
+                        for color in &row.colors {
+                            swatch(ui, *color);
+                        }
+                        let missing = columns - row.colors.len();
+                        ui.add_space(4.0 + missing as f32 * (SWATCH + 2.0));
                         ui.add(egui::Label::new(&row.label).truncate());
                     });
                 }
