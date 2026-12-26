@@ -28,6 +28,11 @@ fn is_koopa(object: &LevelObject) -> bool {
         && object.data().act_mask() != 0x1F
 }
 
+fn columns(h: &Harness) -> Vec<u8> {
+    let report = h.state.service.session().unwrap().coin_report().unwrap();
+    act_columns(&h.state.service, &report)
+}
+
 fn total(h: &Harness, act: u8) -> CoinTotal {
     let session = h.state.service.session().unwrap();
     session.coin_report().unwrap().total(None, act)
@@ -49,8 +54,9 @@ fn edit(h: &mut Harness, wanted: impl Fn(&LevelObject) -> bool, change: impl Fn(
 #[test]
 fn the_window_shows_areas_acts_and_objects() {
     let Some(mut h) = opened(THI) else { return };
-    assert_eq!(act_columns(&h.state.service), [1, 2, 3, 4, 5, 6]);
-    for text in ["Area 1", "Area 3", "Total", "Act 1", "Act 6", "193", "123"] {
+    assert_eq!(columns(&h), [1]);
+    assert!(!h.shows("Act 1"));
+    for text in ["Area 1", "Area 3", "Total", "Coins", "193", "123"] {
         assert!(h.shows(text), "{text}");
     }
     assert!(!h.shows("Not counted"));
@@ -72,7 +78,9 @@ fn the_window_shows_areas_acts_and_objects() {
     h.state.apply(MenuAction::LoadLevel(BOB));
     let shown = h.visible();
     let count = |text: &str| shown.iter().filter(|(t, _)| t == text).count();
-    assert_eq!([count("141"), count("146")], [2, 4]);
+    assert_eq!([count("141"), count("146")], [1, 4]);
+    assert_eq!(columns(&h), [1, 3, 4, 5, 6]);
+    assert!(h.shows("Act 1") && !h.shows("Act 2") && h.shows("Act 3"));
     h.state.apply(MenuAction::CloseRom);
     assert!(!h.state.coins.open);
 }
@@ -80,11 +88,11 @@ fn the_window_shows_areas_acts_and_objects() {
 #[test]
 fn levels_without_acts_have_one_column() {
     let Some(mut h) = opened(0x10) else { return };
-    assert_eq!(act_columns(&h.state.service), [0]);
+    assert_eq!(columns(&h), [0]);
     assert!(h.shows("Coins"));
     assert!(!h.shows("Act 1"));
     h.state.apply(MenuAction::LoadLevel(0x1E));
-    assert_eq!(act_columns(&h.state.service), [1]);
+    assert_eq!(columns(&h), [1]);
     assert!(h.shows("No coins"));
 }
 

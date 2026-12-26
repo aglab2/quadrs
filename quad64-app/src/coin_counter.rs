@@ -19,12 +19,17 @@ pub struct CoinGroup {
     pub objects: Vec<(ObjectRef, Option<u32>)>,
 }
 
-pub fn act_columns(service: &RomService) -> Vec<u8> {
-    if service.has_acts() {
-        (1..=ACT_COUNT).collect()
-    } else {
-        vec![service.game_act(None)]
+pub fn act_columns(service: &RomService, report: &CoinReport) -> Vec<u8> {
+    if !service.has_acts() {
+        return vec![service.game_act(None)];
     }
+    let differs = |act: &u8| {
+        let mut areas = report.areas.iter().copied().map(Some);
+        areas.any(|area| report.total(area, *act) != report.total(area, 1))
+    };
+    std::iter::once(1)
+        .chain((2..=ACT_COUNT).filter(differs))
+        .collect()
 }
 
 pub fn coin_groups(
@@ -66,12 +71,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         state.coins.open = false;
         return;
     };
-    let acts = act_columns(&state.service);
+    let acts = act_columns(&state.service, &report);
     let act = state
         .coins
         .act
         .filter(|a| acts.contains(a))
-        .unwrap_or_else(|| state.service.game_act(state.browser.act));
+        .or_else(|| Some(state.service.game_act(state.browser.act)).filter(|a| acts.contains(a)))
+        .unwrap_or(acts[0]);
     let area = state.coins.area.filter(|a| report.areas.contains(a));
     let mut open = true;
     let mut chosen = (area, act);
@@ -82,7 +88,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         .default_pos([300.0, 80.0])
         .default_width(340.0)
         .show(ctx, |ui| {
-            totals(ui, &report, &acts, state.service.has_acts(), &mut chosen);
+            totals(ui, &report, &acts, &mut chosen);
             ui.separator();
             let groups = coin_groups(&state.service, &report, area, act);
             egui::ScrollArea::vertical()
@@ -119,18 +125,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
-fn totals(
-    ui: &mut egui::Ui,
-    report: &CoinReport,
-    acts: &[u8],
-    has_acts: bool,
-    chosen: &mut (Option<u8>, u8),
-) {
+fn totals(ui: &mut egui::Ui, report: &CoinReport, acts: &[u8], chosen: &mut (Option<u8>, u8)) {
     let shown = *chosen;
     egui::Grid::new("coin_totals").striped(true).show(ui, |ui| {
         ui.label("");
         for act in acts {
-            ui.strong(if has_acts {
+            ui.strong(if acts.len() > 1 {
                 format!("Act {act}")
             } else {
                 "Coins".into()
