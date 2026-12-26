@@ -440,8 +440,7 @@ fn edits_are_undone_and_redone_one_by_one() {
         assert!(rom_bytes(&h) == *rom);
     }
 
-    h.click("Edit");
-    h.click("Undo");
+    undo(&mut h);
     assert!(rom_bytes(&h) == roms[2]);
     h.enter("X", "55");
     assert!(!h.state.service.session().unwrap().can_redo());

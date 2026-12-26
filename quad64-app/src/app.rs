@@ -69,9 +69,9 @@ pub fn shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
     let shifted = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
     if pressed_with(shifted, egui::Key::Z) || pressed(egui::Key::Y) {
-        state.apply(MenuAction::Redo);
+        state.redo();
     } else if pressed(egui::Key::Z) {
-        state.apply(MenuAction::Undo);
+        state.undo();
     }
 }
 

@@ -1,5 +1,4 @@
 use crate::editor::ROTATION_FLAGS;
-use crate::menu::MenuAction;
 use crate::panels::object_list;
 use crate::selection::ItemRef;
 use crate::state::AppState;
@@ -381,22 +380,6 @@ fn input(ui: &egui::Ui, state: &mut AppState, response: &egui::Response, view: &
 
 fn keyboard(ui: &egui::Ui, state: &mut AppState, modifiers: egui::Modifiers, arrows: bool) {
     use egui::Key;
-    const AREAS: [Key; 8] = [
-        Key::Num0,
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-    ];
-    let area = ui.input(|i| AREAS.iter().position(|k| i.key_pressed(*k)));
-    if let Some(area) = area.map(|a| a as u8)
-        && state.service.area_ids().contains(&area)
-    {
-        state.apply(MenuAction::LoadArea(area));
-    }
     let mode = state.viewport.camera.mode();
     if modifiers.any() || !matches!(mode, CameraMode::Fly | CameraMode::Isometric) {
         return;

@@ -42,7 +42,6 @@ pub const CONTROLS: [ControlGroup; 3] = [
         rows: &[
             ("Ctrl+Z", "Undo the last object or warp edit"),
             ("Ctrl+Shift+Z, Ctrl+Y", "Redo"),
-            ("0 to 7", "Switch to this area"),
             ("Ctrl+O", "Load ROM"),
             ("Ctrl+S", "Save ROM"),
         ],

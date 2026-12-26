@@ -399,8 +399,6 @@ impl AppState {
                 }
             }
             MenuAction::SaveRomAs => self.save_as_open = self.service.is_loaded(),
-            MenuAction::Undo => self.undo(),
-            MenuAction::Redo => self.redo(),
             MenuAction::LaunchRom => {
                 if self.service.is_loaded() {
                     self.launch_rom();

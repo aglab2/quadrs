@@ -1124,11 +1124,6 @@ fn mouse_and_keyboard_move_the_camera() {
     let moved = h.state.viewport.camera.position().distance(from);
     assert!((moved - 180.0).abs() < 2.0, "{moved}");
 
-    h.state.apply(MenuAction::LoadLevel(0x06));
-    let area = h.state.service.area_ids()[1];
-    assert_eq!(area, 2);
-    h.key(egui::Key::Num2);
-    assert_eq!(h.state.service.current_area_id(), Some(2));
     assert!(matches!(h.state.viewport.drag, None | Some(Drag::Look)));
     assert_ne!(h.state.viewport.camera.view(), Mat4::IDENTITY);
 }

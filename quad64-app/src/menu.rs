@@ -5,8 +5,6 @@ pub enum MenuAction {
     OpenRom,
     SaveRom,
     SaveRomAs,
-    Undo,
-    Redo,
     LaunchRom,
     LoadLevel(u16),
     LoadArea(u8),
@@ -18,22 +16,6 @@ pub enum MenuAction {
     ShowSettings,
     ShowControls,
     Quit,
-}
-
-pub fn edit_menu(ui: &mut egui::Ui, can_undo: bool, can_redo: bool) -> Option<MenuAction> {
-    let mut action = None;
-    ui.menu_button("Edit", |ui| {
-        for (enabled, label, keys, value) in [
-            (can_undo, "Undo", "Ctrl+Z", MenuAction::Undo),
-            (can_redo, "Redo", "Ctrl+Shift+Z", MenuAction::Redo),
-        ] {
-            let button = egui::Button::new(label).shortcut_text(keys);
-            if ui.add_enabled(enabled, button).clicked() {
-                action = Some(value);
-            }
-        }
-    });
-    action
 }
 
 pub fn file_menu(ui: &mut egui::Ui, rom_loaded: bool) -> Option<MenuAction> {
