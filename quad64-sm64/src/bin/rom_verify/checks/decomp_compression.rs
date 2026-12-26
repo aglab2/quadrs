@@ -138,7 +138,7 @@ pub fn run(r: &mut Ctx) {
                 );
                 r.eq(
                     &format!("{variant}: segment 0x02 content"),
-                    banks.data(0x02, None).map(|d| sha1_hex(d)),
+                    banks.with_rom(rom).data(0x02, None).map(sha1_hex),
                     want.get(&format!("{variant}:block:{}", segment_02[0]))
                         .map(|row| row[1].clone()),
                 );
@@ -161,7 +161,9 @@ pub fn run(r: &mut Ctx) {
     let banks = RomDescriptor::from_bytes(rom.clone()).and_then(|d| SegmentBanks::for_rom(&d));
     r.eq(
         "uncomp: segment 0x02 content",
-        banks.ok().and_then(|b| Some(sha1_hex(b.data(0x02, None)?))),
+        banks
+            .ok()
+            .and_then(|b| Some(sha1_hex(b.with_rom(rom).data(0x02, None)?))),
         Some(packed[1].clone()),
     );
     let bad = &opened[UNCOMPRESSED];

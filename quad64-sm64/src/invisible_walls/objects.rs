@@ -7,7 +7,7 @@ use crate::level::{Area, ObjectData};
 use crate::mutation::{
     decode_macro_rotation, decode_special_rotation, encode_macro_rotation, encode_special_rotation,
 };
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{Segments, split_segmented};
 use std::collections::HashMap;
 
 const OBJECT_IDS: u32 = 0x10_0000;
@@ -36,7 +36,7 @@ struct Placement {
 
 struct Memory<'a> {
     code: &'a GameCode<'a>,
-    banks: &'a SegmentBanks,
+    banks: Segments<'a>,
     area: u8,
 }
 
@@ -167,7 +167,7 @@ fn stored_coordinate(value: f32) -> i16 {
 }
 
 fn object_surfaces(
-    banks: &SegmentBanks,
+    banks: Segments,
     data: &[u8],
     matrix: [[f32; 3]; 4],
     object: u32,
@@ -206,7 +206,7 @@ fn object_surfaces(
 
 pub(super) fn solid_objects(
     code: &GameCode,
-    banks: &SegmentBanks,
+    banks: Segments,
     area: &Area,
     act: u8,
     level: &[Surface],

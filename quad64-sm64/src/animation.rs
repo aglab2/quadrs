@@ -1,4 +1,4 @@
-use crate::segments::SegmentBanks;
+use crate::segments::Segments;
 use crate::transform::Transform;
 use quad64_core::Result;
 
@@ -9,7 +9,7 @@ const TRANSLATION_OFF: u16 = 0x40;
 
 /// Reads the first frame of an animation, one part of the model after the other.
 pub(crate) struct AnimationFrame<'a> {
-    banks: &'a SegmentBanks,
+    banks: Segments<'a>,
     area: Option<u8>,
     frame: u16,
     values: u32,
@@ -18,18 +18,18 @@ pub(crate) struct AnimationFrame<'a> {
     is_first: bool,
 }
 
-fn half(banks: &SegmentBanks, address: u32, area: Option<u8>) -> Result<u16> {
+fn half(banks: Segments, address: u32, area: Option<u8>) -> Result<u16> {
     let bytes = banks.read(address, 2, area)?;
     Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
-pub(crate) fn word(banks: &SegmentBanks, address: u32, area: Option<u8>) -> Result<u32> {
+pub(crate) fn word(banks: Segments, address: u32, area: Option<u8>) -> Result<u32> {
     let bytes = banks.read(address, 4, area)?;
     Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 impl<'a> AnimationFrame<'a> {
-    pub(crate) fn new(banks: &'a SegmentBanks, address: u32, area: Option<u8>) -> Result<Self> {
+    pub(crate) fn new(banks: Segments<'a>, address: u32, area: Option<u8>) -> Result<Self> {
         let flags = half(banks, address, area)?;
         let has_translation = match flags {
             f if f & LATERAL_OFF != 0 => [false, true, false],
@@ -76,7 +76,7 @@ impl<'a> AnimationFrame<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::segments::SegmentBank;
+    use crate::segments::{SegmentBank, SegmentBanks, SegmentData};
     use std::sync::Arc;
 
     const HEADER: usize = 0x14;
@@ -94,7 +94,9 @@ mod tests {
             SegmentBank {
                 rom_start: 0,
                 is_compressed: false,
-                data: Arc::new(halves.iter().flat_map(|h: &u16| h.to_be_bytes()).collect()),
+                data: SegmentData::Unpacked(Arc::new(
+                    halves.iter().flat_map(|h: &u16| h.to_be_bytes()).collect(),
+                )),
             },
             None,
         );
@@ -102,7 +104,7 @@ mod tests {
     }
 
     fn part(banks: &SegmentBanks) -> Transform {
-        let mut frame = AnimationFrame::new(banks, 0x0500_0000, None).unwrap();
+        let mut frame = AnimationFrame::new(banks.with_rom(&[]), 0x0500_0000, None).unwrap();
         frame.part([1, 2, 3]).unwrap()
     }
 
@@ -132,8 +134,8 @@ mod tests {
     #[test]
     fn missing_data_is_an_error() {
         let banks = banks(0, 0);
-        assert!(AnimationFrame::new(&banks, 0x0600_0000, None).is_err());
-        let mut frame = AnimationFrame::new(&banks, 0x0500_0000, None).unwrap();
+        assert!(AnimationFrame::new(banks.with_rom(&[]), 0x0600_0000, None).is_err());
+        let mut frame = AnimationFrame::new(banks.with_rom(&[]), 0x0500_0000, None).unwrap();
         frame.attribute = 0x0500_FFF0;
         assert!(frame.part([0; 3]).is_err());
     }

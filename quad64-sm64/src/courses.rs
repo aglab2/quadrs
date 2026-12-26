@@ -213,12 +213,13 @@ fn course_names(rom: &[u8], region: RomRegion, banks: &SegmentBanks) -> Vec<Stri
             .load_compressed(rom, TRANSLATION_SEGMENT, start, end)
             .ok()?;
         course_names_in(
-            banks.data(TRANSLATION_SEGMENT, None)?,
+            banks.with_rom(rom).data(TRANSLATION_SEGMENT, None)?,
             TRANSLATION_SEGMENT,
             region,
         )
     };
     banks
+        .with_rom(rom)
         .data(TEXT_SEGMENT, None)
         .and_then(|data| course_names_in(data, TEXT_SEGMENT, region))
         .or_else(translation)

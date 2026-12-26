@@ -12,7 +12,7 @@ use crate::level::SpecialPreset;
 use crate::levelscript::LevelFormat;
 use crate::listing::Layout;
 use crate::rom::RomRegion;
-use crate::segments::SegmentBanks;
+use crate::segments::Segments;
 use crate::transform::Transform;
 use quad64_core::Result;
 use std::fmt::Debug;
@@ -60,7 +60,7 @@ pub trait Dialect: Debug + Sync {
     fn is_end_cake(&self, region: RomRegion, level_id: u16, function: u32) -> bool;
     fn sky_tile_address(
         &self,
-        banks: &SegmentBanks,
+        banks: Segments,
         area: Option<u8>,
         texture: u32,
         tile: SkyTilePosition,

@@ -8,7 +8,7 @@ use crate::level::{SpecialPreset, decomp_collision_surfaces};
 use crate::levelscript::LevelFormat;
 use crate::listing::{Layout, group_bytes_losslessly};
 use crate::rom::RomRegion;
-use crate::segments::SegmentBanks;
+use crate::segments::Segments;
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use std::sync::{Mutex, PoisonError};
@@ -117,7 +117,7 @@ impl Dialect for HackerSm64 {
 
     fn sky_tile_address(
         &self,
-        banks: &SegmentBanks,
+        banks: Segments,
         area: Option<u8>,
         texture: u32,
         tile: SkyTilePosition,

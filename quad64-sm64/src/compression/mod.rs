@@ -11,6 +11,7 @@ use mio0::Mio0;
 use quad64_core::{Quad64CoreError, Result};
 use rnc::{Rnc1, Rnc2};
 use std::fmt::Debug;
+use std::ops::Range;
 use yay0::Yay0;
 
 pub const MAX_DECODED_SIZE: usize = 64 * 1024 * 1024;
@@ -27,7 +28,7 @@ pub trait Compressor: Debug + Sync {
         None
     }
 
-    fn stored_data<'a>(&self, _block: &'a [u8]) -> Option<&'a [u8]> {
+    fn stored_data(&self, _block: &[u8]) -> Option<Range<usize>> {
         None
     }
 }

@@ -1,7 +1,7 @@
 use crate::combiner::{CombinedMaterial, CombinerInput, CombinerState};
 use crate::geolayout::{GeoDisplayList, GeoLayout, LevelContext, parse_geo_layout_partial};
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
-use crate::segments::{SegmentBank, SegmentBanks, split_segmented};
+use crate::segments::{SegmentBank, SegmentBanks, Segments, split_segmented};
 use crate::texture::{TextureFormat, format_to_string};
 use crate::tmem::{Image, TextureKey, Tile, Tmem};
 use crate::transform::Transform;
@@ -9,6 +9,7 @@ use quad64_core::{Quad64CoreError, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 pub const MAX_DISPLAY_LIST_DEPTH: usize = 300;
@@ -808,7 +809,7 @@ impl DisplayList {
     }
 }
 
-pub fn parse_display_list(banks: &SegmentBanks, address: u32, area: Option<u8>) -> DisplayList {
+pub fn parse_display_list(banks: Segments, address: u32, area: Option<u8>) -> DisplayList {
     let mut parser = Parser {
         banks,
         area,
@@ -819,7 +820,7 @@ pub fn parse_display_list(banks: &SegmentBanks, address: u32, area: Option<u8>) 
 }
 
 struct Parser<'a> {
-    banks: &'a SegmentBanks,
+    banks: Segments<'a>,
     area: Option<u8>,
     commands: usize,
 }
@@ -872,7 +873,7 @@ impl Parser<'_> {
         if depth >= MAX_DISPLAY_LIST_DEPTH {
             return self.list(seg, start, Vec::new(), Fast3DEnd::DepthLimit);
         }
-        let Some(data) = self.banks.data(seg, self.area).cloned() else {
+        let Some(data) = self.banks.data(seg, self.area) else {
             return self.list(seg, start, Vec::new(), Fast3DEnd::UnmappedSegment);
         };
         let mut nodes = Vec::new();
@@ -901,7 +902,7 @@ impl Parser<'_> {
             };
             let stop = match command.kind {
                 Fast3DCommandKind::Unknown { .. } => Some(Fast3DEnd::UnknownCommand),
-                Fast3DCommandKind::Noop { word } if word != 0 && !self.continues(&data, o + 8) => {
+                Fast3DCommandKind::Noop { word } if word != 0 && !self.continues(data, o + 8) => {
                     Some(Fast3DEnd::NonZeroNoop)
                 }
                 Fast3DCommandKind::Matrix { .. } if u64::from_be_bytes(raw) == EMPTY_MATRIX => {
@@ -909,7 +910,7 @@ impl Parser<'_> {
                 }
                 Fast3DCommandKind::Vertex { address, .. }
                 | Fast3DCommandKind::IndexedVertex { address, .. }
-                    if self.banks.data((address >> 24) as u8, self.area).is_none()
+                    if !self.banks.is_loaded((address >> 24) as u8, self.area)
                         || !self
                             .banks
                             .is_mapped_ram((address >> 24) as u8, address & 0xFF_FFFF) =>
@@ -1222,7 +1223,7 @@ impl Fast3DState {
         Self::default()
     }
 
-    pub(crate) fn for_model(banks: &SegmentBanks) -> Self {
+    pub(crate) fn for_model(banks: Segments) -> Self {
         Self {
             material: TempMaterial::new(banks.microcode()),
             ..Self::default()
@@ -1313,7 +1314,7 @@ impl ModelBuilder {
 
     pub fn add_display_list(
         &mut self,
-        banks: &SegmentBanks,
+        banks: Segments,
         state: &mut Fast3DState,
         dl: &DisplayList,
     ) -> Result<()> {
@@ -1328,7 +1329,7 @@ impl ModelBuilder {
 
     fn add_with_material(
         &mut self,
-        banks: &SegmentBanks,
+        banks: Segments,
         state: &mut Fast3DState,
         material: &DisplayList,
         dl: &DisplayList,
@@ -1346,7 +1347,7 @@ impl ModelBuilder {
 
     fn command(
         &mut self,
-        banks: &SegmentBanks,
+        banks: Segments,
         st: &mut Fast3DState,
         node: &Fast3DNode,
         area: Option<u8>,
@@ -1577,7 +1578,7 @@ impl ModelBuilder {
         Ok(())
     }
 
-    fn snake(&mut self, banks: &SegmentBanks, st: &mut Fast3DState, turns: &[u8]) -> Result<()> {
+    fn snake(&mut self, banks: Segments, st: &mut Fast3DState, turns: &[u8]) -> Result<()> {
         for &turn in turns {
             let [a, b, c] = st.snake;
             st.snake = if turn & SNAKE_LEFT != 0 {
@@ -1712,7 +1713,7 @@ impl ModelBuilder {
         self.processing_texture = true;
     }
 
-    fn parsed(&mut self, banks: &SegmentBanks, address: u32, area: Option<u8>) -> Arc<DisplayList> {
+    fn parsed(&mut self, banks: Segments, address: u32, area: Option<u8>) -> Arc<DisplayList> {
         self.parsed
             .entry((address, area))
             .or_insert_with(|| Arc::new(parse_display_list(banks, address, area)))
@@ -1721,7 +1722,7 @@ impl ModelBuilder {
 
     pub(crate) fn add_geo_display_list(
         &mut self,
-        banks: &SegmentBanks,
+        banks: Segments,
         state: &mut Fast3DState,
         list: &GeoDisplayList,
         area: Option<u8>,
@@ -1763,7 +1764,7 @@ impl ModelBuilder {
     }
 }
 
-fn image_data<'a>(banks: &'a SegmentBanks, image: &Image, area: Option<u8>) -> &'a [u8] {
+fn image_data<'a>(banks: Segments<'a>, image: &Image, area: Option<u8>) -> &'a [u8] {
     let (segment, offset) = split_segmented(image.address);
     banks
         .data(segment, area)
@@ -1772,7 +1773,7 @@ fn image_data<'a>(banks: &'a SegmentBanks, image: &Image, area: Option<u8>) -> &
 }
 
 fn load_vertices(
-    banks: &SegmentBanks,
+    banks: Segments,
     st: &mut Fast3DState,
     first: usize,
     amount: usize,
@@ -1895,7 +1896,7 @@ impl LevelModel {
 }
 
 pub fn build_geo_model(
-    banks: &SegmentBanks,
+    banks: Segments,
     state: &mut Fast3DState,
     layout: &GeoLayout,
 ) -> (Fast3DModel, Vec<ModelDisplayList>, Option<Quad64CoreError>) {
@@ -1934,7 +1935,7 @@ pub fn build_geo_model(
 }
 
 pub fn build_display_list_model(
-    banks: &SegmentBanks,
+    banks: Segments,
     state: &mut Fast3DState,
     address: u32,
     layer: u8,
@@ -1970,7 +1971,7 @@ pub fn parse_level_models(
     let mut scratch = banks.clone();
     let (segment, offset) = split_segmented(banks.script_entry());
     let script = parse_level_script_with(rom, &mut scratch, level_id, segment, offset)?;
-    let built = parse_script_models(rom, banks, &script, &scratch, &[])?;
+    let built = parse_script_models(rom, banks, &script, scratch.with_rom(rom), &[])?;
     let owned = |b: BuiltModel| Arc::try_unwrap(b.model).unwrap_or_else(|m| (*m).clone());
     Ok(built.into_iter().map(owned).collect())
 }
@@ -1985,12 +1986,19 @@ pub(crate) struct BuiltModel {
     state: Box<Fast3DState>,
 }
 
+impl BuiltModel {
+    pub fn is_from(&self, edited: &Range<usize>) -> bool {
+        let mut banks = self.reads.iter().flat_map(|(_, banks)| banks).flatten();
+        banks.any(|bank| bank.is_in_rom(edited))
+    }
+}
+
 /// `loaded` are the banks after the whole script.
 pub(crate) fn parse_script_models(
     rom: &[u8],
     banks: &mut SegmentBanks,
     script: &LevelScript,
-    loaded: &SegmentBanks,
+    loaded: Segments,
     known: &[BuiltModel],
 ) -> Result<Vec<BuiltModel>> {
     banks.set_level_context(LevelContext::find(loaded, script));
@@ -2000,7 +2008,7 @@ pub(crate) fn parse_script_models(
         snapshot: None,
         requests: Vec::new(),
     };
-    let data = replay.banks.data(0x15, None).cloned();
+    let data = replay.banks.bank(0x15, None).cloned();
     let replayed = replay.frame(&script.nodes, data);
     let requests = replay.requests;
     let mut distinct: Vec<&ModelRequest> = Vec::new();
@@ -2008,7 +2016,7 @@ pub(crate) fn parse_script_models(
     let mut places = Vec::with_capacity(requests.len());
     for request in &requests {
         let shared = distinct.iter().enumerate().find_map(|(place, other)| {
-            let offset = request.offset_from(other, &mut layouts)?;
+            let offset = request.offset_from(other, rom, &mut layouts)?;
             Some((place, offset))
         });
         places.push(shared.unwrap_or_else(|| {
@@ -2022,7 +2030,7 @@ pub(crate) fn parse_script_models(
         .map(|request| {
             let reusable = known.iter().find(|built| request.gives(built));
             reusable.map_or_else(
-                || request.build(Fast3DState::new()),
+                || request.build(rom, Fast3DState::new()),
                 |built| Ok(built.clone()),
             )
         })
@@ -2041,7 +2049,7 @@ pub(crate) fn parse_script_models(
             });
         }
         if built.state.uses_previous_vertices {
-            built.model = request.build(previous.clone())?.model;
+            built.model = request.build(rom, previous.clone())?.model;
         }
         previous.keep_vertices_of(&built.state);
         models.push(built);
@@ -2061,9 +2069,9 @@ struct ModelRequest {
 }
 
 impl ModelRequest {
-    fn build(&self, mut state: Fast3DState) -> Result<BuiltModel> {
+    fn build(&self, rom: &[u8], mut state: Fast3DState) -> Result<BuiltModel> {
         let banks = self.banks.tracked();
-        let model = self.build_from(&banks, &mut state)?;
+        let model = self.build_from(banks.with_rom(rom), &mut state)?;
         Ok(BuiltModel {
             model: Arc::new(model),
             layer: self.layer,
@@ -2080,6 +2088,7 @@ impl ModelRequest {
     fn offset_from(
         &self,
         other: &Self,
+        rom: &[u8],
         layouts: &mut HashMap<LayoutKey, GeoLayout>,
     ) -> Option<[f32; 3]> {
         let (ModelSource::Area(area), ModelSource::Area(other_area)) = (self.source, other.source)
@@ -2100,7 +2109,7 @@ impl ModelRequest {
         let keys = [self, other].map(|request| {
             let key = (Arc::as_ptr(&request.banks), request.entry, request.area);
             layouts.entry(key).or_insert_with(|| {
-                parse_geo_layout_partial(&request.banks, request.entry, request.area).0
+                parse_geo_layout_partial(request.banks.with_rom(rom), request.entry, request.area).0
             });
             key
         });
@@ -2129,7 +2138,7 @@ impl ModelRequest {
             })
     }
 
-    fn build_from(&self, banks: &SegmentBanks, state: &mut Fast3DState) -> Result<LevelModel> {
+    fn build_from(&self, banks: Segments, state: &mut Fast3DState) -> Result<LevelModel> {
         let mut out = LevelModel {
             source: self.source,
             entry: self.entry,
@@ -2142,7 +2151,7 @@ impl ModelRequest {
         };
         let is_area = matches!(self.source, ModelSource::Area(_));
         let (segment, _) = split_segmented(self.entry);
-        if !is_area && banks.data(segment, self.area).is_none() {
+        if !is_area && !banks.is_loaded(segment, self.area) {
             return Ok(out);
         }
         if let ModelSource::DisplayListModel(_) = self.source {
@@ -2203,7 +2212,7 @@ impl Replay<'_> {
         });
     }
 
-    fn frame(&mut self, nodes: &[LevelScriptNode], data: Option<Arc<Vec<u8>>>) -> Result<()> {
+    fn frame(&mut self, nodes: &[LevelScriptNode], data: Option<SegmentBank>) -> Result<()> {
         let mut area: Option<u8> = None;
         for node in nodes {
             match &node.command.kind {
@@ -2227,7 +2236,7 @@ impl Replay<'_> {
                 } => {
                     area = Some(*id);
                     if let Some(d) = &data {
-                        self.set_area_bank_0e(*id, d)?;
+                        self.set_area_bank_0e(*id, d.bytes(self.rom))?;
                     }
                     self.request(ModelSource::Area(*id), *geo_layout, DEFAULT_LAYER, area);
                 }
@@ -2248,7 +2257,7 @@ impl Replay<'_> {
             }
             if let Some(first) = node.children.first() {
                 let (seg, _) = split_segmented(first.seg_address);
-                let child_data = self.banks.data(seg, None).cloned();
+                let child_data = self.banks.bank(seg, None).cloned();
                 self.frame(&node.children, child_data)?;
             }
         }
@@ -2271,7 +2280,7 @@ impl Replay<'_> {
 mod tests {
     use super::*;
     use crate::rom::RomDescriptor;
-    use crate::segments::SegmentBank;
+    use crate::segments::SegmentData;
 
     fn bytes(hex: &str) -> Vec<u8> {
         let hex: String = hex.split_whitespace().collect();
@@ -2292,7 +2301,7 @@ mod tests {
             SegmentBank {
                 rom_start,
                 is_compressed: false,
-                data: Arc::new(data),
+                data: SegmentData::Unpacked(Arc::new(data)),
             },
             None,
         );
@@ -2359,7 +2368,7 @@ mod tests {
             ),
         ] {
             let banks = banks_with(0x07, 0, bytes(list));
-            let list = parse_display_list(&banks, 0x0700_0000, None);
+            let list = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
             assert_eq!((list.end, list.nodes.len()), (end, nodes));
         }
     }
@@ -2449,7 +2458,7 @@ mod tests {
     #[test]
     fn parses_tree_with_calls_branches_and_preserved_stops() {
         let banks = fixture();
-        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let dl = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
         assert_eq!(dl.end, Fast3DEnd::Branch);
         assert_eq!(dl.nodes.len(), 12);
         assert_eq!(dl.nodes[0].rom_address, Some(0x1000));
@@ -2478,31 +2487,31 @@ mod tests {
     #[test]
     fn terminators_match_original() {
         let banks = banks_with(0x07, 0, bytes("E7000000 00000000 00000001 00000000"));
-        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let dl = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
         assert_eq!(dl.end, Fast3DEnd::NonZeroNoop);
         assert_eq!(dl.nodes.len(), 1);
         let banks = banks_with(0x07, 0, bytes("0101010101010101"));
         assert_eq!(
-            parse_display_list(&banks, 0x0700_0000, None).end,
+            parse_display_list(banks.with_rom(&[]), 0x0700_0000, None).end,
             Fast3DEnd::EmptyMatrix
         );
         let banks = banks_with(0x07, 0, bytes("04300040 09000000"));
         assert_eq!(
-            parse_display_list(&banks, 0x0700_0000, None).end,
+            parse_display_list(banks.with_rom(&[]), 0x0700_0000, None).end,
             Fast3DEnd::MissingVertexSegment
         );
         let banks = banks_with(0x07, 0, bytes("E7000000 00000000"));
         assert_eq!(
-            parse_display_list(&banks, 0x0700_0000, None).end,
+            parse_display_list(banks.with_rom(&[]), 0x0700_0000, None).end,
             Fast3DEnd::OutOfData
         );
         assert_eq!(
-            parse_display_list(&banks, 0x0800_0000, None).end,
+            parse_display_list(banks.with_rom(&[]), 0x0800_0000, None).end,
             Fast3DEnd::UnmappedSegment
         );
         let banks = banks_with(0x07, 0, bytes("06000000 07000000"));
         let mut depth = 0;
-        let mut dl = parse_display_list(&banks, 0x0700_0000, None);
+        let mut dl = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
         while let Some(child) = dl.nodes.first().and_then(|n| n.call.clone()) {
             depth += 1;
             dl = child;
@@ -2514,12 +2523,14 @@ mod tests {
     #[test]
     fn builds_textured_model_with_layers() {
         let banks = fixture();
-        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let dl = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
         let mut state = Fast3DState::new();
         let mut builder = ModelBuilder::new();
         builder.layer = 4;
         builder.offset = [10.0, 0.0, 0.0];
-        builder.add_display_list(&banks, &mut state, &dl).unwrap();
+        builder
+            .add_display_list(banks.with_rom(&[]), &mut state, &dl)
+            .unwrap();
         let model = builder.build();
         assert_eq!(model.triangle_count, 2);
         assert_eq!(model.meshes.len(), 1);
@@ -2553,10 +2564,10 @@ mod tests {
         data.extend_from_slice(&bytes("80402000 00000000 00000000 00000000"));
         data.extend_from_slice(&bytes("0001 0002 0003 0000 0000 0000 00000000"));
         let banks = banks_with(0x07, 0, data);
-        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let dl = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
         let mut builder = ModelBuilder::new();
         builder
-            .add_display_list(&banks, &mut Fast3DState::new(), &dl)
+            .add_display_list(banks.with_rom(&[]), &mut Fast3DState::new(), &dl)
             .unwrap();
         let model = builder.build();
         let m = &model.meshes[0];
@@ -2572,11 +2583,11 @@ mod tests {
         let mut data = bytes("04000110 07000010");
         data.resize(0x10 + 0x110, 0);
         let banks = banks_with(0x07, 0, data);
-        let dl = parse_display_list(&banks, 0x0700_0000, None);
+        let dl = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
         let mut builder = ModelBuilder::new();
         assert!(
             builder
-                .add_display_list(&banks, &mut Fast3DState::new(), &dl)
+                .add_display_list(banks.with_rom(&[]), &mut Fast3DState::new(), &dl)
                 .is_err()
         );
     }
@@ -2706,7 +2717,9 @@ mod tests {
         let mut triangles = Vec::new();
         for turn in [first[2] | SNAKE_LEFT].into_iter().chain(turns) {
             let ended = turn & SNAKE_LAST != 0;
-            builder.snake(&banks, &mut state, &[turn]).unwrap();
+            builder
+                .snake(banks.with_rom(&[]), &mut state, &[turn])
+                .unwrap();
             triangles.push(state.snake.map(|i| (i & !SNAKE_LAST) / 2));
             if ended {
                 break;

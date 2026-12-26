@@ -107,8 +107,8 @@ pub use object_table::{KnownObject, ObjectCategory};
 pub use render_mode::{AlphaMode, LayerModes, RenderMode};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
 pub use segments::{
-    SEG02_DEFAULT_LOCATION, Segment02Info, SegmentBank, SegmentBanks, find_segment_02,
-    is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented,
+    SEG02_DEFAULT_LOCATION, Segment02Info, SegmentBank, SegmentBanks, SegmentData, Segments,
+    find_segment_02, is_fake_mio0_at, seg02_init_function, seg15_location, split_segmented,
 };
 pub use service::{
     DumpEntry, DumpOptions, LevelObject, LevelWarp, LoadedLevel, ObjectEntry, ObjectKind,

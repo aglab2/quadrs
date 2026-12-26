@@ -14,8 +14,8 @@ use crate::render_mode::LayerModes;
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::unpacked::UnpackedBlocks;
 use quad64_core::{Quad64CoreError, Result};
-use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -30,13 +30,81 @@ pub const LEVEL_SCRIPT_START: u32 = 0x1500_0000;
 pub struct SegmentBank {
     pub rom_start: u32,
     pub is_compressed: bool,
-    pub data: Arc<Vec<u8>>,
+    pub data: SegmentData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SegmentData {
+    Rom(Range<usize>),
+    Unpacked(Arc<Vec<u8>>),
 }
 
 impl SegmentBank {
+    pub fn bytes<'a>(&'a self, rom: &'a [u8]) -> &'a [u8] {
+        match &self.data {
+            SegmentData::Rom(range) => rom.get(range.clone()).unwrap_or_default(),
+            SegmentData::Unpacked(data) => data,
+        }
+    }
+
     pub(crate) fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.data, &other.data)
+        let is_same_data = match (&self.data, &other.data) {
+            (SegmentData::Rom(a), SegmentData::Rom(b)) => a == b,
+            (SegmentData::Unpacked(a), SegmentData::Unpacked(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        is_same_data
             && (self.rom_start, self.is_compressed) == (other.rom_start, other.is_compressed)
+    }
+
+    pub(crate) fn is_in_rom(&self, edited: &Range<usize>) -> bool {
+        matches!(&self.data, SegmentData::Rom(r) if r.start < edited.end && edited.start < r.end)
+    }
+}
+
+/// The banks with the ROM that they were loaded from, to read their data.
+#[derive(Debug, Clone, Copy)]
+pub struct Segments<'a> {
+    rom: &'a [u8],
+    banks: &'a SegmentBanks,
+}
+
+impl Deref for Segments<'_> {
+    type Target = SegmentBanks;
+
+    fn deref(&self) -> &SegmentBanks {
+        self.banks
+    }
+}
+
+impl<'a> Segments<'a> {
+    pub fn data(self, segment: u8, area: Option<u8>) -> Option<&'a [u8]> {
+        self.banks.bank(segment, area).map(|b| b.bytes(self.rom))
+    }
+
+    pub fn read(self, address: u32, len: usize, area: Option<u8>) -> Result<&'a [u8]> {
+        let (segment, offset) = split_segmented(address);
+        let data = self
+            .data(segment, area)
+            .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
+        let start = offset as usize;
+        data.get(start..start + len)
+            .ok_or(Quad64CoreError::OutOfBounds { offset: start, len })
+    }
+
+    pub fn read_padded(self, address: u32, len: usize, area: Option<u8>) -> Vec<u8> {
+        let (segment, offset) = split_segmented(address);
+        let mut out = vec![0u8; len];
+        if let Some(data) = self.data(segment, area) {
+            let start = (offset as usize).min(data.len());
+            let src = &data[start..(start + len).min(data.len())];
+            out[..src.len()].copy_from_slice(src);
+        }
+        out
+    }
+
+    pub(crate) fn layer_material(self, layer: u8, list: &DisplayList) -> Option<u32> {
+        self.decomp()?.materials.for_layer(self, layer, list)
     }
 }
 
@@ -138,6 +206,10 @@ pub fn is_fake_mio0_at(rom: &[u8], start: u32, comp_offset: i32, uncomp_offset: 
 impl SegmentBanks {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_rom<'a>(&'a self, rom: &'a [u8]) -> Segments<'a> {
+        Segments { rom, banks: self }
     }
 
     pub fn for_rom(rom: &RomDescriptor) -> Result<Self> {
@@ -253,10 +325,6 @@ impl SegmentBanks {
         self.decomp()?.materials.alpha.first().copied()
     }
 
-    pub(crate) fn layer_material(&self, layer: u8, list: &DisplayList) -> Option<u32> {
-        self.decomp()?.materials.for_layer(self, layer, list)
-    }
-
     pub fn layer_modes(&self) -> &LayerModes {
         &self.layer_modes
     }
@@ -308,7 +376,7 @@ impl SegmentBanks {
             let bank = SegmentBank {
                 rom_start: 0,
                 is_compressed: true,
-                data: Arc::new(data),
+                data: SegmentData::Unpacked(Arc::new(data)),
             };
             self.insert(ENGINE_SEGMENT, bank, None);
         }
@@ -331,7 +399,7 @@ impl SegmentBanks {
         let bank = SegmentBank {
             rom_start: 0,
             is_compressed: true,
-            data: Arc::new(data),
+            data: SegmentData::Unpacked(Arc::new(data)),
         };
         self.insert(NULL_SEGMENT, bank.clone(), None);
         self.insert(ENGINE_SEGMENT, bank, None);
@@ -355,18 +423,19 @@ impl SegmentBanks {
         if start > end {
             return Ok(());
         }
-        let data = rom
-            .get(start as usize..end as usize)
-            .ok_or(Quad64CoreError::OutOfBounds {
-                offset: start as usize,
-                len: (end - start) as usize,
-            })?;
+        let range = start as usize..end as usize;
+        if range.end > rom.len() {
+            return Err(Quad64CoreError::OutOfBounds {
+                offset: range.start,
+                len: range.len(),
+            });
+        }
         self.insert(
             segment,
             SegmentBank {
                 rom_start: start,
                 is_compressed: false,
-                data: self.unpacked.stored((start, end), data),
+                data: SegmentData::Rom(range),
             },
             area,
         );
@@ -395,7 +464,7 @@ impl SegmentBanks {
                         let bank = SegmentBank {
                             rom_start: 0,
                             is_compressed: true,
-                            data,
+                            data: SegmentData::Unpacked(data),
                         };
                         self.insert(segment, bank, None);
                         return Ok(());
@@ -410,18 +479,16 @@ impl SegmentBanks {
         };
         let block = &rom[from..to];
         let stored = compressor.stored_payload(block);
-        let data = if stored.is_some() {
-            let data = match compressor.stored_data(block) {
-                Some(data) => Cow::Borrowed(data),
-                None => Cow::Owned(compressor.decode(block)?),
-            };
-            self.unpacked.stored((start, end), &data)
+        let data = if let Some(range) = compressor.stored_data(block) {
+            SegmentData::Rom(from + range.start..from + range.end)
+        } else if stored.is_some() {
+            SegmentData::Unpacked(Arc::new(compressor.decode(block)?))
         } else if let Some(data) = self.unpacked.get((start, end)) {
-            data
+            SegmentData::Unpacked(data)
         } else {
             let data = Arc::new(compressor.decode(block)?);
             self.unpacked.keep((start, end), data.clone());
-            data
+            SegmentData::Unpacked(data)
         };
         self.insert(
             segment,
@@ -458,10 +525,6 @@ impl SegmentBanks {
             .or_else(|| self.global.get(&segment))
     }
 
-    pub fn data(&self, segment: u8, area: Option<u8>) -> Option<&Arc<Vec<u8>>> {
-        self.bank(segment, area).map(|b| &b.data)
-    }
-
     pub fn is_loaded(&self, segment: u8, area: Option<u8>) -> bool {
         self.bank(segment, area).is_some()
     }
@@ -487,50 +550,6 @@ impl SegmentBanks {
     pub fn resolve(&self, address: u32, area: Option<u8>) -> Result<u32> {
         let (segment, offset) = split_segmented(address);
         self.resolve_parts(segment, offset, area)
-    }
-
-    pub fn read(&self, address: u32, len: usize, area: Option<u8>) -> Result<&[u8]> {
-        let (segment, offset) = split_segmented(address);
-        let data = self
-            .data(segment, area)
-            .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
-        let start = offset as usize;
-        data.get(start..start + len)
-            .ok_or(Quad64CoreError::OutOfBounds { offset: start, len })
-    }
-
-    pub fn write(&mut self, address: u32, bytes: &[u8], area: Option<u8>) -> Result<()> {
-        let (segment, offset) = split_segmented(address);
-        let in_area = area.is_some_and(|a| {
-            self.per_area
-                .get(&a)
-                .is_some_and(|m| m.contains_key(&segment))
-        });
-        let bank = match area {
-            Some(a) if in_area => self.per_area.get_mut(&a).and_then(|m| m.get_mut(&segment)),
-            _ => self.global.get_mut(&segment),
-        }
-        .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
-        let start = offset as usize;
-        Arc::make_mut(&mut bank.data)
-            .get_mut(start..start + bytes.len())
-            .ok_or(Quad64CoreError::OutOfBounds {
-                offset: start,
-                len: bytes.len(),
-            })?
-            .copy_from_slice(bytes);
-        Ok(())
-    }
-
-    pub fn read_padded(&self, address: u32, len: usize, area: Option<u8>) -> Vec<u8> {
-        let (segment, offset) = split_segmented(address);
-        let mut out = vec![0u8; len];
-        if let Some(data) = self.data(segment, area) {
-            let start = (offset as usize).min(data.len());
-            let src = &data[start..(start + len).min(data.len())];
-            out[..src.len()].copy_from_slice(src);
-        }
-        out
     }
 
     pub fn global_banks(&self) -> impl Iterator<Item = (u8, &SegmentBank)> {
@@ -565,8 +584,11 @@ mod tests {
         let mut b = SegmentBanks::new();
         b.load_raw(&rom, 0x07, 0x100, 0x200, None).unwrap();
         assert_eq!(b.resolve(0x0700_0010, None).unwrap(), 0x110);
-        assert_eq!(b.read(0x0700_0004, 2, None).unwrap(), &[4, 5]);
-        assert_eq!(b.data(0x07, None).unwrap().len(), 0x100);
+        assert_eq!(
+            b.with_rom(&rom).read(0x0700_0004, 2, None).unwrap(),
+            &[4, 5]
+        );
+        assert_eq!(b.with_rom(&rom).data(0x07, None).unwrap().len(), 0x100);
         assert!(b.unload(0x07, None).is_some());
         assert!(matches!(
             b.resolve(0x0700_0010, None),
@@ -581,8 +603,11 @@ mod tests {
             b.resolve(0x0E00_0000, Some(1)),
             Err(Quad64CoreError::UnmappedSegment { segment: 0x0E })
         ));
-        assert!(b.read(0x0E00_0000, 4, None).is_err());
-        assert_eq!(b.read_padded(0x0E00_0000, 4, None), vec![0; 4]);
+        assert!(b.with_rom(&[]).read(0x0E00_0000, 4, None).is_err());
+        assert_eq!(
+            b.with_rom(&[]).read_padded(0x0E00_0000, 4, None),
+            vec![0; 4]
+        );
     }
 
     #[test]
@@ -627,7 +652,10 @@ mod tests {
         let mut b = SegmentBanks::new();
         b.load_compressed(&rom, 0x08, 0x10, 0x10 + enc.len() as u32)
             .unwrap();
-        assert_eq!(b.data(0x08, None).unwrap().as_slice(), payload.as_slice());
+        assert_eq!(
+            b.with_rom(&rom).data(0x08, None).unwrap(),
+            payload.as_slice()
+        );
         assert!(matches!(
             b.resolve(0x0800_0000, None),
             Err(Quad64CoreError::CompressedSegment { segment: 0x08 })
@@ -644,10 +672,15 @@ mod tests {
         b.load_compressed(&fake, 0x08, 0x20, 0x40).unwrap();
         assert!(!b.is_compressed(0x08, None));
         assert_eq!(b.resolve(0x0800_0000, None).unwrap(), 0x34);
-        assert_eq!(**b.data(0x08, None).unwrap(), [0xAA, 0xBB, 0xCC, 0xDD]);
+        assert_eq!(
+            b.with_rom(&fake).data(0x08, None).unwrap(),
+            [0xAA, 0xBB, 0xCC, 0xDD]
+        );
         fake[0x35] = 0x11;
-        b.load_compressed(&fake, 0x08, 0x20, 0x40).unwrap();
-        assert_eq!(**b.data(0x08, None).unwrap(), [0xAA, 0x11, 0xCC, 0xDD]);
+        assert_eq!(
+            b.with_rom(&fake).data(0x08, None).unwrap(),
+            [0xAA, 0x11, 0xCC, 0xDD]
+        );
     }
 
     #[test]
@@ -690,6 +723,6 @@ mod tests {
         let b = SegmentBanks::for_rom_bytes(&rom, RomRegion::NorthAmerica).unwrap();
         assert_eq!(b.resolve(0x0200_0010, None).unwrap(), 0x100010);
         assert_eq!(b.resolve(0x1500_0004, None).unwrap(), 0x200004);
-        assert_eq!(b.data(0x15, None).unwrap().len(), 0x40);
+        assert_eq!(b.with_rom(&rom).data(0x15, None).unwrap().len(), 0x40);
     }
 }

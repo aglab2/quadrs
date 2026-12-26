@@ -1,6 +1,6 @@
 use crate::descriptions::{UNKNOWN, unknown_text};
 use crate::listing::Listing;
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{Segments, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use std::sync::LazyLock;
 
@@ -510,7 +510,7 @@ impl BehaviorCommand {
     }
 }
 
-pub fn parse_behavior_script(banks: &SegmentBanks, address: u32) -> Result<BehaviorScript> {
+pub fn parse_behavior_script(banks: Segments, address: u32) -> Result<BehaviorScript> {
     let mut commands = Vec::new();
     let (segment, offset) = split_segmented(address);
     parse_into(banks, segment, offset, &mut commands, 0)?;
@@ -518,7 +518,7 @@ pub fn parse_behavior_script(banks: &SegmentBanks, address: u32) -> Result<Behav
 }
 
 fn parse_into(
-    banks: &SegmentBanks,
+    banks: Segments,
     segment: u8,
     mut offset: u32,
     out: &mut Vec<BehaviorCommand>,
@@ -534,8 +534,7 @@ fn parse_into(
     }
     let data = banks
         .data(segment, None)
-        .ok_or(Quad64CoreError::UnmappedSegment { segment })?
-        .clone();
+        .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
     let dialect = banks.dialect();
     let format = dialect.behavior_format();
     loop {
@@ -580,7 +579,7 @@ fn parse_into(
 mod tests {
     use super::*;
     use crate::listing::group_bytes;
-    use crate::segments::SegmentBank;
+    use crate::segments::{SegmentBank, SegmentBanks, SegmentData};
     use std::sync::Arc;
 
     fn banks_with(data: Vec<u8>) -> SegmentBanks {
@@ -590,7 +589,7 @@ mod tests {
             SegmentBank {
                 rom_start: 0x1000,
                 is_compressed: false,
-                data: Arc::new(data),
+                data: SegmentData::Unpacked(Arc::new(data)),
             },
             None,
         );
@@ -613,7 +612,7 @@ mod tests {
             0x03, 0x04, 0x0A, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x2D, 0x00, 0x00, 0x00,
             0x03, 0x00, 0x00, 0x00,
         ];
-        let script = parse_behavior_script(&banks_with(data), 0x1300_0000).unwrap();
+        let script = parse_behavior_script(banks_with(data).with_rom(&[]), 0x1300_0000).unwrap();
         let ops: Vec<u8> = script.commands.iter().map(|c| c.opcode()).collect();
         assert_eq!(ops, vec![0x00, 0x02, 0x2D, 0x03, 0x01, 0x0A]);
         assert_eq!(
@@ -629,7 +628,7 @@ mod tests {
     #[test]
     fn truncated_field_reads_fail_like_original() {
         let data = vec![0x15, 0x1B, 0x00, 0x02, 0x0A, 0x00, 0x00, 0x00];
-        assert!(parse_behavior_script(&banks_with(data), 0x1300_0000).is_err());
+        assert!(parse_behavior_script(banks_with(data).with_rom(&[]), 0x1300_0000).is_err());
     }
 
     #[test]
@@ -663,7 +662,7 @@ mod tests {
     #[test]
     fn recursive_call_is_bounded() {
         let data = vec![0x02, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00];
-        assert!(parse_behavior_script(&banks_with(data), 0x1300_0000).is_err());
+        assert!(parse_behavior_script(banks_with(data).with_rom(&[]), 0x1300_0000).is_err());
     }
 
     #[test]

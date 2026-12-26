@@ -1,6 +1,6 @@
 use crate::decomp::{word, words};
 use crate::fast3d::{DisplayList, Fast3DCommandKind, parse_display_list};
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{Segments, split_segmented};
 use std::collections::BTreeSet;
 
 const MAX_CODE_END: usize = 0x20_0000;
@@ -136,7 +136,7 @@ impl MaterialTables {
         links.get(batch as usize).copied()
     }
 
-    pub fn for_layer(&self, banks: &SegmentBanks, layer: u8, list: &DisplayList) -> Option<u32> {
+    pub fn for_layer(&self, banks: Segments, layer: u8, list: &DisplayList) -> Option<u32> {
         let layered = self.layered.as_ref()?;
         if !has_only_triangles(list) {
             return None;

@@ -223,11 +223,17 @@ fn synthetic_dump(kind: &str, blob: &[u8], entry: u32) -> CoreResult<ScriptDump>
                 parse_level_script_with(blob, &mut banks, 0x09, 0x19, entry & 0x00FF_FFFF)?;
             ScriptDump::from_level_script(&script, banks.dialect())
         }
-        "geo" => {
-            ScriptDump::from_geo_layout(&parse_geo_layout(&banks, entry, None)?, banks.dialect())
+        "geo" => ScriptDump::from_geo_layout(
+            &parse_geo_layout(banks.with_rom(blob), entry, None)?,
+            banks.dialect(),
+        ),
+        "fast3d" => {
+            ScriptDump::from_display_list(&parse_display_list(banks.with_rom(blob), entry, None))
         }
-        "fast3d" => ScriptDump::from_display_list(&parse_display_list(&banks, entry, None)),
-        _ => ScriptDump::from_behavior(&parse_behavior_script(&banks, entry)?, banks.dialect()),
+        _ => ScriptDump::from_behavior(
+            &parse_behavior_script(banks.with_rom(blob), entry)?,
+            banks.dialect(),
+        ),
     })
 }
 

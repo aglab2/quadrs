@@ -433,7 +433,7 @@ impl Scene {
             .with_max_len(1)
             .map(|(model_id, pose)| {
                 let mut models = Vec::new();
-                let model = level.object_model(*model_id, *pose);
+                let model = session.object_model(*model_id, *pose);
                 (SceneObject::unscaled(model, &mut models), models)
             })
             .collect();

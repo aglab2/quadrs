@@ -7,7 +7,7 @@ use crate::level::{SpecialPreset, collision_surfaces, collision_triangle_len};
 use crate::levelscript::LevelFormat;
 use crate::listing::{Layout, group_bytes};
 use crate::rom::RomRegion;
-use crate::segments::SegmentBanks;
+use crate::segments::Segments;
 use crate::service::SKYBOX_TILE_BYTES;
 use crate::transform::Transform;
 use quad64_core::Result;
@@ -95,7 +95,7 @@ impl Dialect for Vanilla {
 
     fn sky_tile_address(
         &self,
-        _banks: &SegmentBanks,
+        _banks: Segments,
         _area: Option<u8>,
         texture: u32,
         tile: SkyTilePosition,

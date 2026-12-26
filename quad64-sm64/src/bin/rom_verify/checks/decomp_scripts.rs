@@ -203,12 +203,14 @@ pub fn run(r: &mut Ctx) {
         .keys()
         .filter_map(|k| u32::from_str_radix(&k[4..], 16).ok())
         .collect();
-    let Ok(loaded) = session.level() else { return };
+    let Ok(segments) = session.segments() else {
+        return;
+    };
     let mut got = BTreeMap::new();
     let mut errors = Vec::new();
     for (i, &start) in starts.iter().enumerate() {
         let end = starts.get(i + 1).copied().unwrap_or(u32::MAX);
-        match parse_behavior_script(&loaded.banks, start) {
+        match parse_behavior_script(segments, start) {
             Ok(script) => {
                 let lines: Vec<String> = script
                     .commands

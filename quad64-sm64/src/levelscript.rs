@@ -1,6 +1,6 @@
 use crate::listing::Listing;
 use crate::rom::{RomDescriptor, RomRegion};
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{SegmentBanks, Segments, split_segmented};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -721,7 +721,7 @@ pub fn parse_level_script_with(
 }
 
 pub struct CommandVisit<'a> {
-    pub banks: &'a SegmentBanks,
+    pub banks: Segments<'a>,
     pub area: Option<u8>,
     pub seg_address: u32,
     pub command: &'a LevelScriptCommand,
@@ -801,11 +801,12 @@ impl Walker<'_> {
                 "level script nesting exceeds {MAX_SCRIPT_DEPTH} at 0x{seg:02X}{off:06X}"
             )));
         }
-        let data = self
+        let bank = self
             .banks
-            .data(seg, None)
+            .bank(seg, None)
             .cloned()
             .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
+        let data = bank.bytes(self.rom);
         self.depth += 1;
         let path_start = self.path.len();
         let mut area: Option<u8> = None;
@@ -825,7 +826,7 @@ impl Walker<'_> {
             let seg_address = (seg as u32) << 24 | off;
             self.path.push(seg_address);
             (self.visit)(CommandVisit {
-                banks: self.banks,
+                banks: self.banks.with_rom(self.rom),
                 area,
                 seg_address,
                 command: &command,
@@ -894,7 +895,7 @@ impl Walker<'_> {
                 }
                 CommandKind::Area { area: id, .. } => {
                     area = Some(*id);
-                    self.set_area_bank_0e(*id, &data)?;
+                    self.set_area_bank_0e(*id, data)?;
                     rom_address = self.rom_address(seg, off, area);
                 }
                 CommandKind::EndArea => {

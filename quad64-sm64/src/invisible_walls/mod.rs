@@ -141,7 +141,7 @@ impl WallScene {
         let engine = code.collision_engine();
         let level = Surface::of_map(&area.collision, &engine);
         let objects = act
-            .map(|act| solid_objects(&code, banks, area, act, &level, &engine))
+            .map(|act| solid_objects(&code, banks.with_rom(rom), area, act, &level, &engine))
             .unwrap_or_default();
         Self {
             engine,

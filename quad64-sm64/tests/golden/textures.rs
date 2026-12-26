@@ -59,7 +59,7 @@ pub fn segment_02_textures(session: &RomSession) -> ServiceResult<Vec<(String, T
 pub fn texture_codecs(rom: &[u8]) -> Sections {
     let mut session = RomSession::from_bytes(rom.to_vec())?;
     session.load_level(BOB)?;
-    let bank = session.level()?.banks.data(0x02, None).unwrap();
+    let bank = session.segments()?.data(0x02, None).unwrap();
     let mut rows = Rows::new();
     for (id, t) in segment_02_textures(&session)? {
         let (w, h) = (t.width as usize, t.height as usize);

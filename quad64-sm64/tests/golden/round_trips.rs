@@ -208,7 +208,7 @@ fn session_views_match_the_parsers() -> Result<(), Failure> {
     s.load_level(BEHAVIOR_LEVEL)?;
     let banks = behavior_banks(&descriptor)?;
     for address in known_behaviors(descriptor.region) {
-        let want = parse_behavior_script(&banks, address)
+        let want = parse_behavior_script(banks.with_rom(&descriptor.data), address)
             .map(|script| ScriptDump::from_behavior(&script, banks.dialect()));
         assert!(s.dump_behavior(address).ok() == want.ok(), "{address:08X}");
     }
@@ -220,7 +220,7 @@ fn sessions_decode_segment_02_textures() -> Result<(), Failure> {
     let Some(rom) = rom() else { return Ok(()) };
     let mut s = RomSession::from_bytes(rom.to_vec())?;
     s.load_level(0x09)?;
-    let bank = s.level()?.banks.data(0x02, None).unwrap().clone();
+    let bank = s.segments()?.data(0x02, None).unwrap().to_vec();
     let textures = segment_02_textures(&s)?;
     assert!(!textures.is_empty());
     for (id, t) in textures {

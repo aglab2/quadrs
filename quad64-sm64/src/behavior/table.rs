@@ -1,7 +1,7 @@
 use super::{BehaviorCommandKind as K, BehaviorFormat};
 use crate::decomp::is_code_address;
 use crate::dialect::Dialect;
-use crate::segments::SegmentBanks;
+use crate::segments::Segments;
 
 const BEHAVIOR_SEGMENTS: [u8; 2] = [0x13, 0x80];
 const MIN_BEHAVIORS: usize = 32;
@@ -60,7 +60,7 @@ fn read_table(dialect: &dyn Dialect, data: &[u8], segment: u8, start: usize) -> 
     found
 }
 
-pub(crate) fn find_behaviors(banks: &SegmentBanks) -> Vec<Behavior> {
+pub(crate) fn find_behaviors(banks: Segments) -> Vec<Behavior> {
     let dialect = banks.dialect();
     BEHAVIOR_SEGMENTS
         .into_iter()

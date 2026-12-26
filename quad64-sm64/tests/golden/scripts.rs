@@ -58,13 +58,14 @@ pub fn level_scripts(rom: &[u8]) -> Sections {
     Ok(vec![("level_scripts", rows)])
 }
 
-fn bank_row(id: String, bank: &SegmentBank, resolved: Option<u32>) -> String {
+fn bank_row(id: String, rom: &[u8], bank: &SegmentBank, resolved: Option<u32>) -> String {
+    let data = bank.bytes(rom);
     row! {
         "id": id,
         "rom": hex8(bank.rom_start),
         "compressed": bank.is_compressed,
-        "size": bank.data.len(),
-        "sha1": sha1_hex(&bank.data),
+        "size": data.len(),
+        "sha1": sha1_hex(data),
         "offset_40": resolved.map(hex8),
     }
 }
@@ -96,19 +97,24 @@ pub fn segments(rom: &[u8]) -> Sections {
     let mut banks = SegmentBanks::for_rom(&rom)?;
     let mut rows: Vec<String> = banks
         .global_banks()
-        .map(|(segment, bank)| bank_row(format!("startup:{segment:02X}"), bank, None))
+        .map(|(segment, bank)| bank_row(format!("startup:{segment:02X}"), &rom.data, bank, None))
         .collect();
     for id in RETAIL_LEVELS {
         banks.clear_level();
         parse_level_script_with(&rom.data, &mut banks, id, 0x15, 0)?;
         for (segment, bank) in banks.global_banks() {
             let resolved = banks.resolve_parts(segment, 0x40, None).ok();
-            rows.push(bank_row(format!("{id:02X}:{segment:02X}"), bank, resolved));
+            rows.push(bank_row(
+                format!("{id:02X}:{segment:02X}"),
+                &rom.data,
+                bank,
+                resolved,
+            ));
         }
         for (area, segment, bank) in banks.area_banks() {
             let resolved = banks.resolve_parts(segment, 0x40, Some(area)).ok();
             let id = format!("{id:02X}:{segment:02X}:area:{area:02X}");
-            rows.push(bank_row(id, bank, resolved));
+            rows.push(bank_row(id, &rom.data, bank, resolved));
         }
     }
     Ok(vec![("segment_setup", setup), ("segments", rows)])
@@ -156,7 +162,7 @@ pub fn behaviors(rom: &[u8]) -> Sections {
     let banks = behavior_banks(&rom)?;
     let mut rows = Vec::new();
     for b in known_behaviors(rom.region) {
-        match parse_behavior_script(&banks, b) {
+        match parse_behavior_script(banks.with_rom(&rom.data), b) {
             Ok(script) => rows.extend(script.commands.iter().enumerate().map(|(i, c)| {
                 row! {
                     "id": format!("{b:08X}:{i:04}"),

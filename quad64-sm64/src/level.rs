@@ -789,22 +789,21 @@ impl Builder<'_> {
         let data = v
             .banks
             .data(segment, v.area)
-            .ok_or(Quad64CoreError::UnmappedSegment { segment })?
-            .clone();
+            .ok_or(Quad64CoreError::UnmappedSegment { segment })?;
         let mut off_u = off as usize;
         let is_wide = v.banks.decomp().is_some()
-            && be16_at(&data, off_u)? == 0
-            && be16_at(&data, off_u + 2)? == COLLISION_START;
+            && be16_at(data, off_u)? == 0
+            && be16_at(data, off_u + 2)? == COLLISION_START;
         let command_padding = if is_wide { 2 } else { 0 };
         off_u += command_padding;
-        if be16_at(&data, off_u)? != COLLISION_START {
+        if be16_at(data, off_u)? != COLLISION_START {
             return Ok(());
         }
-        let num_verts = be16_at(&data, off_u + 2)? as usize;
+        let num_verts = be16_at(data, off_u + 2)? as usize;
         off_u += 4;
         let mut map = std::mem::take(&mut self.current(v.seg_address)?.collision);
         for _ in 0..num_verts {
-            let raw = slice(&data, off_u, 6)?;
+            let raw = slice(data, off_u, 6)?;
             map.vertices
                 .push([be16(raw, 0), be16(raw, 2), be16(raw, 4)].map(|c| c as i16));
             off_u += 6;
@@ -813,25 +812,25 @@ impl Builder<'_> {
         let dialect = v.banks.dialect();
         let (surfaces, end) = if is_wide {
             let layout = WIDE_COLLISION_GROUP;
-            renumbered_collision_surfaces(&data, off_u, num_verts, layout)
-                .map_or_else(|| collision_groups(&data, off_u, layout, |_| 6), Ok)?
+            renumbered_collision_surfaces(data, off_u, num_verts, layout)
+                .map_or_else(|| collision_groups(data, off_u, layout, |_| 6), Ok)?
         } else {
-            dialect.collision_surfaces(&data, off_u, num_verts)?
+            dialect.collision_surfaces(data, off_u, num_verts)?
         };
         map.surfaces.extend(surfaces);
         self.current(v.seg_address)?.collision = map;
         off_u = end;
         loop {
             off_u += command_padding;
-            match be16_at(&data, off_u)? {
+            match be16_at(data, off_u)? {
                 COLLISION_END => break,
                 COLLISION_TRIANGLES_END => off_u += 2,
                 COLLISION_SPECIAL_OBJECTS if has_special_objects => {
-                    let num_obj = be16_at(&data, off_u + 2)?;
+                    let num_obj = be16_at(data, off_u + 2)?;
                     off_u += 4;
                     for _ in 0..num_obj {
                         off = off_u as u32;
-                        let preset_id = be16_at(&data, off_u)?;
+                        let preset_id = be16_at(data, off_u)?;
                         let entry = special_preset_entry(
                             self.rom,
                             dialect,
@@ -841,7 +840,7 @@ impl Builder<'_> {
                         let length = entry
                             .length
                             .unwrap_or_else(|| special_object_length(preset_id));
-                        let rec = slice(&data, off_u, length as usize)?;
+                        let rec = slice(data, off_u, length as usize)?;
                         let behavior = entry.behavior;
                         let mut obj = SpecialObject {
                             address: v.banks.resolve_parts(segment, off, v.area).ok(),
@@ -890,11 +889,11 @@ impl Builder<'_> {
                     }
                 }
                 COLLISION_SPECIAL_OBJECTS => {
-                    let count = be16_at(&data, off_u + 2)? as usize;
-                    off_u = after_unknown_special_objects(&data, off_u + 4, count, command_padding);
+                    let count = be16_at(data, off_u + 2)? as usize;
+                    off_u = after_unknown_special_objects(data, off_u + 4, count, command_padding);
                 }
                 COLLISION_WATER_BOXES => {
-                    let n = be16_at(&data, off_u + 2)? as usize;
+                    let n = be16_at(data, off_u + 2)? as usize;
                     off_u += 4 + n * 0xC;
                 }
                 other => {

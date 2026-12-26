@@ -25,7 +25,7 @@ pub fn looks(rom: &[u8]) -> Sections {
             }
         }
         for (model_id, pose) in poses {
-            let Some(model) = level.object_model(model_id, pose) else {
+            let Some(model) = session.object_model(model_id, pose) else {
                 continue;
             };
             let rounded = |corner: [f32; 3]| corner.map(|c| c.round() as i32);

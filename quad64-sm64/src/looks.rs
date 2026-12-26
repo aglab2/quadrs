@@ -1,7 +1,7 @@
 use crate::animation::word;
 use crate::behavior::{BehaviorCommandKind, parse_behavior_script};
 use crate::level::ObjectData;
-use crate::segments::SegmentBanks;
+use crate::segments::Segments;
 use crate::service::RomSession;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -60,7 +60,7 @@ impl Default for ObjectLook {
 }
 
 impl ObjectLook {
-    fn from_script(banks: &SegmentBanks, behavior: u32, native: Option<u8>) -> Self {
+    fn from_script(banks: Segments, behavior: u32, native: Option<u8>) -> Self {
         use BehaviorCommandKind as K;
         let mut look = Self::default();
         let Ok(script) = parse_behavior_script(banks, behavior) else {
@@ -92,14 +92,14 @@ impl ObjectLook {
 
 impl RomSession {
     pub fn object_look(&self, data: &ObjectData) -> ObjectLook {
-        let Ok(level) = self.level() else {
+        let Ok(segments) = self.segments() else {
             return ObjectLook::default();
         };
         let native = self
             .known_object(data.behavior)
             .and_then(|known| NATIVE_LOOKS.get(known.name.as_deref()?));
         let animation = native.and_then(|n| n.animation);
-        let mut look = ObjectLook::from_script(&level.banks, data.behavior, animation);
+        let mut look = ObjectLook::from_script(segments, data.behavior, animation);
         if let Some(native) = native.filter(|_| !self.is_decomp()) {
             let parameter = data.behavior_params[1];
             if let Some(Some(scale)) = for_parameter(&native.scale, parameter) {

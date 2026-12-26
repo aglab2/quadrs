@@ -204,7 +204,7 @@ fn name_scripts(
 }
 
 pub(crate) fn name_behaviors(rom: &[u8], banks: &SegmentBanks) -> BehaviorNames {
-    let behaviors = find_behaviors(banks);
+    let behaviors = find_behaviors(banks.with_rom(rom));
     let symbols = SymbolMap::find(rom);
     let format = banks.dialect().behavior_format();
     let scripts: Vec<Script> = behaviors
@@ -327,7 +327,7 @@ mod tests {
         load_startup_script(&rom, &mut banks).unwrap();
         let symbols = SymbolMap::find(&rom);
         let format = banks.dialect().behavior_format();
-        let found: Vec<KnownBehavior> = find_behaviors(&banks)
+        let found: Vec<KnownBehavior> = find_behaviors(banks.with_rom(&rom))
             .iter()
             .filter_map(|b| {
                 Some(KnownBehavior {

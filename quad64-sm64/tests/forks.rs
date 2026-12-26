@@ -931,7 +931,11 @@ fn slices_of_large_textures_are_cut_where_the_tile_starts() {
     session.load_level(0x2D).unwrap();
     let level = session.level().unwrap();
     let row = |start: usize, width: usize| {
-        let bytes = level.banks.read(IMAGE, IMAGE_WIDTH * 2, Some(1)).unwrap();
+        let bytes = session
+            .segments()
+            .unwrap()
+            .read(IMAGE, IMAGE_WIDTH * 2, Some(1))
+            .unwrap();
         decode_texture(TextureFormat::Rgba16, &bytes[start * 2..], width, 1, &[]).unwrap()
     };
     let meshes = &level.area_model(1).unwrap().model.meshes;
@@ -1053,9 +1057,8 @@ fn check_poses(rom: &str) {
             })
             .filter(|(_, pose)| pose.animation.is_some())
             .collect();
-        let level = session.level().unwrap();
         for (model_id, pose) in poses {
-            let Some(model) = level.object_model(model_id, pose) else {
+            let Some(model) = session.object_model(model_id, pose) else {
                 continue;
             };
             let unposed = Pose {
@@ -1063,7 +1066,7 @@ fn check_poses(rom: &str) {
                 ..pose
             };
             animated += 1;
-            moved += usize::from(level.object_model(model_id, unposed).unwrap() != model);
+            moved += usize::from(session.object_model(model_id, unposed).unwrap() != model);
             let corners = model.visible_bounds().unwrap_or_default();
             assert!(
                 corners.iter().flatten().all(|c| c.abs() < 20_000.0),
@@ -1090,13 +1093,12 @@ fn poses_of_a_decomp_rom_are_those_of_the_retail_rom() {
     let shapes = |rom| {
         let mut session = RomSession::open(rom_path(rom)?).unwrap();
         session.load_level(BOB).unwrap();
-        let level = session.level().unwrap();
         let mut found = BTreeMap::new();
         for entry in session.list_objects(1).unwrap() {
             let data = entry.object.data();
             let pose = session.object_look(data).pose;
             if POSED_MODELS.contains(&data.model_id) && pose.animation.is_some() {
-                let model = level.object_model(data.model_id, pose).unwrap();
+                let model = session.object_model(data.model_id, pose).unwrap();
                 let parts = std::iter::once(&model.body);
                 let parts = parts.chain(model.billboards.iter().map(|b| &b.model));
                 let extents: Vec<_> = parts
@@ -1160,7 +1162,7 @@ fn areas_that_only_differ_by_their_render_offset_share_a_model() {
         let model = level.area_model(area).unwrap();
         assert_eq!(model.area, Some(area));
         assert!(Arc::ptr_eq(&model.model, &first.model));
-        let own = parse_geo_layout(&level.banks, model.entry, Some(area)).unwrap();
+        let own = parse_geo_layout(session.segments().unwrap(), model.entry, Some(area)).unwrap();
         let shared = &model.geo_layout.as_ref().unwrap().display_lists;
         assert_eq!(own.display_lists.len(), shared.len());
         for (own, shared) in own.display_lists.iter().zip(shared) {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const MAX_KEPT_BYTES: usize = 24 * 1024 * 1024;
 
@@ -12,7 +12,6 @@ struct Block {
 #[derive(Default)]
 struct Blocks {
     by_range: HashMap<(u32, u32), Block>,
-    stored: HashMap<(u32, u32), Weak<Vec<u8>>>,
     bytes: usize,
     uses: u64,
 }
@@ -41,7 +40,7 @@ impl Blocks {
 }
 
 /// Unpacked blocks of one ROM, shared by all copies of the banks. Packed blocks are read-only, so they stay valid.
-/// Whatever can be edited has to go through `stored`.
+/// Data that can be edited has no place here.
 #[derive(Clone, Default)]
 pub(crate) struct UnpackedBlocks(Arc<Mutex<Blocks>>);
 
@@ -52,20 +51,6 @@ impl UnpackedBlocks {
         let block = blocks.by_range.get_mut(&range)?;
         block.last_use = last_use;
         Some(block.data.clone())
-    }
-
-    /// Data that is not packed. It is the same for all levels that load it while one of them is in use.
-    pub fn stored(&self, range: (u32, u32), data: &[u8]) -> Arc<Vec<u8>> {
-        let mut blocks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = blocks.stored.get(&range).and_then(Weak::upgrade)
-            && known.as_slice() == data
-        {
-            return known;
-        }
-        blocks.stored.retain(|_, known| known.strong_count() > 0);
-        let data = Arc::new(data.to_vec());
-        blocks.stored.insert(range, Arc::downgrade(&data));
-        data
     }
 
     pub fn keep(&self, range: (u32, u32), data: Arc<Vec<u8>>) {
@@ -97,15 +82,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocks_are_reused_and_changed_data_is_not() {
+    fn blocks_are_reused() {
         let blocks = UnpackedBlocks::default();
         let data = Arc::new(vec![1, 2, 3]);
         blocks.clone().keep((0, 2), data.clone());
         assert_eq!(blocks.get((0, 2)), Some(data));
         assert_eq!(blocks.get((0, 3)), None);
-        let stored = blocks.stored((4, 6), &[7, 8]);
-        assert!(Arc::ptr_eq(&stored, &blocks.stored((4, 6), &[7, 8])));
-        assert_eq!(*blocks.stored((4, 6), &[7, 9]), [7, 9]);
     }
 
     #[test]

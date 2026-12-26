@@ -2,12 +2,12 @@ use crate::descriptions::{UNKNOWN, unknown_text};
 pub use crate::handlers::CommandLengths;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
 use crate::listing::Listing;
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{SegmentBank, SegmentBanks, Segments, split_segmented};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 mod ma2;
 mod parsers;
@@ -494,7 +494,7 @@ impl GeoLayout {
     }
 }
 
-pub fn parse_geo_layout(banks: &SegmentBanks, entry: u32, area: Option<u8>) -> Result<GeoLayout> {
+pub fn parse_geo_layout(banks: Segments, entry: u32, area: Option<u8>) -> Result<GeoLayout> {
     let (layout, err) = parse_geo_layout_partial(banks, entry, area);
     match err {
         Some(e) => Err(e),
@@ -503,7 +503,7 @@ pub fn parse_geo_layout(banks: &SegmentBanks, entry: u32, area: Option<u8>) -> R
 }
 
 pub fn parse_geo_layout_partial(
-    banks: &SegmentBanks,
+    banks: Segments,
     entry: u32,
     area: Option<u8>,
 ) -> (GeoLayout, Option<Quad64CoreError>) {
@@ -540,7 +540,7 @@ struct NodeState {
 }
 
 struct GeoWalker<'a> {
-    banks: &'a SegmentBanks,
+    banks: Segments<'a>,
     area: Option<u8>,
     stack: Vec<NodeState>,
     builder_offset: [i32; 3],
@@ -583,7 +583,7 @@ impl GeoWalker<'_> {
     }
 
     fn record_batches(&mut self, layer: u8, mut commands: u32, command_address: u32) -> Result<()> {
-        let word = |banks: &SegmentBanks, address: u32| {
+        let word = |banks: Segments, address: u32| {
             banks
                 .read(address, 4, None)
                 .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
@@ -637,13 +637,12 @@ impl GeoWalker<'_> {
                 "geo layout nesting exceeds {MAX_GEO_DEPTH} at 0x{seg:02X}{off:06X}"
             )));
         }
-        let data: Arc<Vec<u8>> = self
+        let data = self
             .banks
             .data(seg, self.area)
-            .cloned()
             .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
         self.depth += 1;
-        let result = self.parse_frame(seg, &mut off, &data, out);
+        let result = self.parse_frame(seg, &mut off, data, out);
         self.depth -= 1;
         result
     }
@@ -803,7 +802,7 @@ pub struct LevelContext {
 }
 
 impl LevelContext {
-    pub(crate) fn find(loaded: &SegmentBanks, script: &LevelScript) -> Self {
+    pub(crate) fn find(loaded: Segments, script: &LevelScript) -> Self {
         let mut context = Self::default();
         if !loaded.has_geo_command("node_batch_start") {
             return context;
@@ -852,13 +851,13 @@ pub fn parse_level_geo_layouts(
     let mut scratch = banks.clone();
     let (segment, offset) = split_segmented(banks.script_entry());
     let script = parse_level_script_with(rom, &mut scratch, level_id, segment, offset)?;
-    banks.set_level_context(LevelContext::find(&scratch, &script));
+    banks.set_level_context(LevelContext::find(scratch.with_rom(rom), &script));
     let mut replay = Replay {
         rom,
         banks,
         out: Vec::new(),
     };
-    let data = replay.banks.data(0x15, None).cloned();
+    let data = replay.banks.bank(0x15, None).cloned();
     replay.frame(&script.nodes, data)?;
     Ok(replay.out)
 }
@@ -875,7 +874,7 @@ fn read_u32(data: &[u8], o: usize) -> Option<u32> {
 }
 
 impl Replay<'_> {
-    fn frame(&mut self, nodes: &[LevelScriptNode], data: Option<Arc<Vec<u8>>>) -> Result<()> {
+    fn frame(&mut self, nodes: &[LevelScriptNode], data: Option<SegmentBank>) -> Result<()> {
         let mut area: Option<u8> = None;
         for node in nodes {
             match &node.command.kind {
@@ -904,9 +903,10 @@ impl Replay<'_> {
                 } => {
                     area = Some(*id);
                     if let Some(d) = &data {
-                        self.set_area_bank_0e(*id, d)?;
+                        self.set_area_bank_0e(*id, d.bytes(self.rom))?;
                     }
-                    let (layout, err) = parse_geo_layout_partial(self.banks, *geo_layout, area);
+                    let (layout, err) =
+                        parse_geo_layout_partial(self.banks.with_rom(self.rom), *geo_layout, area);
                     if let Some(e) = err {
                         return Err(e);
                     }
@@ -919,8 +919,8 @@ impl Replay<'_> {
                 CommandKind::EndArea => area = None,
                 CommandKind::LoadModelFromGeo { model, geo_layout } => {
                     let (seg, _) = split_segmented(*geo_layout);
-                    let (layout, err) = if self.banks.data(seg, area).is_some() {
-                        parse_geo_layout_partial(self.banks, *geo_layout, area)
+                    let (layout, err) = if self.banks.is_loaded(seg, area) {
+                        parse_geo_layout_partial(self.banks.with_rom(self.rom), *geo_layout, area)
                     } else {
                         (
                             GeoLayout {
@@ -942,7 +942,7 @@ impl Replay<'_> {
             }
             if let Some(first) = node.children.first() {
                 let (seg, _) = split_segmented(first.seg_address);
-                let child_data = self.banks.data(seg, None).cloned();
+                let child_data = self.banks.bank(seg, None).cloned();
                 self.frame(&node.children, child_data)?;
             }
         }
@@ -969,6 +969,8 @@ mod tests {
     use crate::level::DECOMP_SPECIAL_PRESET_SIZE;
     use crate::levelscript::LevelFormat;
     use crate::segments::SegmentBank;
+    use crate::segments::SegmentData;
+    use std::sync::Arc;
 
     fn bytes(hex: &str) -> Vec<u8> {
         let hex: String = hex.split_whitespace().collect();
@@ -985,7 +987,7 @@ mod tests {
             SegmentBank {
                 rom_start,
                 is_compressed: false,
-                data: Arc::new(data),
+                data: SegmentData::Unpacked(Arc::new(data)),
             },
             None,
         );
@@ -1049,7 +1051,7 @@ mod tests {
 
     #[test]
     fn parses_typed_tree_with_branch_children() {
-        let layout = parse_geo_layout(&fixture(), 0x0E00_0000, None).unwrap();
+        let layout = parse_geo_layout(fixture().with_rom(&[]), 0x0E00_0000, None).unwrap();
         let ops: Vec<u8> = layout
             .flatten()
             .iter()
@@ -1087,7 +1089,7 @@ mod tests {
 
     #[test]
     fn unknown_commands_are_opaque() {
-        let layout = parse_geo_layout(&fixture(), 0x0E00_0000, None).unwrap();
+        let layout = parse_geo_layout(fixture().with_rom(&[]), 0x0E00_0000, None).unwrap();
         let flat = layout.flatten();
         assert_eq!(
             flat[10].command.kind,
@@ -1105,7 +1107,7 @@ mod tests {
 
     #[test]
     fn enumerates_display_lists_with_offsets_scale_and_dedupe() {
-        let layout = parse_geo_layout(&fixture(), 0x0E00_0000, None).unwrap();
+        let layout = parse_geo_layout(fixture().with_rom(&[]), 0x0E00_0000, None).unwrap();
         let dls: Vec<(u32, u8, [i32; 3], u32, bool)> = layout
             .display_lists
             .iter()
@@ -1136,7 +1138,8 @@ mod tests {
              15010000 07000100
              03000000",
         );
-        let layout = parse_geo_layout(&banks_with(0x0E, 0, script), 0x0E00_0000, None).unwrap();
+        let layout =
+            parse_geo_layout(banks_with(0x0E, 0, script).with_rom(&[]), 0x0E00_0000, None).unwrap();
         let ops: Vec<u8> = layout
             .flatten()
             .iter()
@@ -1148,16 +1151,17 @@ mod tests {
     #[test]
     fn display_lists_above_segment_0x20_are_skipped() {
         let script = bytes("15010000 80001000 01000000");
-        let layout = parse_geo_layout(&banks_with(0x0E, 0, script), 0x0E00_0000, None).unwrap();
+        let layout =
+            parse_geo_layout(banks_with(0x0E, 0, script).with_rom(&[]), 0x0E00_0000, None).unwrap();
         assert!(layout.display_lists.is_empty());
         assert_eq!(layout.nodes.len(), 2);
     }
 
     #[test]
     fn unmapped_segment_and_running_off_the_end_are_errors() {
-        assert!(parse_geo_layout(&SegmentBanks::new(), 0x0E00_0000, None).is_err());
+        assert!(parse_geo_layout(SegmentBanks::new().with_rom(&[]), 0x0E00_0000, None).is_err());
         let banks = banks_with(0x0E, 0, bytes("04000000 15010000 07000000"));
-        let (partial, err) = parse_geo_layout_partial(&banks, 0x0E00_0000, None);
+        let (partial, err) = parse_geo_layout_partial(banks.with_rom(&[]), 0x0E00_0000, None);
         assert!(err.is_some());
         assert_eq!(partial.nodes.len(), 2);
     }
@@ -1172,14 +1176,15 @@ mod tests {
             ("1001 0000 07", false),
         ] {
             let banks = banks_with(0x0E, 0, bytes(&script.replace(' ', "")));
-            let layout = parse_geo_layout(&banks, 0x0E00_0000, None);
+            let layout = parse_geo_layout(banks.with_rom(&[]), 0x0E00_0000, None);
             assert_eq!(layout.is_ok(), is_read, "{script}");
         }
     }
 
     #[test]
     fn segment_zero_entry_is_empty() {
-        let layout = parse_geo_layout(&SegmentBanks::new(), 0x0000_1234, None).unwrap();
+        let layout =
+            parse_geo_layout(SegmentBanks::new().with_rom(&[]), 0x0000_1234, None).unwrap();
         assert!(layout.nodes.is_empty());
     }
 
@@ -1226,7 +1231,7 @@ mod tests {
              15010000 07000200
              05000000 01000000",
         );
-        let layout = parse_geo_layout(&banks, 0x0E00_0000, None).unwrap();
+        let layout = parse_geo_layout(banks.with_rom(&[]), 0x0E00_0000, None).unwrap();
         let points: Vec<[f32; 3]> = layout
             .display_lists
             .iter()
@@ -1249,7 +1254,7 @@ mod tests {
              21000000 FFF60014 FFF60014 FFF60014
              01000000",
         );
-        let layout = parse_geo_layout(&banks, 0x0E00_0000, None).unwrap();
+        let layout = parse_geo_layout(banks.with_rom(&[]), 0x0E00_0000, None).unwrap();
         let ops: Vec<u8> = layout.nodes.iter().map(|n| n.command.opcode()).collect();
         assert_eq!(ops, [0x14, 0x04, 0x10, 0x05, 0x22, 0x21, 0x01]);
         let lists: Vec<_> = layout

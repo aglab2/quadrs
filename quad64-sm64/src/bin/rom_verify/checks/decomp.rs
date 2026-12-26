@@ -83,7 +83,7 @@ fn blocks(r: &mut Ctx, rom: &[u8], want: &Golden) {
             let key = format!("block:{}", want["segment2"][0]);
             r.eq(
                 "segment 0x02 bank content",
-                banks.data(0x02, None).map(|d| sha1_hex(d)),
+                banks.with_rom(rom).data(0x02, None).map(sha1_hex),
                 want.get(&key).map(|row| row[1].clone()),
             );
         }

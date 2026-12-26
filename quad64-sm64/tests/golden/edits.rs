@@ -315,8 +315,8 @@ pub fn rom_variants(us: &[u8]) -> Sections {
         "id": format!("segment:{FAKE_SEGMENT:02X}"),
         "rom": hex8(bank.rom_start),
         "compressed": bank.is_compressed,
-        "size": bank.data.len(),
-        "sha1": sha1_hex(&bank.data),
+        "size": bank.bytes(s.data()).len(),
+        "sha1": sha1_hex(bank.bytes(s.data())),
     }];
     for e in s.list_objects(1)? {
         let Some(preset) = e.object.preset_id() else {

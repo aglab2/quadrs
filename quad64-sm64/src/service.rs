@@ -25,7 +25,7 @@ use crate::rom::{
     RomFormat, RomKind, RomRegion, detect_format, detect_kind, detect_region,
     normalize_to_big_endian,
 };
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{SegmentBanks, Segments, split_segmented};
 use crate::texture::{TextureFormat, decode_texture, encode_texture};
 use crate::warps::{AreaWarps, InstantWarp, PaintingWarp, Warp, warps_from_script};
 use quad64_core::Quad64CoreError;
@@ -896,7 +896,8 @@ impl RomSession {
         let mut banks = self.base_banks.clone();
         banks.clear_level();
         let known = self.level.as_ref().map_or(&[][..], |l| &l.built);
-        let built = parse_script_models(rom, &mut banks, &level.script, &loaded, known)?;
+        let built =
+            parse_script_models(rom, &mut banks, &level.script, loaded.with_rom(rom), known)?;
         Ok(LoadedLevel {
             level,
             warps,
@@ -909,6 +910,19 @@ impl RomSession {
 
     pub fn level(&self) -> ServiceResult<&LoadedLevel> {
         self.level.as_ref().ok_or(ServiceError::NoLevelLoaded)
+    }
+
+    /// The segments of the loaded level.
+    pub fn segments(&self) -> ServiceResult<Segments<'_>> {
+        Ok(self.level()?.banks.with_rom(self.data()))
+    }
+
+    pub(super) fn apply(&mut self, patch: &RomPatch) -> ServiceResult<()> {
+        self.buffer.apply(patch)?;
+        if let Some(level) = &mut self.level {
+            level.built.retain(|b| !b.is_from(&patch.range()));
+        }
+        Ok(())
     }
 
     fn level_mut(&mut self) -> ServiceResult<&mut LoadedLevel> {
@@ -994,7 +1008,7 @@ impl RomSession {
         let mut object = object;
         object.set_address(current.address());
         if let Some(p) = object.patch(self.buffer.data()) {
-            self.buffer.apply(&p)?;
+            self.apply(&p)?;
             self.revision = next_revision();
         }
         let loaded = self.level_mut()?;
@@ -1058,7 +1072,7 @@ impl RomSession {
         let mut warp = warp;
         warp.set_address(current.address());
         if let Some(p) = warp.patch(self.buffer.data()) {
-            self.buffer.apply(&p)?;
+            self.apply(&p)?;
             self.revision = next_revision();
         }
         let a = self
@@ -1084,10 +1098,10 @@ impl RomSession {
         ))
     }
 
-    fn texture_banks(&self) -> (&SegmentBanks, Option<u8>) {
+    fn texture_banks(&self) -> (Segments<'_>, Option<u8>) {
         match &self.level {
-            Some(l) => (&l.banks, Some(l.current_area_id())),
-            None => (&self.base_banks, None),
+            Some(l) => (l.banks.with_rom(self.data()), Some(l.current_area_id())),
+            None => (self.base_banks.with_rom(self.data()), None),
         }
     }
 
@@ -1130,7 +1144,7 @@ impl RomSession {
         let rom_address = banks.resolve(address, area)?;
         let bytes = encode_texture(format, rgba)?;
         banks.read(address, bytes.len(), area)?;
-        self.buffer.apply(&RomPatch {
+        self.apply(&RomPatch {
             address: rom_address,
             bytes,
         })?;
@@ -1171,7 +1185,7 @@ impl RomSession {
     }
 
     pub fn dump_behavior(&self, address: u32) -> ServiceResult<ScriptDump> {
-        let banks = &self.level()?.banks;
+        let banks = self.segments()?;
         let script = parse_behavior_script(banks, address)?;
         Ok(ScriptDump::from_behavior(&script, banks.dialect()))
     }
@@ -1200,6 +1214,30 @@ impl RomSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn only_models_of_edited_segments_are_built_again() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../_testing/ma-opt.z64");
+        if !Path::new(path).exists() {
+            return;
+        }
+        let mut session = RomSession::open(path).unwrap();
+        session.load_level(0x09).unwrap();
+        let textures = session.level_textures().unwrap();
+        let texture = textures.iter().find(|t| t.is_editable()).unwrap();
+        let before = session.level().unwrap().models.clone();
+        let address = texture.rom_address.unwrap();
+        let bytes = session.data()[address as usize..][..64].iter();
+        let bytes = bytes.map(|b| !b).collect();
+        session.apply(&RomPatch { address, bytes }).unwrap();
+        let after = session.load_level(0x09).unwrap().models.clone();
+        let mut fresh = RomSession::from_bytes(session.data().to_vec()).unwrap();
+        assert!(after == fresh.load_level(0x09).unwrap().models);
+        assert!(after != before);
+        let known: HashSet<_> = before.iter().map(Arc::as_ptr).collect();
+        assert!(after.iter().any(|m| known.contains(&Arc::as_ptr(m))));
+    }
 
     fn sample_errors() -> Vec<ServiceError> {
         let object = ObjectRef {

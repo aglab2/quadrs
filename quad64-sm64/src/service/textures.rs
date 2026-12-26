@@ -4,7 +4,7 @@ use crate::fast3d::{Fast3DCommandKind, LevelModel, ModelSource, ModelTexture, pa
 use crate::geolayout::GeoCommandKind;
 use crate::mutation::RomPatch;
 use crate::rom::RomRegion;
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::segments::{SegmentBanks, Segments, split_segmented};
 use crate::texture::{TextureFormat, decode_texture, encode_texture};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
@@ -239,14 +239,13 @@ fn area_background(loaded: &LoadedLevel, area_id: u8, region: RomRegion) -> SkyB
     sky
 }
 
-fn sky_texture(loaded: &LoadedLevel) -> Option<SkyTexture> {
-    let area = Some(loaded.current_area_id());
+fn sky_texture(segments: Segments, area: Option<u8>) -> Option<SkyTexture> {
     let (segment, _) = split_segmented(SKYBOX_ADDRESS);
-    let size = loaded.banks.data(segment, area)?.len();
+    let size = segments.data(segment, area)?.len();
     let rows = size.checked_sub(SKYBOX_TABLE_BYTES)? / (SKYBOX_COLUMNS * SKYBOX_TILE_BYTES);
     (rows > 0).then(|| SkyTexture {
         address: SKYBOX_ADDRESS,
-        rom_address: loaded.banks.resolve(SKYBOX_ADDRESS, area).ok(),
+        rom_address: segments.resolve(SKYBOX_ADDRESS, area).ok(),
         width: SKYBOX_COLUMNS * SKYBOX_TILE,
         height: rows * SKYBOX_TILE,
     })
@@ -258,9 +257,8 @@ struct SkyTile {
     row: usize,
 }
 
-fn sky_tiles(loaded: &LoadedLevel, texture: &SkyTexture) -> Result<Vec<SkyTile>> {
+fn sky_tiles(segments: Segments, area: Option<u8>, texture: &SkyTexture) -> Result<Vec<SkyTile>> {
     let (columns, rows) = (texture.width / SKYBOX_TILE, texture.height / SKYBOX_TILE);
-    let area = Some(loaded.current_area_id());
     (0..columns * rows)
         .map(|i| {
             let (column, row) = (i % columns, i / columns);
@@ -269,12 +267,10 @@ fn sky_tiles(loaded: &LoadedLevel, texture: &SkyTexture) -> Result<Vec<SkyTile>>
                 row,
                 columns,
             };
-            let address = loaded.banks.dialect().sky_tile_address(
-                &loaded.banks,
-                area,
-                texture.address,
-                position,
-            )?;
+            let address =
+                segments
+                    .dialect()
+                    .sky_tile_address(segments, area, texture.address, position)?;
             Ok(SkyTile {
                 address,
                 column,
@@ -284,13 +280,12 @@ fn sky_tiles(loaded: &LoadedLevel, texture: &SkyTexture) -> Result<Vec<SkyTile>>
         .collect()
 }
 
-fn decode_sky(loaded: &LoadedLevel, texture: &SkyTexture) -> Result<Vec<u8>> {
-    let area = Some(loaded.current_area_id());
+fn decode_sky(segments: Segments, area: Option<u8>, texture: &SkyTexture) -> Result<Vec<u8>> {
     let mut out = vec![0u8; texture.width * texture.height * 4];
-    for t in sky_tiles(loaded, texture)? {
+    for t in sky_tiles(segments, area, texture)? {
         let tile = decode_texture(
             TextureFormat::Rgba16,
-            loaded.banks.read(t.address, SKYBOX_TILE_BYTES, area)?,
+            segments.read(t.address, SKYBOX_TILE_BYTES, area)?,
             SKYBOX_TILE_STRIDE,
             SKYBOX_TILE_STRIDE,
             &[],
@@ -336,8 +331,8 @@ impl ScriptSegments<'_> {
     fn command(&self, segment: u8, offset: u32) -> Result<Option<Vec<u8>>> {
         let data = match segment {
             0 => self.rom,
-            _ => match self.banks.data(segment, None) {
-                Some(d) if !d.is_empty() => d.as_slice(),
+            _ => match self.banks.with_rom(self.rom).data(segment, None) {
+                Some(d) if !d.is_empty() => d,
                 _ => return Ok(None),
             },
         };
@@ -445,7 +440,7 @@ impl RomSession {
             }
         }
         for p in patches {
-            self.buffer.apply(p)?;
+            self.apply(p)?;
         }
         self.reload_models()
     }
@@ -541,8 +536,8 @@ impl RomSession {
                 number(&entry["Height"]),
             ) {
                 let (banks, area) = match &script {
-                    Some(banks) => (banks, None),
-                    None => (&loaded.banks, Some(area)),
+                    Some(banks) => (banks.with_rom(self.data()), None),
+                    None => (loaded.banks.with_rom(self.data()), Some(area)),
                 };
                 let (segment, offset) = split_segmented(address);
                 let data = banks
@@ -612,17 +607,18 @@ impl RomSession {
     pub fn sky_background(&self) -> ServiceResult<SkyBackground> {
         let loaded = self.level()?;
         let mut sky = area_background(loaded, loaded.current_area_id(), self.region);
-        sky.texture = sky_texture(loaded);
+        sky.texture = sky_texture(self.segments()?, Some(loaded.current_area_id()));
         Ok(sky)
     }
 
     fn sky_texture(&self) -> ServiceResult<SkyTexture> {
-        let loaded = self.level()?;
-        sky_texture(loaded).ok_or(ServiceError::NoBackground(loaded.current_area_id()))
+        let area = self.current_area_id()?;
+        sky_texture(self.segments()?, Some(area)).ok_or(ServiceError::NoBackground(area))
     }
 
     pub fn sky_pixels(&self) -> ServiceResult<Vec<u8>> {
-        Ok(decode_sky(self.level()?, &self.sky_texture()?)?)
+        let area = Some(self.current_area_id()?);
+        Ok(decode_sky(self.segments()?, area, &self.sky_texture()?)?)
     }
 
     pub fn import_sky(&mut self, rgba: &[u8]) -> ServiceResult<()> {
@@ -637,13 +633,13 @@ impl RomSession {
                 got: rgba.len(),
             });
         }
-        let loaded = self.level()?;
-        let area = Some(loaded.current_area_id());
-        let patches = sky_tiles(loaded, &texture)?
+        let segments = self.segments()?;
+        let area = Some(self.current_area_id()?);
+        let patches = sky_tiles(segments, area, &texture)?
             .iter()
             .map(|tile| {
                 Ok(RomPatch {
-                    address: loaded.banks.resolve(tile.address, area)?,
+                    address: segments.resolve(tile.address, area)?,
                     bytes: encode_sky_tile(&texture, tile, rgba),
                 })
             })

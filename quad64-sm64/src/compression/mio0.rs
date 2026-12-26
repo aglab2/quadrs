@@ -1,5 +1,6 @@
 use super::Compressor;
 use quad64_core::{Quad64CoreError, Result};
+use std::ops::Range;
 
 const MIO0_HEADER_SIZE: usize = 0x10;
 
@@ -25,14 +26,15 @@ impl Compressor for Mio0 {
             .then_some(header.uncomp_offset as u32)
     }
 
-    fn stored_data<'a>(&self, block: &'a [u8]) -> Option<&'a [u8]> {
+    fn stored_data(&self, block: &[u8]) -> Option<Range<usize>> {
         let start = self.stored_payload(block)? as usize;
         let size = decode_header(block).ok()?.dest_size;
         let flags = block.get(MIO0_HEADER_SIZE..)?.get(..size.div_ceil(8))?;
         let (whole, rest) = flags.split_at(size / 8);
         let is_stored = whole.iter().all(|f| *f == 0xFF)
             && rest.iter().all(|f| f.leading_ones() as usize >= size % 8);
-        block.get(start..)?.get(..size).filter(|_| is_stored)
+        let range = start..start.checked_add(size)?;
+        (is_stored && range.end <= block.len()).then_some(range)
     }
 }
 
@@ -286,7 +288,7 @@ mod tests {
             block
         };
         let stored = block(0xF0);
-        assert_eq!(Mio0.stored_data(&stored), Some(&stored[0x14..]));
+        assert_eq!(Mio0.stored_data(&stored), Some(0x14..0x20));
         assert_eq!(decode_mio0(&stored).unwrap(), stored[0x14..]);
         assert_eq!(Mio0.stored_data(&stored[..0x1F]), None);
         let packed = block(0x70);

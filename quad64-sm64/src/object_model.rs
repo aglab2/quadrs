@@ -2,8 +2,8 @@ use crate::animation::AnimationFrame;
 use crate::fast3d::{Fast3DModel, Fast3DState, ModelBuilder, ModelSource};
 use crate::geolayout::{GeoCommandKind, GeoDisplayList, GeoLayout, GeoLayoutNode, GeoSource};
 use crate::looks::Pose;
-use crate::segments::SegmentBanks;
-use crate::service::LoadedLevel;
+use crate::segments::Segments;
+use crate::service::RomSession;
 use crate::transform::Transform;
 use crate::visible::Corners;
 use quad64_core::Result;
@@ -189,7 +189,7 @@ fn walked<'a>(
     Ok(walker)
 }
 
-fn posed_model(banks: &SegmentBanks, layout: &GeoLayout, pose: Pose) -> ObjectModel {
+fn posed_model(banks: Segments, layout: &GeoLayout, pose: Pose) -> ObjectModel {
     let animated = pose.animation.and_then(|address| {
         let frame = AnimationFrame::new(banks, address, layout.area).ok()?;
         walked(layout, pose.state, Some(frame)).ok()
@@ -223,14 +223,16 @@ fn posed_model(banks: &SegmentBanks, layout: &GeoLayout, pose: Pose) -> ObjectMo
     }
 }
 
-impl LoadedLevel {
+impl RomSession {
     pub fn object_model(&self, model_id: u16, pose: Pose) -> Option<ObjectModel> {
         if model_id == 0 {
             return None;
         }
-        let model = self.model(GeoSource::Model(model_id))?;
+        let model = self.level().ok()?.model(GeoSource::Model(model_id))?;
         Some(match (&model.source, &model.geo_layout) {
-            (ModelSource::GeoModel(_), Some(layout)) => posed_model(&self.banks, layout, pose),
+            (ModelSource::GeoModel(_), Some(layout)) => {
+                posed_model(self.segments().ok()?, layout, pose)
+            }
             _ => ObjectModel {
                 body: (*model.model).clone(),
                 billboards: Vec::new(),
@@ -243,7 +245,7 @@ impl LoadedLevel {
 mod tests {
     use super::*;
     use crate::geolayout::parse_geo_layout;
-    use crate::segments::SegmentBank;
+    use crate::segments::{SegmentBank, SegmentBanks, SegmentData};
     use std::sync::Arc;
 
     const VERTICES: usize = 0x200;
@@ -273,12 +275,12 @@ mod tests {
             SegmentBank {
                 rom_start: 0,
                 is_compressed: false,
-                data: Arc::new(data),
+                data: SegmentData::Unpacked(Arc::new(data)),
             },
             None,
         );
-        let layout = parse_geo_layout(&banks, 0x0E00_0000, None).unwrap();
-        posed_model(&banks, &layout, pose)
+        let layout = parse_geo_layout(banks.with_rom(&[]), 0x0E00_0000, None).unwrap();
+        posed_model(banks.with_rom(&[]), &layout, pose)
     }
 
     fn of_state(state: u16) -> Pose {

@@ -403,6 +403,9 @@ fn edits_inside_fake_mio0_show_after_the_level_is_loaded_again() {
         s.load_level(level).unwrap();
     }
     assert_eq!(s.object(entry.id).unwrap().data(), object.data());
+    let mut fresh = RomSession::from_bytes(s.data().to_vec()).unwrap();
+    let (fresh, level) = (fresh.load_level(BOB).unwrap(), s.level().unwrap());
+    assert!(level.banks == fresh.banks && level.models == fresh.models);
 }
 
 #[test]
@@ -417,7 +420,7 @@ fn segments_02_and_15_keep_their_startup_banks_across_levels() {
             let name = format!("level {level:02X} segment {segment:02X}");
             assert_eq!(address(want, "rom"), Some(bank.rom_start), "{name}");
             assert_eq!(want["compressed"], bank.is_compressed, "{name}");
-            assert_eq!(want["sha1"], sha1_hex(&bank.data), "{name}");
+            assert_eq!(want["sha1"], sha1_hex(bank.bytes(s.data())), "{name}");
         }
     }
 }
