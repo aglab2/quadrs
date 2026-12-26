@@ -76,7 +76,8 @@ git push origin v0.1.0
 To build the same binaries locally:
 
 ```bash
-cargo build --locked --release -p quad64-app
+cargo build --locked --profile dist -p quad64-app
 ```
 
-They are written to `target/release`.
+They are written to `target/dist`. The `dist` profile strips symbols and uses fat LTO, so it builds slowly.
+For everyday work and profiling use `--release`, which keeps the symbols.
