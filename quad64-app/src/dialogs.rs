@@ -197,6 +197,7 @@ fn settings(ctx: &egui::Context, state: &mut AppState) {
         ui.strong("Render Settings");
         ui.checkbox(&mut draft.wireframe, "Enable wireframe");
         ui.checkbox(&mut draft.backface_culling, "Enable backface culling");
+        ui.checkbox(&mut draft.lighting, "Enable lighting");
         ui.checkbox(&mut draft.draw_object_models, "Draw Object Models");
         ui.horizontal(|ui| {
             ui.label("Render Map");

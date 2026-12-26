@@ -36,9 +36,11 @@ pub struct LineVertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
     view_proj: Mat4,
+    view: Mat4,
     eye: [f32; 4],
     depth_offset: f32,
-    padding: [f32; 3],
+    is_lighting_on: u32,
+    padding: [f32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +61,7 @@ struct Instance {
 pub struct Frame {
     pub scene: Arc<Scene>,
     pub view_proj: Mat4,
+    pub view: Mat4,
     pub eye: Vec4,
     pub depth_offset: f32,
     pub draws: Vec<Draw>,
@@ -68,6 +71,7 @@ pub struct Frame {
     pub clear: [f64; 3],
     pub wireframe: bool,
     pub cull_back_faces: bool,
+    pub lighting: bool,
 }
 
 type GpuTextures = HashMap<SceneTexture, wgpu::TextureView>;
@@ -240,7 +244,8 @@ fn pipelines(
         bind_group_layouts: &[Some(camera)],
         immediate_size: 0,
     });
-    let mesh_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4];
+    let mesh_attributes =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 8 => Snorm8x4];
     let instance_attributes = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
     let line_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
     let mesh_buffers = [
@@ -530,7 +535,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -784,9 +789,11 @@ impl Renderer {
         self.resize(device, size);
         let camera = CameraUniform {
             view_proj: frame.view_proj,
+            view: frame.view,
             eye: frame.eye.into(),
             depth_offset: frame.depth_offset,
-            padding: [0.0; 3],
+            is_lighting_on: frame.lighting.into(),
+            padding: [0.0; 2],
         };
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         let vertex_buffer = |label, contents: &[u8]| {

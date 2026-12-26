@@ -123,6 +123,19 @@ fn combined_row(id: String, mesh: &Mesh) -> Option<String> {
     })
 }
 
+fn lit_row(id: String, mesh: &Mesh) -> Option<String> {
+    let set = mesh.lights.as_ref()?;
+    let lights = set.lights.iter();
+    let lights = lights.map(|l| format!("{} from {:?}", hex(&l.color), l.direction));
+    let normals: Vec<u8> = mesh.normals.iter().flatten().map(|c| *c as u8).collect();
+    Some(row! {
+        "id": id,
+        "ambient": hex(&set.ambient),
+        "lights": lights.collect::<Vec<_>>(),
+        "normals_sha1": sha1_hex(&normals),
+    })
+}
+
 fn model_row(id: String, lm: &LevelModel) -> String {
     let commands: Vec<String> = lm
         .display_lists
@@ -154,7 +167,7 @@ pub fn models(rom: &[u8]) -> Sections {
     let rom = RomDescriptor::from_bytes(rom.to_vec())?;
     let mut banks = SegmentBanks::for_rom(&rom)?;
     let (mut models, mut meshes, mut combined) = (Rows::new(), Rows::new(), Rows::new());
-    let mut bounds = Rows::new();
+    let (mut bounds, mut lit) = (Rows::new(), Rows::new());
     for id in RETAIL_LEVELS {
         banks.clear_level();
         for (n, lm) in parse_level_models(&rom.data, &mut banks, id)?
@@ -164,6 +177,7 @@ pub fn models(rom: &[u8]) -> Sections {
             let key = format!("{id:02X}:{n:03}");
             for (i, m) in lm.model.meshes.iter().enumerate() {
                 combined.extend(combined_row(format!("{key}:{i:03}"), m));
+                lit.extend(lit_row(format!("{key}:{i:03}"), m));
                 let t = &m.texture;
                 let wrap = [t.wrap_s, t.wrap_t].map(|w| format!("{:04X}", w.gl_enum()));
                 meshes.push(row! {
@@ -194,6 +208,7 @@ pub fn models(rom: &[u8]) -> Sections {
         ("models", models),
         ("meshes", meshes),
         ("combined_meshes", combined),
+        ("lit_meshes", lit),
         ("visible_bounds", bounds),
     ])
 }

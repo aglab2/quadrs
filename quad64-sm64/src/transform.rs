@@ -82,7 +82,7 @@ impl Transform {
         }
     }
 
-    fn rotate(&self, p: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn rotate(&self, p: [f32; 3]) -> [f32; 3] {
         self.linear
             .map(|row| row[0] * p[0] + row[1] * p[1] + row[2] * p[2])
     }

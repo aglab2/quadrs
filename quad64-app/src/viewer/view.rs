@@ -217,6 +217,7 @@ pub fn frame_for(
     };
     let mut frame = Frame {
         view_proj: projector.projection * projector.view,
+        view: projector.view,
         eye,
         depth_offset,
         draws: Vec::new(),
@@ -226,6 +227,7 @@ pub fn frame_for(
         clear: CORNFLOWER_BLUE,
         wireframe: settings.wireframe,
         cull_back_faces: settings.backface_culling,
+        lighting: settings.lighting,
         scene,
     };
     let area = session.and_then(|s| s.current_area_id().ok());

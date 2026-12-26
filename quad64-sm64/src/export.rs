@@ -302,6 +302,9 @@ fn hash_mesh(hash: &mut Sha1, mesh: &Mesh, offset: [f32; 3]) {
             hash.update(value.to_be_bytes());
         }
     }
+    if let Some(lights) = &mesh.lights {
+        hash.update(format!("{lights:?}{:?}", mesh.normals));
+    }
     for index in &mesh.indices {
         hash.update(index.to_be_bytes());
     }

@@ -1,8 +1,10 @@
 struct Camera {
     view_proj: mat4x4<f32>,
+    view: mat4x4<f32>,
     // A position if w is 1, the direction towards the viewer if w is 0
     eye: vec4<f32>,
     depth_offset: f32,
+    is_lighting_on: u32,
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -19,6 +21,19 @@ struct Material {
     second_uv: vec4<f32>,
     primitive_lod: f32,
     mode: u32,
+    lighting: Lighting,
+}
+
+struct Light {
+    color: vec4<f32>,
+    direction: vec4<f32>,
+}
+
+struct Lighting {
+    ambient: vec4<f32>,
+    lights: array<Light, 9>,
+    count: u32,
+    is_lit: u32,
 }
 
 const PLAIN: u32 = 0u;
@@ -82,6 +97,26 @@ struct MeshIn {
     @location(5) m2: vec4<f32>,
     @location(6) m3: vec4<f32>,
     @location(7) grayness: vec4<f32>,
+    @location(8) normal: vec4<f32>,
+}
+
+fn shade(in: MeshIn, model: mat4x4<f32>) -> vec4<f32> {
+    let lighting = material.lighting;
+    if lighting.is_lit == 0u {
+        return in.color;
+    }
+    if camera.is_lighting_on == 0u {
+        let color = select(lighting.ambient, lighting.lights[0].color, lighting.count > 0u);
+        return vec4<f32>(color.rgb, in.color.a);
+    }
+    let turned = (camera.view * model * vec4<f32>(in.normal.xyz, 0.0)).xyz;
+    let normal = turned * length(in.normal.xyz) / max(length(turned), 1e-6);
+    var color = lighting.ambient.rgb;
+    for (var i = 0u; i < lighting.count; i++) {
+        let light = material.lighting.lights[i];
+        color += light.color.rgb * max(dot(normal, light.direction.xyz), 0.0);
+    }
+    return vec4<f32>(min(color, vec3<f32>(1.0)), in.color.a);
 }
 
 @vertex
@@ -90,7 +125,7 @@ fn mesh_vertex(in: MeshIn) -> MeshOut {
     var out: MeshOut;
     out.clip = camera.view_proj * model * vec4<f32>(in.position, 1.0);
     out.uv = in.uv;
-    out.color = in.color;
+    out.color = shade(in, model);
     out.grayness = in.grayness.x;
     return out;
 }

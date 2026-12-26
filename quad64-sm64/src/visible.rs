@@ -222,6 +222,8 @@ mod tests {
                 ],
                 tex_coords: vec![[0.0, 0.0], [repeats, 0.0], [repeats, 1.0], [0.0, 1.0]],
                 colors: vec![[1.0; 4]; 4],
+                normals: Vec::new(),
+                lights: None,
                 indices: vec![0, 1, 2, 0, 2, 3],
                 triangle_layers: vec![4, 4],
             }],

@@ -21,6 +21,8 @@ const UV_UNITS_PER_TEXEL: f32 = 32.0;
 const PALETTE_COLORS: u16 = 256;
 const G_FOG: u32 = 0x10000;
 const G_LIGHTING: u32 = 0x20000;
+const G_SHADING_SMOOTH: u32 = 0x200;
+const F3DEX2_SHADING_SMOOTH: u32 = 0x20_0000;
 const G_TEXTURE_GEN: u32 = 0x40000;
 
 const FAST3D_VERTEX_LIMIT: usize = 16;
@@ -28,13 +30,20 @@ const F3DEX2_VERTEX_LIMIT: usize = 32;
 const F3DEX3_VERTEX_LIMIT: usize = 64;
 const F3DEX2_LIGHT_COLOR: u8 = 0x0A;
 const F3DEX2_LIGHT: u8 = 0x0A;
-const F3DEX2_LIGHT_1_COLOR_OFFSET: u16 = 0;
 const F3DEX2_LIGHT_1_OFFSET: u16 = 0x30;
 const F3DEX3_LIGHT_1_OFFSET: u16 = 0x10;
 const F3DEX3_SNAKE: u8 = 0x08;
 const SNAKE_LEFT: u8 = 1;
 const SNAKE_LAST: u8 = 0x80;
 const FAST3D_LIGHT_1: u8 = 0x86;
+const NUM_LIGHTS: u8 = 2;
+pub const MAX_LIGHTS: usize = 9;
+const LIGHT_DIRECTION_OFFSET: usize = 8;
+const HACKERSM64_AMBIENT: [u8; 3] = [0x3F; 3];
+const HACKERSM64_LIGHT: Light = Light {
+    color: [0xFF; 3],
+    direction: [0x28; 3],
+};
 const TILES: usize = 8;
 const VERTEX_SIZE: usize = 0x10;
 
@@ -61,6 +70,29 @@ impl Microcode {
             Self::Fast3D | Self::F3dex => [0x2000, 0x1000],
             Self::F3dex2 | Self::F3dex3 => [0x400, 0x200],
         }
+    }
+
+    fn smooth_bit(self) -> u32 {
+        match self {
+            Self::Fast3D | Self::F3dex => G_SHADING_SMOOTH,
+            Self::F3dex2 | Self::F3dex3 => F3DEX2_SHADING_SMOOTH,
+        }
+    }
+
+    fn light_stride(self) -> usize {
+        match self {
+            Self::Fast3D | Self::F3dex => 0x20,
+            Self::F3dex2 => 0x18,
+            Self::F3dex3 => 0x10,
+        }
+    }
+
+    fn light_count(self, data: u32) -> usize {
+        let count = match self {
+            Self::Fast3D | Self::F3dex => ((data & 0xFFFF) as usize / 0x20).saturating_sub(1),
+            Self::F3dex2 | Self::F3dex3 => (data & 0xFFFF) as usize / self.light_stride(),
+        };
+        count.min(MAX_LIGHTS)
     }
 
     fn light_1_offset(self) -> Option<u16> {
@@ -1016,6 +1048,18 @@ pub struct SecondTexture {
     pub offset: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Light {
+    pub color: [u8; 3],
+    pub direction: [i8; 3],
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LightSet {
+    pub ambient: [u8; 3],
+    pub lights: Vec<Light>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     pub texture: ModelTexture,
@@ -1026,6 +1070,11 @@ pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub tex_coords: Vec<[f32; 2]>,
     pub colors: Vec<[f32; 4]>,
+    /// Empty in unlit meshes.
+    #[serde(default)]
+    pub normals: Vec<[i8; 3]>,
+    #[serde(default)]
+    pub lights: Option<LightSet>,
     pub indices: Vec<u32>,
     pub triangle_layers: Vec<u8>,
 }
@@ -1083,9 +1132,61 @@ struct RawVertex {
     a: u8,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct Lights {
+    slots: [Light; MAX_LIGHTS + 1],
+    count: usize,
+    is_loaded: bool,
+}
+
+impl Default for Lights {
+    fn default() -> Self {
+        Self {
+            slots: [Light::default(); MAX_LIGHTS + 1],
+            count: 1,
+            is_loaded: false,
+        }
+    }
+}
+
+impl Lights {
+    fn new(microcode: Microcode) -> Self {
+        let mut lights = Self::default();
+        if microcode != Microcode::Fast3D {
+            lights.slots[0] = HACKERSM64_LIGHT;
+            lights.slots[1].color = HACKERSM64_AMBIENT;
+            lights.is_loaded = true;
+        }
+        lights
+    }
+
+    fn load(&mut self, stride: usize, start: usize, data: &[u8]) {
+        self.is_loaded |= start == 0;
+        for (at, byte) in (start..).zip(data) {
+            let Some(light) = self.slots.get_mut(at / stride) else {
+                return;
+            };
+            match at % stride {
+                i @ 0..3 => light.color[i] = *byte,
+                i @ LIGHT_DIRECTION_OFFSET..11 => {
+                    light.direction[i - LIGHT_DIRECTION_OFFSET] = *byte as i8;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn set(&self) -> LightSet {
+        LightSet {
+            ambient: self.slots[self.count].color,
+            lights: self.slots[..self.count].to_vec(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TempMaterial {
-    color: u32,
+    lights: Lights,
     geometry_mode: u32,
     tex_scale: [f32; 2],
     combiner: CombinerState,
@@ -1102,11 +1203,12 @@ struct SecondKey {
     offset: [f32; 2],
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct MeshKey {
     texture: Option<TextureKey>,
     second: Option<SecondKey>,
     combined: Option<CombinedMaterial>,
+    lights: Option<LightSet>,
     filter: TextureFilter,
 }
 
@@ -1114,6 +1216,8 @@ impl TempMaterial {
     fn new(microcode: Microcode) -> Self {
         let mut material = Self::default();
         material.combiner.is_legacy = microcode == Microcode::Fast3D;
+        material.geometry_mode |= microcode.smooth_bit();
+        material.lights = Lights::new(microcode);
         material
     }
 
@@ -1147,6 +1251,11 @@ impl TempMaterial {
         })
     }
 
+    fn light_set(&self) -> Option<LightSet> {
+        let is_lit = self.geometry_mode & G_LIGHTING != 0 && self.lights.is_loaded;
+        is_lit.then(|| self.lights.set())
+    }
+
     fn key(&self) -> MeshKey {
         let is_textured = self.image.address != 0;
         let uses = |inputs: &[CombinerInput]| is_textured && self.combiner.uses(inputs);
@@ -1159,6 +1268,7 @@ impl TempMaterial {
             texture,
             second: uses_second.then(|| self.second_key()).flatten(),
             combined: self.combiner.material(),
+            lights: self.light_set(),
             filter: texture.map_or_else(TextureFilter::default, |_| self.combiner.filter()),
         }
     }
@@ -1185,7 +1295,7 @@ impl TempMaterial {
 impl Default for TempMaterial {
     fn default() -> Self {
         Self {
-            color: 0xFFFF_FFFF,
+            lights: Lights::default(),
             geometry_mode: 0x22205,
             tex_scale: [1.0, 1.0],
             combiner: CombinerState::default(),
@@ -1248,6 +1358,7 @@ struct TempMesh {
     positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
+    normals: Vec<[i8; 3]>,
     layers: Vec<u8>,
 }
 
@@ -1290,17 +1401,16 @@ fn invalid(msg: String) -> Quad64CoreError {
     Quad64CoreError::InvalidData(msg)
 }
 
-fn light_color(color: u32) -> [f32; 4] {
-    [
-        ((color >> 16) & 0xFF) as f32 / 256.0,
-        ((color >> 8) & 0xFF) as f32 / 256.0,
-        (color & 0xFF) as f32 / 256.0,
-        1.0,
-    ]
-}
+type VertexKey = ([u32; 9], [i8; 3]);
 
-fn vertex_key([x, y, z]: [f32; 3], [u, v]: [f32; 2], [r, g, b, a]: [f32; 4]) -> [u32; 9] {
-    [x, y, z, u, v, r, g, b, a].map(|f| (f + 0.0).to_bits())
+fn vertex_key(
+    [x, y, z]: [f32; 3],
+    [u, v]: [f32; 2],
+    [r, g, b, a]: [f32; 4],
+    normal: [i8; 3],
+) -> VertexKey {
+    let bits = [x, y, z, u, v, r, g, b, a].map(|f| (f + 0.0).to_bits());
+    (bits, normal)
 }
 
 impl ModelBuilder {
@@ -1356,37 +1466,30 @@ impl ModelBuilder {
         let cmd = &node.command;
         let raw = cmd.raw();
         match cmd.kind {
-            MoveMem { address, .. } | MoveMemOffset { address, .. } => {
+            MoveMem { .. } | MoveMemOffset { .. } => {
                 self.processing_texture = true;
-                let is_light_1 = match cmd.kind {
-                    MoveMem { index, .. } => index == FAST3D_LIGHT_1,
-                    MoveMemOffset { index, offset, .. } => {
-                        index == F3DEX2_LIGHT && Some(offset) == banks.microcode().light_1_offset()
-                    }
-                    _ => false,
-                };
-                if is_light_1 {
-                    let (seg, off) = split_segmented(address);
-                    let data = banks
-                        .data(seg, area)
-                        .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
-                    let off = off as usize;
-                    let col = if data.len() < off + 4 {
-                        [0; 4]
-                    } else {
-                        [data[off], data[off + 1], data[off + 2], data[off + 3]]
-                    };
-                    st.material.color =
-                        u32::from_be_bytes([0, col[0], col[1], col[2]]) | 0xFF00_0000;
-                }
+                self.load_lights(banks, st, cmd.kind, area)?;
             }
             MoveWord {
-                offset: F3DEX2_LIGHT_1_COLOR_OFFSET,
+                offset,
                 index: F3DEX2_LIGHT_COLOR,
                 data,
             } if banks.microcode() != Microcode::Fast3D => {
                 self.processing_texture = true;
-                st.material.color = (data >> 8) | 0xFF00_0000;
+                let stride = banks.microcode().light_stride();
+                if usize::from(offset) % stride == 0 {
+                    let [color @ .., _] = data.to_be_bytes();
+                    let lights = &mut st.material.lights;
+                    lights.load(stride, usize::from(offset), &color);
+                }
+            }
+            MoveWord {
+                offset: 0,
+                index: NUM_LIGHTS,
+                data,
+            } => {
+                self.processing_texture = true;
+                st.material.lights.count = banks.microcode().light_count(data);
             }
             Vertex {
                 length, address, ..
@@ -1401,8 +1504,7 @@ impl ModelBuilder {
                 load_vertices(banks, st, first as usize, count as usize, address, area)?;
             }
             GeometryMode { keep, set } => {
-                st.material
-                    .change_geometry_mode(banks.microcode(), keep, set);
+                self.change_geometry_mode(banks, st, keep, set);
             }
             DisplayList { .. } => {
                 if let Some(child) = &node.call {
@@ -1410,12 +1512,10 @@ impl ModelBuilder {
                 }
             }
             ClearGeometryMode { mode } => {
-                st.material
-                    .change_geometry_mode(banks.microcode(), !mode, 0);
+                self.change_geometry_mode(banks, st, !mode, 0);
             }
             SetGeometryMode { mode } => {
-                st.material
-                    .change_geometry_mode(banks.microcode(), !0, mode);
+                self.change_geometry_mode(banks, st, !0, mode);
             }
             Texture {
                 scale_s, scale_t, ..
@@ -1435,10 +1535,13 @@ impl ModelBuilder {
             }
             Triangle1 { .. } | IndexedTriangles { .. } => {
                 self.select_mesh(&st.material);
-                let limit = banks.microcode().vertex_limit();
+                let flat_corner = match banks.microcode() {
+                    Microcode::Fast3D => usize::from(raw[4]).min(2),
+                    _ => 0,
+                };
                 let triangles = [cmd.triangle_indices(), cmd.second_triangle_indices()];
                 for indices in triangles.into_iter().flatten() {
-                    self.triangle(st, indices, limit)?;
+                    self.triangle(banks, st, indices, flat_corner)?;
                 }
             }
             TriangleSnake { first, turns } => {
@@ -1587,7 +1690,7 @@ impl ModelBuilder {
                 [turn, a, c]
             };
             let indices = st.snake.map(|i| (i & !SNAKE_LAST) as usize / 2);
-            self.triangle(st, indices, banks.microcode().vertex_limit())?;
+            self.triangle(banks, st, indices, 0)?;
             if turn & SNAKE_LAST != 0 {
                 break;
             }
@@ -1595,7 +1698,82 @@ impl ModelBuilder {
         Ok(())
     }
 
-    fn triangle(&mut self, st: &mut Fast3DState, idx: [usize; 3], limit: usize) -> Result<()> {
+    fn change_geometry_mode(&mut self, banks: Segments, st: &mut Fast3DState, keep: u32, set: u32) {
+        let before = st.material.geometry_mode;
+        st.material
+            .change_geometry_mode(banks.microcode(), keep, set);
+        self.processing_texture |= (before ^ st.material.geometry_mode) & G_LIGHTING != 0;
+    }
+
+    fn load_lights(
+        &mut self,
+        banks: Segments,
+        st: &mut Fast3DState,
+        kind: Fast3DCommandKind,
+        area: Option<u8>,
+    ) -> Result<()> {
+        use Fast3DCommandKind::*;
+        let stride = banks.microcode().light_stride();
+        let (start, size, address) = match kind {
+            MoveMem {
+                index,
+                size,
+                address,
+            } => {
+                let slot = index.checked_sub(FAST3D_LIGHT_1).filter(|i| i % 2 == 0);
+                (
+                    slot.map(|i| usize::from(i / 2) * stride),
+                    size.min(0x10),
+                    address,
+                )
+            }
+            MoveMemOffset {
+                index: F3DEX2_LIGHT,
+                offset,
+                size,
+                address,
+            } => {
+                let first = banks.microcode().light_1_offset();
+                let start = first.and_then(|first| offset.checked_sub(first));
+                (start.map(usize::from), size, address)
+            }
+            _ => return Ok(()),
+        };
+        let Some(start) = start else { return Ok(()) };
+        let (segment, offset) = split_segmented(address);
+        let Some(data) = banks.data(segment, area) else {
+            return if start == 0 {
+                Err(Quad64CoreError::UnmappedSegment { segment })
+            } else {
+                Ok(())
+            };
+        };
+        let stored = data.get(offset as usize..).unwrap_or_default();
+        let mut light: Vec<u8> = stored.iter().copied().take(size.into()).collect();
+        light.resize(size.into(), 0);
+        st.material.lights.load(stride, start, &light);
+        Ok(())
+    }
+
+    fn turned_normal(&self, normal: [i8; 3]) -> [i8; 3] {
+        let Some(transform) = &self.transform else {
+            return normal;
+        };
+        let length = |v: [f32; 3]| v.iter().map(|c| c * c).sum::<f32>().sqrt();
+        let normal = normal.map(f32::from);
+        let turned = transform.rotate(normal);
+        let factor = length(normal) / length(turned).max(f32::MIN_POSITIVE);
+        turned.map(|c| (c * factor).round() as i8)
+    }
+
+    fn triangle(
+        &mut self,
+        banks: Segments,
+        st: &mut Fast3DState,
+        idx: [usize; 3],
+        flat_corner: usize,
+    ) -> Result<()> {
+        let limit = banks.microcode().vertex_limit();
         self.triangle_count += 1;
         let mut verts = [RawVertex::default(); 3];
         for (slot, i) in verts.iter_mut().zip(idx) {
@@ -1605,6 +1783,11 @@ impl ModelBuilder {
             st.uses_previous_vertices |= st.loaded >> i & 1 == 0;
         }
         let m = &st.material;
+        if m.geometry_mode & banks.microcode().smooth_bit() == 0 {
+            let RawVertex { r, g, b, .. } = verts[flat_corner];
+            verts = verts.map(|v| RawVertex { r, g, b, ..v });
+        }
+        let is_lit = m.geometry_mode & G_LIGHTING != 0;
         let (uv_scale, uv_offset) = (m.tile().coordinate_scale(), m.tile().coordinate_offset());
         let is_combined = self
             .current_material
@@ -1613,8 +1796,8 @@ impl ModelBuilder {
             let pos = [v.x as f32, v.y as f32, v.z as f32];
             let uv = [v.u, v.v];
             let uv = [0, 1].map(|i| uv[i] as f32 * m.tex_scale[i] * uv_scale[i] - uv_offset[i]);
-            let [r, g, b, _] = if m.geometry_mode & G_LIGHTING != 0 {
-                light_color(m.color)
+            let [r, g, b, _] = if is_lit {
+                [1.0; 4]
             } else {
                 [
                     v.r as f32 / 255.0,
@@ -1628,7 +1811,12 @@ impl ModelBuilder {
             } else {
                 1.0
             };
-            self.add_temp_vertex(pos, uv, [r, g, b, alpha]);
+            let normal = if is_lit {
+                self.turned_normal([v.r, v.g, v.b].map(|c| c as i8))
+            } else {
+                [0; 3]
+            };
+            self.add_temp_vertex(pos, uv, [r, g, b, alpha], normal);
         }
         let layer = self.layer;
         if let Some(i) = self.current_material {
@@ -1637,7 +1825,7 @@ impl ModelBuilder {
         Ok(())
     }
 
-    fn add_temp_vertex(&mut self, pos: [f32; 3], uv: [f32; 2], color: [f32; 4]) {
+    fn add_temp_vertex(&mut self, pos: [f32; 3], uv: [f32; 2], color: [f32; 4], normal: [i8; 3]) {
         let mut p = [
             pos[0] + self.offset[0],
             pos[1] + self.offset[1],
@@ -1657,6 +1845,7 @@ impl ModelBuilder {
         m.positions.push(p);
         m.uvs.push(uv);
         m.colors.push(color);
+        m.normals.push(normal);
     }
 
     fn add_mesh(&mut self, texture: ModelTexture, mesh: TempMesh) -> usize {
@@ -1823,7 +2012,7 @@ fn load_vertices(
 fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
     let sx = texture.width as f32 * UV_UNITS_PER_TEXEL;
     let sy = texture.height as f32 * UV_UNITS_PER_TEXEL;
-    let mut seen: HashMap<[u32; 9], u32> = HashMap::with_capacity(temp.positions.len() / 2);
+    let mut seen: HashMap<VertexKey, u32> = HashMap::with_capacity(temp.positions.len() / 2);
     let mut mesh = Mesh {
         texture,
         second_texture: temp.second_texture,
@@ -1831,11 +2020,14 @@ fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
         positions: Vec::new(),
         tex_coords: Vec::new(),
         colors: Vec::new(),
+        normals: Vec::new(),
+        lights: temp.key.lights,
         indices: Vec::with_capacity(temp.positions.len()),
         triangle_layers: temp.layers,
     };
-    for ((p, uv), c) in temp.positions.iter().zip(&temp.uvs).zip(&temp.colors) {
-        if let Some(&i) = seen.get(&vertex_key(*p, *uv, *c)) {
+    let vertices = temp.positions.iter().zip(&temp.uvs);
+    for ((p, uv), (c, n)) in vertices.zip(temp.colors.iter().zip(&temp.normals)) {
+        if let Some(&i) = seen.get(&vertex_key(*p, *uv, *c, *n)) {
             mesh.indices.push(i);
             continue;
         }
@@ -1844,12 +2036,16 @@ fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
         mesh.positions.push(*p);
         mesh.tex_coords.push(norm);
         mesh.colors.push(*c);
+        if mesh.lights.is_some() {
+            mesh.normals.push(*n);
+        }
         mesh.indices.push(i);
-        seen.entry(vertex_key(*p, norm, *c)).or_insert(i);
+        seen.entry(vertex_key(*p, norm, *c, *n)).or_insert(i);
     }
     mesh.positions.shrink_to_fit();
     mesh.tex_coords.shrink_to_fit();
     mesh.colors.shrink_to_fit();
+    mesh.normals.shrink_to_fit();
     mesh.triangle_layers.shrink_to_fit();
     mesh
 }
@@ -2573,9 +2769,125 @@ mod tests {
         let m = &model.meshes[0];
         assert_eq!(m.texture.address, 0);
         assert_eq!(m.texture.rgba[..], [0xFF; 4]);
-        assert_eq!(m.colors[0], [0.5, 0.25, 0.125, 1.0]);
+        assert_eq!(m.colors[0], [1.0; 4]);
+        assert_eq!(
+            m.lights.as_ref().unwrap().lights[0].color,
+            [0x80, 0x40, 0x20]
+        );
         assert_eq!(m.positions, vec![[1.0, 2.0, 3.0]]);
         assert_eq!(m.indices, vec![0, 0, 0]);
+    }
+
+    fn model_of(commands: &str, transform: Option<Transform>) -> Fast3DModel {
+        let mut data = bytes(commands);
+        data.resize(0x80, 0);
+        data.extend_from_slice(&bytes("80402000 80402000 28D83000 00000000"));
+        data.extend_from_slice(&bytes("20100800 20100800 00000000 00000000"));
+        data.extend_from_slice(&bytes("0001 0002 0003 0000 0000 0000 7F0000FF"));
+        data.extend_from_slice(&bytes("0004 0005 0006 0000 0000 0000 008100FF"));
+        data.extend_from_slice(&bytes("0007 0008 0009 0000 0000 0000 00007FFF"));
+        let banks = banks_with(0x07, 0, data);
+        let dl = parse_display_list(banks.with_rom(&[]), 0x0700_0000, None);
+        let mut builder = ModelBuilder::new();
+        builder.transform = transform;
+        builder
+            .add_display_list(banks.with_rom(&[]), &mut Fast3DState::new(), &dl)
+            .unwrap();
+        builder.build()
+    }
+
+    const LIT: &str = "03860010 07000080
+         03880010 07000090
+         04200030 070000A0
+         BF000000 00000A14
+         B8000000 00000000";
+
+    #[test]
+    fn lit_vertices_keep_their_normals_and_lights() {
+        let model = model_of(LIT, None);
+        let mesh = &model.meshes[0];
+        let normals = [[127, 0, 0], [0, -127, 0], [0, 0, 127]];
+        assert_eq!(mesh.normals, normals);
+        assert_eq!(mesh.colors, [[1.0; 4]; 3]);
+        let set = LightSet {
+            ambient: [0x20, 0x10, 0x08],
+            lights: vec![Light {
+                color: [0x80, 0x40, 0x20],
+                direction: [0x28, -0x28, 0x30],
+            }],
+        };
+        assert_eq!(mesh.lights, Some(set));
+    }
+
+    #[test]
+    fn meshes_are_split_by_their_lights() {
+        let list = "03860010 07000080
+             03880010 07000090
+             04200030 070000A0
+             BF000000 00000A14
+             BC000002 80000060
+             BF000000 00000A14
+             BC000002 80000040
+             BF000000 00000A14
+             B6000000 00020000
+             BF000000 00000A14
+             B8000000 00000000";
+        let model = model_of(list, None);
+        let meshes = model.meshes.iter().map(|mesh| {
+            let lights = mesh.lights.as_ref().map(|set| set.lights.len());
+            (lights, mesh.triangle_layers.len())
+        });
+        let meshes: Vec<_> = meshes.collect();
+        assert_eq!(meshes, [(Some(1), 2), (Some(2), 1), (None, 1)]);
+    }
+
+    #[test]
+    fn normals_turn_with_the_model_but_do_not_grow() {
+        let mut turn = Transform::rotate_translate([0, 90, 0], [100, 0, 0]);
+        turn.linear = turn.linear.map(|row| row.map(|c| c * 3.0));
+        let model = model_of(LIT, Some(turn));
+        let normals = &model.meshes[0].normals;
+        assert_eq!(*normals, [[0, 0, -127], [0, -127, 0], [127, 0, 0]]);
+    }
+
+    #[test]
+    fn flat_triangles_have_the_normal_or_color_of_one_corner() {
+        let flat = LIT.replace("04200030", "B6000000 00000200 04200030");
+        let normals = |list: &str| model_of(list, None).meshes.remove(0).normals;
+        assert_eq!(normals(&flat), [[127, 0, 0]; 3]);
+        let second = flat.replace("00000A14", "01000A14");
+        assert_eq!(normals(&second), [[0, -127, 0]; 3]);
+
+        let unlit = flat.replace("00000200", "00020200");
+        let mesh = &model_of(&unlit, None).meshes[0];
+        assert_eq!((&mesh.lights, mesh.normals.len()), (&None, 0));
+        assert_eq!(mesh.colors, [[127.0 / 255.0, 0.0, 0.0, 1.0]; 3]);
+    }
+
+    #[test]
+    fn lights_are_found_in_every_microcode() {
+        let data: Vec<u8> = (1..=0x40).collect();
+        for (microcode, count) in [
+            (Microcode::Fast3D, 0x8000_0060),
+            (Microcode::F3dex, 0x8000_0060),
+            (Microcode::F3dex2, 0x30),
+            (Microcode::F3dex3, 0x20),
+        ] {
+            assert_eq!(microcode.light_count(count), 2, "{microcode:?}");
+            let stride = microcode.light_stride();
+            let mut lights = Lights::new(microcode);
+            lights.count = 2;
+            lights.load(stride, 0, &data[..0x10]);
+            lights.load(stride, 2 * stride, &data[0x20..0x28]);
+            lights.load(stride, stride, &data[0x10..0x20]);
+            let set = lights.set();
+            let directions: Vec<_> = set.lights.iter().map(|l| l.direction).collect();
+            assert_eq!(directions, [[9, 10, 11], [0x19, 0x1A, 0x1B]]);
+            assert_eq!(set.ambient, [0x21, 0x22, 0x23]);
+        }
+        let mut whole = Lights::new(Microcode::F3dex3);
+        whole.load(0x10, 0, &data[..0x18]);
+        assert_eq!(whole.set().ambient, [0x11, 0x12, 0x13]);
     }
 
     #[test]

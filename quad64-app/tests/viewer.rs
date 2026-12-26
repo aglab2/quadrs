@@ -20,8 +20,9 @@ use quad64_app::viewer::{
 };
 use quad64_app::{ItemRef, MenuAction, RomService, Selection, Settings};
 use quad64_sm64::{
-    AlphaMode, CombinedMaterial, Combiner, CulledFace, FloorEffect, GeoSource, ObjectKind,
-    ObjectRef, RomSession, Steepness, TextureFilter, Translucency, WallFinder, WallKind,
+    AlphaMode, CombinedMaterial, Combiner, CulledFace, FloorEffect, GeoSource, Light, LightSet,
+    ObjectKind, ObjectRef, RomSession, Steepness, TextureFilter, Translucency, WallFinder,
+    WallKind,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -309,6 +310,7 @@ fn with_original_objects(session: &RomSession) -> Scene {
 }
 
 // The original draws every surface as an opaque texture multiplied by its shade, half a texel off.
+// It divides the colors of lights by 256.
 fn like_the_original(mut scene: Scene) -> Scene {
     for mesh in scene.models.iter_mut().flat_map(|m| &mut m.meshes) {
         if let Some(texture) = &mut mesh.texture {
@@ -320,7 +322,10 @@ fn like_the_original(mut scene: Scene) -> Scene {
             }
             texture.filter = TextureFilter::Linear;
         }
+        let mut lighting = mesh.material.lighting;
+        lighting.lights[0].color = lighting.lights[0].color.map(|c| c * 255.0 / 256.0);
         mesh.material = SceneMaterial::default();
+        mesh.material.lighting = lighting;
         mesh.translucency = None;
         for vertex in &mut mesh.vertices {
             vertex.color[3] = 1.0;
@@ -341,6 +346,7 @@ fn screen_quad(z: f32, color: [f32; 4]) -> SceneMesh {
                 position: [x, y, z],
                 uv: [0.0; 2],
                 color,
+                normal: [0; 4],
             })
             .to_vec(),
         triangles: vec![0, 1, 2, 0, 2, 3],
@@ -364,6 +370,98 @@ fn translucent_quad(z: f32, color: [f32; 4], translucency: Translucency) -> Scen
     }
 }
 
+fn lit_quad(gpu: &mut Gpu, set: &LightSet, view: Mat4, transform: Mat4, lighting: bool) -> [u8; 3] {
+    let mut quad = screen_quad(0.5, [1.0; 4]);
+    for vertex in &mut quad.vertices {
+        vertex.normal = [0, 0, 127, 0];
+    }
+    quad.material.lighting = set.into();
+    let mut scene = Scene::empty();
+    scene.models.push(SceneModel {
+        meshes: vec![quad],
+        outline: None,
+    });
+    let image = gpu.image(&Frame {
+        eye: Vec4::ZERO,
+        depth_offset: 0.0,
+        floors: None,
+        walls: None,
+        scene: Arc::new(scene),
+        view_proj: transform.inverse(),
+        view,
+        draws: vec![Draw {
+            model: 0,
+            transform,
+            absent: false,
+        }],
+        lines: Vec::new(),
+        clear: [0.0; 3],
+        wireframe: false,
+        cull_back_faces: false,
+        lighting,
+    });
+    let at = ((SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) * 4) as usize;
+    [image[at], image[at + 1], image[at + 2]]
+}
+
+fn assert_close(got: [u8; 3], expected: [u8; 3]) {
+    let is_close = std::iter::zip(got, expected).all(|(a, b)| a.abs_diff(b) <= 2);
+    assert!(is_close, "{got:?} instead of {expected:?}");
+}
+
+#[test]
+fn lit_surfaces_get_darker_as_they_turn_away_from_the_camera() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let set = LightSet {
+        ambient: [51; 3],
+        lights: vec![Light {
+            color: [128, 64, 0],
+            direction: [0, 0, 40],
+        }],
+    };
+    let mut is_close = |view, transform, lighting, expected| {
+        assert_close(
+            lit_quad(&mut gpu, &set, view, transform, lighting),
+            expected,
+        );
+    };
+    let turned = |degrees: f32| Mat4::from_rotation_y(degrees.to_radians());
+    let facing = [179, 115, 51];
+    is_close(Mat4::IDENTITY, Mat4::IDENTITY, true, facing);
+    is_close(turned(60.0), Mat4::IDENTITY, true, [115, 83, 51]);
+    is_close(Mat4::IDENTITY, turned(60.0), true, [115, 83, 51]);
+    is_close(turned(-60.0), turned(60.0), true, facing);
+    is_close(turned(180.0), Mat4::IDENTITY, true, [51, 51, 51]);
+    is_close(
+        Mat4::IDENTITY,
+        Mat4::from_scale(Vec3::splat(3.0)),
+        true,
+        facing,
+    );
+    is_close(turned(180.0), Mat4::IDENTITY, false, [128, 64, 0]);
+}
+
+#[test]
+fn every_light_of_a_set_adds_up() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let light = |color, direction| Light { color, direction };
+    let mut shade = |lights: Vec<Light>| {
+        let ambient = [10; 3];
+        let set = LightSet { ambient, lights };
+        lit_quad(&mut gpu, &set, Mat4::IDENTITY, Mat4::IDENTITY, true)
+    };
+    let front = [0, 0, 40];
+    assert_close(shade(Vec::new()), [10; 3]);
+    let three = vec![
+        light([100, 0, 0], front),
+        light([0, 0, 200], [0, 0, -40]),
+        light([0, 100, 0], [40, 0, 40]),
+    ];
+    assert_close(shade(three), [110, 81, 10]);
+    let nine = (0..9).map(|i| light([i * 5, 20, 40], front)).collect();
+    assert_close(shade(nine), [190, 190, 255]);
+}
+
 #[test]
 fn translucent_surfaces_blend_with_what_is_behind_them() {
     let Some(mut gpu) = Gpu::new() else { return };
@@ -380,6 +478,7 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
             walls: None,
             scene: Arc::new(scene),
             view_proj: Mat4::IDENTITY,
+            view: Mat4::IDENTITY,
             draws: vec![Draw {
                 model: 0,
                 transform: Mat4::IDENTITY,
@@ -389,6 +488,7 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
             clear: [0.0; 3],
             wireframe: false,
             cull_back_faces: false,
+            lighting: true,
         });
         let at = ((SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) * 4) as usize;
         [image[at], image[at + 1], image[at + 2]].map(|c| (f32::from(c) / 255.0 * 4.0).round())
@@ -446,7 +546,10 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
 fn compare_renders(rom: PathBuf) {
     let Some(mut gpu) = Gpu::new() else { return };
     let golden = golden();
-    let settings = Settings::default();
+    let settings = Settings {
+        lighting: false,
+        ..Settings::default()
+    };
     let mut session = RomSession::open(rom).unwrap();
     let mut worst: Vec<String> = Vec::new();
     let mut compared = 0;
@@ -638,6 +741,7 @@ fn the_placeholder_floor_and_every_render_option_draw() {
     for change in [
         |s: &mut Settings| s.wireframe = true,
         |s: &mut Settings| s.backface_culling = true,
+        |s: &mut Settings| s.lighting = false,
         |s: &mut Settings| s.draw_object_models = false,
         |s: &mut Settings| s.render_collision_map = true,
     ] {

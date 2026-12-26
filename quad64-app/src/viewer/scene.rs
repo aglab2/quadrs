@@ -2,8 +2,8 @@ use crate::viewer::surfaces::surface_color;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use quad64_sm64::{
-    AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, Mesh, ModelTexture, ObjectData,
-    ObjectModel, RomSession, TextureFilter, TextureWrap, Translucency,
+    AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, LightSet, MAX_LIGHTS, Mesh,
+    ModelTexture, ObjectData, ObjectModel, RomSession, TextureFilter, TextureWrap, Translucency,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -24,6 +24,7 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
     pub color: [f32; 4],
+    pub normal: [i8; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,6 +46,44 @@ pub struct SceneMaterial {
     pub primitive_lod: f32,
     pub mode: u32,
     padding: [u32; 2],
+    pub lighting: SceneLighting,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct SceneLight {
+    pub color: [f32; 4],
+    pub direction: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct SceneLighting {
+    pub ambient: [f32; 4],
+    pub lights: [SceneLight; MAX_LIGHTS],
+    pub count: u32,
+    pub is_lit: u32,
+    padding: [u32; 2],
+}
+
+impl From<&LightSet> for SceneLighting {
+    fn from(set: &LightSet) -> Self {
+        let color = |c: [u8; 3]| (Vec3::from(c.map(f32::from)) / 255.0).extend(0.0).into();
+        let mut lighting = Self {
+            ambient: color(set.ambient),
+            count: set.lights.len().min(MAX_LIGHTS) as u32,
+            is_lit: 1,
+            ..Self::default()
+        };
+        for (to, light) in lighting.lights.iter_mut().zip(&set.lights) {
+            let direction = Vec3::from(light.direction.map(f32::from));
+            *to = SceneLight {
+                color: color(light.color),
+                direction: direction.normalize_or_zero().extend(0.0).into(),
+            };
+        }
+        lighting
+    }
 }
 
 impl SceneMaterial {
@@ -67,7 +106,7 @@ impl SceneMaterial {
                 AlphaMode::Cutout => Self::CUTOUT,
                 AlphaMode::Translucent => Self::TRANSLUCENT,
             },
-            padding: [0; 2],
+            ..Self::default()
         }
     }
 }
@@ -244,15 +283,19 @@ impl SceneMesh {
                 });
                 [scale[0], scale[1], offset[0], offset[1]]
             });
+        let normals = mesh.normals.iter().map(|[x, y, z]| [*x, *y, *z, 0]);
+        let normals = normals.chain(std::iter::repeat([0; 4]));
         let vertices = mesh
             .positions
             .iter()
             .zip(&mesh.tex_coords)
             .zip(&mesh.colors)
-            .map(|((position, uv), color)| Vertex {
+            .zip(normals)
+            .map(|(((position, uv), color), normal)| Vertex {
                 position: *position,
                 uv: [0, 1].map(|i| uv[i] * uv_scale[i] + uv_offset[i]),
                 color: *color,
+                normal,
             })
             .collect();
         Self {
@@ -263,11 +306,14 @@ impl SceneMesh {
                 .second_texture
                 .as_ref()
                 .and_then(|second| texture(&second.texture)),
-            material: mesh
-                .combined
-                .as_ref()
-                .map(|m| SceneMaterial::new(m, second_uv))
-                .unwrap_or_default(),
+            material: SceneMaterial {
+                lighting: mesh.lights.as_ref().map(Into::into).unwrap_or_default(),
+                ..mesh
+                    .combined
+                    .as_ref()
+                    .map(|m| SceneMaterial::new(m, second_uv))
+                    .unwrap_or_default()
+            },
             translucency: mesh.combined.and_then(|m| m.translucency),
         }
     }
@@ -290,6 +336,7 @@ impl SceneModel {
                     position: v.map(f32::from),
                     uv: [0.0; 2],
                     color,
+                    normal: [0; 4],
                 })
                 .collect(),
             triangles,
@@ -312,6 +359,7 @@ impl SceneModel {
                         position: map.vertices[*index as usize].map(f32::from),
                         uv: [0.0; 2],
                         color,
+                        normal: [0; 4],
                     });
                 }
             }
@@ -510,6 +558,8 @@ mod tests {
             positions: vec![[0.0; 3]],
             tex_coords: vec![[2.5, 1.0]],
             colors: vec![[1.0; 4]],
+            normals: Vec::new(),
+            lights: None,
             indices: vec![0; 3],
             triangle_layers: vec![1],
         };
@@ -563,6 +613,8 @@ mod tests {
                 positions: vec![[0.0; 3]],
                 tex_coords: vec![[0.75; 2]],
                 colors: vec![[1.0; 4]],
+                normals: Vec::new(),
+                lights: None,
                 indices: vec![0; 3],
                 triangle_layers: vec![1],
             });

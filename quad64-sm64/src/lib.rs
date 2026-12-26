@@ -71,10 +71,10 @@ pub use editing::PresetChoice;
 pub use export::ExportOptions;
 pub use fast3d::{
     DisplayList, Fast3DCommand, Fast3DCommandKind, Fast3DEnd, Fast3DModel, Fast3DNode, Fast3DState,
-    Fog, LevelModel, MAX_DISPLAY_LIST_COMMANDS, MAX_DISPLAY_LIST_DEPTH, Mesh, Microcode,
-    ModelBuilder, ModelDisplayList, ModelSource, ModelTexture, SecondTexture, TextureFilter,
-    TextureReference, TextureWrap, build_display_list_model, build_geo_model, parse_display_list,
-    parse_level_models,
+    Fog, LevelModel, Light, LightSet, MAX_DISPLAY_LIST_COMMANDS, MAX_DISPLAY_LIST_DEPTH,
+    MAX_LIGHTS, Mesh, Microcode, ModelBuilder, ModelDisplayList, ModelSource, ModelTexture,
+    SecondTexture, TextureFilter, TextureReference, TextureWrap, build_display_list_model,
+    build_geo_model, parse_display_list, parse_level_models,
 };
 pub use floor_effect::{Floor, FloorEffect, FloorRules, Steepness, surface_name};
 pub use geolayout::{
