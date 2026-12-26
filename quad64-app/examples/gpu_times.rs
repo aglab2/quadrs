@@ -156,9 +156,9 @@ fn views(session: &RomSession, scene: &Scene, settings: &Settings) -> Vec<Projec
         .filter(|mesh| mesh.translucency.is_some())
         .flat_map(|mesh| {
             let at = |i: &u32| Vec3::from(mesh.vertices[*i as usize].position);
-            let corners = |t: &[u32]| [at(&t[0]), at(&t[1]), at(&t[2])];
+            let corners = |[a, b, c]: &[u32; 3]| [at(a), at(b), at(c)];
             let cross = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a);
-            let triangles = mesh.triangles.chunks_exact(3).map(corners);
+            let triangles = mesh.triangles.as_chunks().0.iter().map(corners);
             let largest = triangles
                 .max_by(|a, b| cross(*a).length().total_cmp(&cross(*b).length()))
                 .unwrap();
