@@ -6,7 +6,7 @@ use crate::viewer::floors::FloorOverlay;
 use crate::viewer::gizmo::{GizmoMode, Projector};
 use crate::viewer::gpu::{CORNFLOWER_BLUE, Draw, Frame, LineVertex};
 use crate::viewer::picking::{is_parallel, nearest};
-use crate::viewer::scene::{Bounds, Scene};
+use crate::viewer::scene::{Bounds, DEFAULT_BOX, Scene, SceneObject};
 use crate::viewer::walls::WallOverlay;
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
@@ -55,7 +55,7 @@ pub struct ViewportState {
     pub takes_keys: bool,
     pub walls: WallOverlay,
     pub floors: FloorOverlay,
-    scene: Option<(u64, Arc<Scene>)>,
+    scene: Option<([u64; 2], Arc<Scene>)>,
 }
 
 impl Default for ViewportState {
@@ -85,26 +85,64 @@ impl ViewportState {
     }
 
     pub fn scene(&mut self, service: &RomService) -> Arc<Scene> {
-        let level = service.session().and_then(|s| s.level().ok());
-        let revision = level.map_or(0, |l| l.revision);
-        if let Some((known, scene)) = &self.scene
-            && *known == revision
+        let session = service.session();
+        let level = session.and_then(|s| s.level().ok());
+        let revision = [
+            level.map_or(0, |l| l.revision),
+            session.map_or(0, RomSession::revision),
+        ];
+        if let Some((known, scene)) = &mut self.scene
+            && known[0] == revision[0]
+            && (known[1] == revision[1] || session.is_none_or(|s| scene.has_all_objects(s)))
         {
+            *known = revision;
             return scene.clone();
         }
-        let scene = Arc::new(level.map_or_else(Scene::empty, Scene::from_level));
+        let scene = Arc::new(session.map_or_else(Scene::empty, Scene::from_session));
         self.scene = Some((revision, scene.clone()));
         scene
     }
 }
 
-pub fn object_transform(data: &ObjectData, scale: f32) -> Mat4 {
+pub fn object_transform(data: &ObjectData) -> Mat4 {
     let [x, y, z] = data.rotation.map(|r| f32::from(r).to_radians());
     Mat4::from_translation(Vec3::from(data.position.map(f32::from)))
         * Mat4::from_rotation_x(x)
         * Mat4::from_rotation_y(y)
         * Mat4::from_rotation_z(z)
-        * Mat4::from_scale(Vec3::splat(scale))
+}
+
+struct Placement {
+    transform: Mat4,
+    facing: Mat4,
+}
+
+impl Placement {
+    fn new(data: &ObjectData, object: Option<&SceneObject>, view: Mat4) -> Self {
+        let scale = Mat4::from_scale(Vec3::splat(object.map_or(1.0, |o| o.scale)));
+        let facing = Mat4::from_quat(view.to_scale_rotation_translation().1.inverse());
+        let unscaled = if object.is_some_and(|o| o.faces_camera) {
+            Mat4::from_translation(Vec3::from(data.position.map(f32::from))) * facing
+        } else {
+            object_transform(data)
+        };
+        Self {
+            transform: unscaled * scale,
+            facing: facing * scale,
+        }
+    }
+
+    fn of_part(&self, pivot: Option<Vec3>) -> Mat4 {
+        pivot.map_or(self.transform, |pivot| {
+            Mat4::from_translation(self.transform.transform_point3(pivot)) * self.facing
+        })
+    }
+
+    fn of_box(&self, object: Option<&SceneObject>) -> (Mat4, Bounds) {
+        object.map_or((self.transform, DEFAULT_BOX), |o| {
+            (self.of_part(o.bounds_pivot), o.bounds)
+        })
+    }
 }
 
 pub fn orbit_target(session: Option<&RomSession>, selection: &Selection) -> Option<OrbitTarget> {
@@ -218,15 +256,16 @@ pub fn frame_for(
             .is_some_and(|(s, act)| !s.is_in_act(&entry.object, act));
         let data = entry.object.data();
         let selected = selection.contains(ItemRef::Object(entry.id));
-        let transform = object_transform(data, if selected { SELECTED_SCALE } else { 1.0 });
-        if settings.draw_object_models
-            && let Some((model, _)) = scene.object_model(data.model_id)
-        {
-            frame.draws.push(Draw {
-                model,
-                transform,
+        let object = scene.object(data);
+        let placement = Placement::new(data, object, projector.view);
+        let enlarged = Mat4::from_scale(Vec3::splat(if selected { SELECTED_SCALE } else { 1.0 }));
+        if settings.draw_object_models {
+            let parts = object.into_iter().flat_map(|o| &o.parts);
+            frame.draws.extend(parts.map(|part| Draw {
+                model: part.model,
+                transform: placement.of_part(part.pivot) * enlarged,
                 absent,
-            });
+            }));
         }
         let color = match entry.id.kind {
             _ if selected => YELLOW,
@@ -235,12 +274,8 @@ pub fn frame_for(
             ObjectKind::Macro => BLUE,
             ObjectKind::Special => LIME,
         };
-        push_box(
-            &mut frame.lines,
-            transform,
-            scene.object_bounds(data.model_id),
-            color,
-        );
+        let (transform, bounds) = placement.of_box(object);
+        push_box(&mut frame.lines, transform * enlarged, bounds, color);
     }
     frame
 }
@@ -255,11 +290,9 @@ pub fn pick(
     let objects = session.list_objects(area).ok()?;
     let boxes = objects.iter().map(|entry| {
         let data = entry.object.data();
-        (
-            entry.id,
-            object_transform(data, 1.0),
-            scene.object_bounds(data.model_id),
-        )
+        let object = scene.object(data);
+        let (transform, bounds) = Placement::new(data, object, projector.view).of_box(object);
+        (entry.id, transform, bounds)
     });
     let collision = &session.level().ok()?.area(area)?.collision;
     nearest(

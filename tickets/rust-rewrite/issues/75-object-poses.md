@@ -8,8 +8,8 @@
 
 - [ ] The animation table and index set by the behavior script are read, and the first frame moves and turns the animated parts
 - [ ] Models without an animation look as before
-- [ ] Rotation, translation and scale nodes of retail geo layouts apply to their children only. Decomp ROMs already apply rotation and translation; retail drops them, and in both a scale leaks to later nodes (see ticket 33)
-- [ ] Of a switch, only the first case is drawn, instead of all of them on top of each other
+- [ ] Rotation, translation and scale nodes of retail geo layouts apply to their children only. Decomp ROMs already apply rotation and translation; retail drops them, and in both a scale leaks to later nodes (see ticket 33). Done in ticket 74
+- [ ] Of a switch, only the first case is drawn, instead of all of them on top of each other. Done in ticket 74
 - [ ] Boxes and clicking follow the pose
 - [ ] Broken or missing animation data leaves the model unposed and does not fail the level
 - [ ] Differences from the pictures recorded from the original are listed and explained, since the original has no poses

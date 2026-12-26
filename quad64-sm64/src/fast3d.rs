@@ -1,5 +1,5 @@
 use crate::combiner::{CombinedMaterial, CombinerInput, CombinerState};
-use crate::geolayout::{GeoLayout, LevelContext, parse_geo_layout_partial};
+use crate::geolayout::{GeoDisplayList, GeoLayout, LevelContext, parse_geo_layout_partial};
 use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
 use crate::segments::{SegmentBanks, split_segmented};
 use crate::texture::{TextureFormat, format_to_string};
@@ -1215,6 +1215,13 @@ impl Fast3DState {
     pub fn new() -> Self {
         Self::default()
     }
+
+    pub(crate) fn for_model(banks: &SegmentBanks) -> Self {
+        Self {
+            material: TempMaterial::new(banks.microcode()),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1676,6 +1683,39 @@ impl ModelBuilder {
         );
     }
 
+    pub(crate) fn expect_other_material(&mut self) {
+        self.processing_texture = true;
+    }
+
+    pub(crate) fn add_geo_display_list(
+        &mut self,
+        banks: &SegmentBanks,
+        state: &mut Fast3DState,
+        list: &GeoDisplayList,
+        area: Option<u8>,
+    ) -> (Vec<DisplayList>, Result<()>) {
+        self.layer = list.layer;
+        state
+            .material
+            .combiner
+            .start_layer(list.layer, banks.layer_modes());
+        let parsed = parse_display_list(banks, list.address, area);
+        let material = list
+            .material
+            .or_else(|| banks.layer_material(list.layer, &parsed))
+            .map(|address| parse_display_list(banks, address, area));
+        match material {
+            Some(material) => {
+                let res = self.add_with_material(banks, state, &material, &parsed);
+                (vec![material, parsed], res)
+            }
+            None => {
+                let res = self.add_display_list(banks, state, &parsed);
+                (vec![parsed], res)
+            }
+        }
+    }
+
     pub fn build(self) -> Fast3DModel {
         let meshes = self
             .textures
@@ -1826,16 +1866,7 @@ pub fn build_geo_model(
         builder.offset = d.offset.map(|c| c as f32);
         builder.scale = d.scale_factor();
         builder.transform = d.transform;
-        builder.layer = d.layer;
-        state
-            .material
-            .combiner
-            .start_layer(d.layer, banks.layer_modes());
-        let dl = parse_display_list(banks, d.address, layout.area);
-        let material = d
-            .material
-            .or_else(|| banks.layer_material(d.layer, &dl))
-            .map(|address| parse_display_list(banks, address, layout.area));
+        let (parsed, res) = builder.add_geo_display_list(banks, state, d, layout.area);
         let entry = |display_list| ModelDisplayList {
             layer: d.layer,
             offset: d.offset,
@@ -1843,15 +1874,7 @@ pub fn build_geo_model(
             transform: d.transform,
             display_list,
         };
-        let res = match material {
-            Some(material) => {
-                let res = builder.add_with_material(banks, state, &material, &dl);
-                lists.push((place, entry(material)));
-                res
-            }
-            None => builder.add_display_list(banks, state, &dl),
-        };
-        lists.push((place, entry(dl)));
+        lists.extend(parsed.into_iter().map(|list| (place, entry(list))));
         if let Err(e) = res {
             err = Some(e);
             break;

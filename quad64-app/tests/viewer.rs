@@ -10,7 +10,9 @@ use quad64_app::panels::viewport::{floor_text, surface_rows};
 use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color, is_hard};
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::Draw;
-use quad64_app::viewer::scene::{Bounds, SceneMaterial, SceneMesh, SceneModel, Vertex};
+use quad64_app::viewer::scene::{
+    Bounds, SceneMaterial, SceneMesh, SceneModel, SceneObject, ScenePart, Vertex,
+};
 use quad64_app::viewer::view::{Drag, pick, projector};
 use quad64_app::viewer::walls::{ShownWalls, WALL_KINDS, WallMesh, wall_color};
 use quad64_app::viewer::{
@@ -18,8 +20,8 @@ use quad64_app::viewer::{
 };
 use quad64_app::{ItemRef, MenuAction, RomService, Selection, Settings};
 use quad64_sm64::{
-    AlphaMode, CombinedMaterial, Combiner, CulledFace, FloorEffect, ObjectKind, ObjectRef,
-    RomSession, Steepness, TextureFilter, Translucency, WallFinder, WallKind,
+    AlphaMode, CombinedMaterial, Combiner, CulledFace, FloorEffect, GeoSource, ObjectKind,
+    ObjectRef, RomSession, Steepness, TextureFilter, Translucency, WallFinder, WallKind,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -266,20 +268,42 @@ fn decomp_levels_render_like_the_retail_rom_in_the_original_viewer() {
     }
 }
 
-// The original puts wide boxes around the whole geometry, and wider ones where there is no model.
-fn with_original_boxes(mut scene: Scene) -> Scene {
+// The original shows models as they are stored, in a wide box, and a wider one where there is no model.
+fn with_original_objects(session: &RomSession) -> Scene {
+    let level = session.level().unwrap();
+    let mut scene = Scene::from_session(session);
     let around = |low: Vec3, high: Vec3, margin| Bounds {
         lower: low - margin,
         upper: high + margin,
     };
-    scene.default_box = around(Vec3::ZERO, Vec3::ZERO, 150.0);
-    for index in scene.objects.values() {
-        let model = &mut scene.models[*index];
-        let points = || model.meshes.iter().flat_map(|m| &m.vertices);
-        let points = || points().map(|v| Vec3::from(v.position));
-        let first = points().next().unwrap_or(Vec3::NEG_ONE);
-        let (low, high) = points().fold((first, first), |(l, h), p| (l.min(p), h.max(p)));
-        model.bounds = around(low, high, 25.0);
+    for (key, object) in &mut scene.objects {
+        let model = level
+            .model(GeoSource::Model(key.model_id))
+            .filter(|_| key.model_id != 0);
+        let points = model.into_iter().flat_map(|m| &m.model.meshes);
+        let points: Vec<_> = points.flat_map(|m| &m.positions).copied().collect();
+        let first = points.first().map_or(Vec3::NEG_ONE, |p| Vec3::from(*p));
+        let (low, high) = points
+            .into_iter()
+            .map(Vec3::from)
+            .fold((first, first), |(l, h), p| (l.min(p), h.max(p)));
+        *object = SceneObject {
+            parts: Vec::new(),
+            scale: 1.0,
+            faces_camera: false,
+            bounds: match model {
+                Some(_) => around(low, high, 25.0),
+                None => around(Vec3::ZERO, Vec3::ZERO, 150.0),
+            },
+            bounds_pivot: None,
+        };
+        if let Some(model) = model {
+            object.parts.push(ScenePart {
+                model: scene.models.len(),
+                pivot: None,
+            });
+            scene.models.push(SceneModel::from_model(&model.model));
+        }
     }
     scene
 }
@@ -348,10 +372,6 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
         scene.models.push(SceneModel {
             meshes,
             outline: None,
-            bounds: Bounds {
-                lower: Vec3::ZERO,
-                upper: Vec3::ZERO,
-            },
         });
         let image = gpu.image(&Frame {
             eye: Vec4::ZERO,
@@ -435,13 +455,13 @@ fn compare_renders(rom: PathBuf) {
         let area = u8::from_str_radix(&key[3..], 16).unwrap();
         session.load_level(level).unwrap();
         session.load_area(area).unwrap();
-        let scene = Scene::from_level(session.level().unwrap());
+        let scene = with_original_objects(&session);
         let visual = scene.areas[&area].visual.unwrap();
         assert_eq!(
             scene.models[visual].triangle_count().to_string(),
             golden[&format!("tri:{key}")][0]
         );
-        let scene = Arc::new(like_the_original(with_original_boxes(scene)));
+        let scene = Arc::new(like_the_original(scene));
         for shot in shots(&session, level, area) {
             let view = projector(
                 &shot.camera,
@@ -504,7 +524,7 @@ fn sky_made_of_tiles_has_no_seams() {
     let mut session = RomSession::open(path).unwrap();
     session.load_level(0x09).unwrap();
     let level = session.level().unwrap();
-    let scene = Scene::from_level(level);
+    let scene = Scene::from_session(&session);
     let model = &scene.models[scene.areas[&1].visual.unwrap()];
     let meshes = &level.area_model(1).unwrap().model.meshes;
     let sky: Vec<_> = model
@@ -538,7 +558,7 @@ fn picking_matches_the_original_color_picking() {
         let area = u8::from_str_radix(&key[3..], 16).unwrap();
         session.load_level(level).unwrap();
         session.load_area(area).unwrap();
-        let scene = with_original_boxes(Scene::from_level(session.level().unwrap()));
+        let scene = with_original_objects(&session);
         for shot in shots(&session, level, area) {
             let view = projector(
                 &shot.camera,
@@ -601,7 +621,7 @@ fn the_placeholder_floor_and_every_render_option_draw() {
     let Some(rom) = fixture() else { return };
     let mut session = RomSession::open(rom).unwrap();
     session.load_level(0x09).unwrap();
-    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    let scene = Arc::new(Scene::from_session(&session));
     let mut image = |settings: &Settings| {
         let frame = frame_for(
             Some(&session),
@@ -666,7 +686,7 @@ fn objects_outside_the_selected_act_are_gray() {
     let Some(rom) = fixture() else { return };
     let mut session = RomSession::open(rom).unwrap();
     session.load_level(0x09).unwrap();
-    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    let scene = Arc::new(Scene::from_session(&session));
     let objects = session.list_objects(1).unwrap();
     let king = objects
         .iter()
@@ -744,7 +764,7 @@ fn invisible_walls_are_drawn_over_the_level() {
             .iter()
             .position(|l| l.kind == kind && !l.mild)
             .unwrap();
-        let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+        let scene = Arc::new(Scene::from_session(&session));
         let boxes = mesh.layers[layer].boxes.iter().map(|b| {
             let center = (Vec3::from(b.low) + Vec3::from(b.high)) / 2.0;
             (center, Vec3::new(0.7, 0.0, 0.7))
@@ -1065,7 +1085,7 @@ fn floor_effects_are_drawn_over_the_level() {
     let mut view = projector(&Camera::default(), &settings, size);
     let eye = Vec3::new(0.0, 6000.0, 100.0);
     view.view = glam::camera::rh::view::look_at_mat4(eye, target * 0.1, Vec3::Y);
-    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    let scene = Arc::new(Scene::from_session(&session));
     let selection = Selection::default();
     let mut frame = frame_for(Some(&session), scene, &selection, None, &settings, &view);
     let close_to = |image: &[u8], effect| {
@@ -1109,7 +1129,7 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
     floors.enabled = true;
     floors.update(&service, None);
     let session = service.session().unwrap();
-    let scene = Arc::new(Scene::from_level(session.level().unwrap()));
+    let scene = Arc::new(Scene::from_session(session));
     for (zoom, center, turn) in [
         (0.0, egui::Vec2::ZERO, egui::Vec2::ZERO),
         (1500.0, egui::Vec2::ZERO, egui::Vec2::ZERO),
@@ -1296,4 +1316,71 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
     assert!(h.shows("Steep jump") && h.shows(not_slippery));
     h.state.settings.render_collision_map = false;
     assert!(!h.shows(not_slippery));
+}
+
+#[test]
+fn objects_have_the_size_of_the_game_and_billboards_face_the_camera() {
+    let Some(rom) = fixture() else { return };
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(&rom));
+    h.state.apply(MenuAction::LoadLevel(0x09));
+    let settings = Settings::default();
+    let view = projector(&Camera::default(), &settings, Vec2::new(640.0, 480.0));
+    let backward = view.view.inverse().z_axis.truncate();
+    let transforms = |h: &mut Harness, id: ObjectRef| -> Vec<Mat4> {
+        let scene = h.state.viewport.scene(&h.state.service);
+        let session = h.state.service.session().unwrap();
+        let object = scene.object(session.object(id).unwrap().data()).unwrap();
+        let models: Vec<_> = object.parts.iter().map(|p| p.model).collect();
+        let position = session.object(id).unwrap().data().position;
+        let frame = frame_for(
+            Some(session),
+            scene.clone(),
+            &Selection::default(),
+            None,
+            &settings,
+            &view,
+        );
+        let draws = frame.draws.into_iter();
+        draws
+            .filter(|d| models.contains(&d.model))
+            .map(|d| d.transform)
+            .filter(|t| {
+                t.w_axis
+                    .truncate()
+                    .distance(Vec3::from(position.map(f32::from)))
+                    < 300.0
+            })
+            .collect()
+    };
+    let find = |h: &Harness, behavior: u32| {
+        let objects = h.state.service.session().unwrap().list_objects(1).unwrap();
+        let mut found = objects
+            .iter()
+            .filter(|e| e.object.data().behavior == behavior);
+        found.next().unwrap().id
+    };
+    let facing = |t: &Mat4| t.z_axis.truncate().normalize().dot(backward) > 0.999;
+
+    let coin = find(&h, 0x1300_3EAC);
+    assert!(transforms(&mut h, coin).iter().all(facing));
+
+    let goomba = find(&h, 0x1300_472C);
+    let scale = |h: &mut Harness, id| {
+        let of = transforms(h, id);
+        assert!(of.iter().any(facing) && !of.iter().all(facing));
+        of[0].x_axis.length()
+    };
+    assert!((scale(&mut h, goomba) - 1.5).abs() < 1e-3);
+
+    let session = h.state.service.session_mut().unwrap();
+    let small = *session.object(goomba).unwrap().data();
+    let changed = regular(1);
+    let mut object = session.object(changed).unwrap();
+    let huge = object.data_mut();
+    huge.model_id = small.model_id;
+    huge.behavior = small.behavior;
+    huge.behavior_params[1] = 1;
+    session.edit_object(changed, object).unwrap();
+    assert!((scale(&mut h, changed) - 3.5).abs() < 1e-3);
 }

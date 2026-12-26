@@ -2,15 +2,15 @@ use crate::viewer::surfaces::surface_color;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use quad64_sm64::{
-    AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, LoadedLevel, Mesh, ModelSource,
-    ModelTexture, TextureFilter, TextureWrap, Translucency,
+    AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, Mesh, ModelTexture, ObjectData,
+    ObjectModel, RomSession, TextureFilter, TextureWrap, Translucency,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BOX_MARGIN: f32 = 2.0;
 const LEAST_BOX_SIZE: f32 = 20.0;
-const DEFAULT_BOX: Bounds = Bounds {
+pub const DEFAULT_BOX: Bounds = Bounds {
     lower: Vec3::splat(-50.0),
     upper: Vec3::splat(50.0),
 };
@@ -88,8 +88,8 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    fn of_object(model: &Fast3DModel) -> Self {
-        let Some([low, high]) = model.visible_bounds().map(|c| c.map(Vec3::from)) else {
+    fn around(corners: Option<[[f32; 3]; 2]>) -> Self {
+        let Some([low, high]) = corners.map(|c| c.map(Vec3::from)) else {
             return DEFAULT_BOX;
         };
         let center = (low + high) / 2.0;
@@ -105,7 +105,39 @@ impl Bounds {
 pub struct SceneModel {
     pub meshes: Vec<SceneMesh>,
     pub outline: Option<SceneMesh>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ObjectKey {
+    pub model_id: u16,
+    pub behavior: u32,
+    pub parameter: u8,
+}
+
+impl From<&ObjectData> for ObjectKey {
+    fn from(data: &ObjectData) -> Self {
+        Self {
+            model_id: data.model_id,
+            behavior: data.behavior,
+            parameter: data.behavior_params[1],
+        }
+    }
+}
+
+/// `pivot` is set for a part that faces the camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScenePart {
+    pub model: usize,
+    pub pivot: Option<Vec3>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneObject {
+    pub parts: Vec<ScenePart>,
+    pub scale: f32,
+    pub faces_camera: bool,
     pub bounds: Bounds,
+    pub bounds_pivot: Option<Vec3>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,9 +150,8 @@ pub struct AreaModels {
 pub struct Scene {
     pub id: u64,
     pub models: Vec<SceneModel>,
-    pub objects: BTreeMap<u16, usize>,
+    pub objects: BTreeMap<ObjectKey, SceneObject>,
     pub areas: BTreeMap<u8, AreaModels>,
-    pub default_box: Bounds,
 }
 
 fn next_id() -> u64 {
@@ -244,11 +275,10 @@ impl SceneMesh {
 }
 
 impl SceneModel {
-    pub fn from_model(model: &Fast3DModel, bounds: Bounds) -> Self {
+    pub fn from_model(model: &Fast3DModel) -> Self {
         Self {
             meshes: model.meshes.iter().map(SceneMesh::from_mesh).collect(),
             outline: None,
-            bounds,
         }
     }
 
@@ -297,12 +327,7 @@ impl SceneModel {
                 .flat_map(|t| t.map(u32::from))
                 .collect(),
         );
-        let points = || map.vertices.iter().map(|v| Vec3::from(v.map(f32::from)));
         Self {
-            bounds: Bounds {
-                lower: points().fold(Vec3::ZERO, Vec3::min),
-                upper: points().fold(Vec3::ZERO, Vec3::max),
-            },
             meshes: vec![SceneMesh {
                 edges: edges(&triangles),
                 vertices,
@@ -318,46 +343,87 @@ impl SceneModel {
     }
 }
 
-impl Scene {
-    pub fn from_level(level: &LoadedLevel) -> Self {
-        let mut scene = Self {
-            id: next_id(),
-            models: Vec::new(),
-            objects: BTreeMap::new(),
-            areas: BTreeMap::new(),
-            default_box: DEFAULT_BOX,
+impl SceneObject {
+    fn unscaled(model: Option<ObjectModel>, models: &mut Vec<SceneModel>) -> Self {
+        let model = model.unwrap_or_default();
+        let mut add = |model: &Fast3DModel, pivot| {
+            models.push(SceneModel::from_model(model));
+            ScenePart {
+                model: models.len() - 1,
+                pivot,
+            }
         };
-        let mut visual = BTreeMap::new();
-        for model in &level.models {
-            let index = scene.models.len();
-            let bounds = match model.source {
-                ModelSource::Area(id) => {
-                    visual.insert(id, index);
-                    DEFAULT_BOX
-                }
-                ModelSource::GeoModel(id) | ModelSource::DisplayListModel(id) => {
-                    scene.objects.insert(id, index);
-                    Bounds::of_object(&model.model)
-                }
-            };
-            scene
-                .models
-                .push(SceneModel::from_model(&model.model, bounds));
+        let is_empty = model.body.meshes.is_empty();
+        let body = (!is_empty).then(|| add(&model.body, None));
+        let (corners, bounds_pivot) = match &model.billboards[..] {
+            [only] if is_empty => (only.model.visible_bounds(), Some(Vec3::from(only.pivot))),
+            _ => (model.visible_bounds(), None),
+        };
+        let billboards = model
+            .billboards
+            .iter()
+            .map(|b| add(&b.model, Some(Vec3::from(b.pivot))));
+        Self {
+            parts: body.into_iter().chain(billboards).collect(),
+            scale: 1.0,
+            faces_camera: false,
+            bounds: Bounds::around(corners),
+            bounds_pivot,
         }
+    }
+}
+
+impl Scene {
+    pub fn from_session(session: &RomSession) -> Self {
+        let mut scene = Self::empty();
+        let Ok(level) = session.level() else {
+            return scene;
+        };
         for area in &level.level.areas {
+            let visual = level.area_model(area.area_id).map(|visual| {
+                scene.models.push(SceneModel::from_model(&visual.model));
+                scene.models.len() - 1
+            });
             let collision = scene.models.len();
             scene
                 .models
                 .push(SceneModel::from_collision(&area.collision));
-            scene.areas.insert(
-                area.area_id,
-                AreaModels {
-                    visual: visual.get(&area.area_id).copied(),
-                    collision,
-                },
-            );
+            scene
+                .areas
+                .insert(area.area_id, AreaModels { visual, collision });
+        }
+        let mut posed = HashMap::new();
+        for data in Self::placed(session) {
+            let key = ObjectKey::from(&data);
+            if scene.objects.contains_key(&key) {
+                continue;
+            }
+            let look = session.object_look(&data);
+            let unscaled = posed.entry((key.model_id, look.pose)).or_insert_with(|| {
+                let model = level.object_model(key.model_id, look.pose);
+                SceneObject::unscaled(model, &mut scene.models)
+            });
+            let object = SceneObject {
+                scale: look.scale,
+                faces_camera: look.faces_camera,
+                ..unscaled.clone()
+            };
+            scene.objects.insert(key, object);
         }
         scene
+    }
+
+    fn placed(session: &RomSession) -> impl Iterator<Item = ObjectData> {
+        let areas = session.level().map(|l| l.area_ids()).unwrap_or_default();
+        areas
+            .into_iter()
+            .filter_map(|area| session.list_objects(area).ok())
+            .flatten()
+            .map(|entry| *entry.object.data())
+    }
+
+    pub fn has_all_objects(&self, session: &RomSession) -> bool {
+        Self::placed(session).all(|data| self.objects.contains_key(&ObjectKey::from(&data)))
     }
 
     pub fn empty() -> Self {
@@ -366,21 +432,11 @@ impl Scene {
             models: Vec::new(),
             objects: BTreeMap::new(),
             areas: BTreeMap::new(),
-            default_box: DEFAULT_BOX,
         }
     }
 
-    pub fn object_bounds(&self, model_id: u16) -> Bounds {
-        self.object_model(model_id)
-            .map_or(self.default_box, |(_, model)| model.bounds)
-    }
-
-    pub fn object_model(&self, model_id: u16) -> Option<(usize, &SceneModel)> {
-        if model_id == 0 {
-            return None;
-        }
-        let index = *self.objects.get(&model_id)?;
-        Some((index, self.models.get(index)?))
+    pub fn object(&self, data: &ObjectData) -> Option<&SceneObject> {
+        self.objects.get(&ObjectKey::from(data))
     }
 }
 

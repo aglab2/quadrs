@@ -34,7 +34,7 @@ fn open_every_level(rom: &Path) {
         opened += 1;
         let session = h.state.service.session().unwrap();
         let loaded = session.level().unwrap();
-        let scene = Scene::from_level(loaded);
+        let scene = Scene::from_session(session);
         for area in loaded.area_ids() {
             let visual = scene.areas[&area].visual.unwrap();
             let draws_nothing = loaded.area_model(area).unwrap().display_lists.is_empty();

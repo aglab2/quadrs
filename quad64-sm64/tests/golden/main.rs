@@ -11,6 +11,7 @@ mod floors;
 mod format;
 #[path = "../support/levels.rs"]
 mod levels;
+mod looks;
 mod models;
 mod placement;
 mod round_trips;
@@ -156,6 +157,7 @@ groups!(
     scripts::mio0,
     scripts::behaviors,
     scripts::data_files,
+    looks::looks,
     models::geo_layouts,
     models::models,
     textures::texture_codecs,

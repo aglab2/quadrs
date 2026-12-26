@@ -24,6 +24,7 @@ unique in its section. Levels, areas and models are in hex: `09:01:macro:007` is
 | `texture_codecs`, `texture_lists`, `textures`, `other_textures`, `skies`, `texture_edits` | `textures.rs` |
 | `dump_*`, `synthetic_dumps` | `dumps.rs` |
 | `object_encodings`, `bulk_edits`, `single_edits`, `variant*`, `fake_mio0_level`, `choices`, `collision`, `replacements` | `edits.rs` |
+| `object_looks`, `object_models` | `looks.rs` |
 | `invisible_walls` | `walls.rs` |
 | `floors` | `floors.rs` |
 | `coins` | `coins.rs` |

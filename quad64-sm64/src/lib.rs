@@ -20,8 +20,10 @@ pub mod invisible_walls;
 pub mod level;
 pub mod levelscript;
 mod listing;
+mod looks;
 pub mod materials;
 pub mod mutation;
+mod object_model;
 mod object_table;
 pub mod render_mode;
 pub mod rom;
@@ -93,10 +95,12 @@ pub use levelscript::{
     encode_commands, parse_level_script, parse_level_script_from, parse_level_script_visit,
     parse_level_script_with,
 };
+pub use looks::{ObjectLook, Pose};
 pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
     encode_macro_rotation, encode_special_rotation,
 };
+pub use object_model::{Billboard, ObjectModel};
 pub use object_table::{KnownObject, ObjectCategory};
 pub use render_mode::{AlphaMode, LayerModes, RenderMode};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
