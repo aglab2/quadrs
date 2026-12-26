@@ -40,6 +40,11 @@ const VANILLA_LEVELS: [&[u16]; 26] = [
     &[0x14],
     &[0x19],
 ];
+const OVERWORLD_NAMES: [(u16, &str); 3] = [
+    (0x06, "Overworld 1"),
+    (0x10, "Overworld 2"),
+    (0x1A, "Overworld 3"),
+];
 const VANILLA_NAMES: [&str; 24] = [
     "1 Bob-omb Battlefield",
     "2 Whomp's Fortress",
@@ -78,7 +83,11 @@ impl LevelInfo {
     pub fn title(&self) -> String {
         match (&self.name, self.course) {
             (Some(name), _) => name.clone(),
-            (None, Some(0)) => "No course".into(),
+            (None, Some(0)) => OVERWORLD_NAMES
+                .iter()
+                .find(|(id, _)| *id == self.level_id)
+                .map_or("No course", |(_, name)| name)
+                .into(),
             (None, Some(course)) => format!("Course {course}"),
             (None, None) => "Level".into(),
         }
@@ -283,6 +292,21 @@ mod tests {
         .map(|l| l.label());
         let want = ["1 Azure Abyss", "Course 26", "No course", "Level"];
         assert_eq!(labels, want.map(|title| format!("{title} (0x27)")));
+    }
+
+    #[test]
+    fn overworlds_are_named_unless_they_have_a_course() {
+        let title = |level_id, course| {
+            let info = LevelInfo {
+                level_id,
+                ..info(course, None)
+            };
+            info.title()
+        };
+        assert_eq!(title(0x06, Some(0)), "Overworld 1");
+        assert_eq!(title(0x10, Some(0)), "Overworld 2");
+        assert_eq!(title(0x1A, Some(0)), "Overworld 3");
+        assert_eq!(title(0x10, Some(26)), "Course 26");
     }
 
     #[test]

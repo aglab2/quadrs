@@ -61,7 +61,7 @@ when its ROM has not been built:
 Levels, their courses and their names are compared with `level_defines.h`, `course_defines.h` and `courses.h` of the
 same fork. MA2 is the one with its texts in segment 0x1B, PJ74 the one whose courses are not in the order of retail.
 In `cccsa.z64` the course table is in the code that the console itself loads. ROMs whose courses or names cannot be
-read get those of retail.
+read get those of retail. Levels 06, 10 and 1A have no course and are named Overworld 1, 2 and 3.
 
 | ROM | Billboards | Native calls in behaviors | Microcode | Macro / special presets |
 | --- | --- | --- | --- | --- |

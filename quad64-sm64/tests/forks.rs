@@ -1019,7 +1019,7 @@ fn courses_are_read_from_code_loaded_by_the_console() {
     assert_eq!(level(0x24), (Some(12), "12 Tall, Tall Mountain".into()));
     assert_eq!(level(0x22), (Some(18), "Bowser in the Sky".into()));
     assert_eq!(level(0x19), (Some(25), "Course 25".into()));
-    assert_eq!(level(0x06), (Some(0), "No course".into()));
+    assert_eq!(level(0x06), (Some(0), "Overworld 1".into()));
 }
 
 #[test]
