@@ -8,7 +8,8 @@ use crate::descriptions::{
 };
 use crate::dialect::Dialect;
 use crate::fast3d::{
-    DisplayList, Fast3DCommandKind, LevelModel, Microcode, ModelSource, parse_level_models,
+    BuiltModel, DisplayList, Fast3DCommandKind, LevelModel, Microcode, ModelSource,
+    parse_script_models,
 };
 use crate::floor_effect::FloorRules;
 use crate::geolayout::{GeoLayout, GeoSource};
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::{self, Write as _};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod textures;
@@ -517,7 +519,8 @@ impl ScriptDump {
 pub struct LoadedLevel {
     pub level: Level,
     pub warps: Vec<AreaWarps>,
-    pub models: Vec<LevelModel>,
+    pub models: Vec<Arc<LevelModel>>,
+    built: Vec<BuiltModel>,
     pub banks: SegmentBanks,
     pub revision: u64,
 }
@@ -603,7 +606,8 @@ impl LoadedLevel {
     }
 
     pub fn model(&self, source: GeoSource) -> Option<&LevelModel> {
-        self.models.iter().rev().find(|m| match (source, m.source) {
+        let mut models = self.models.iter().map(|m| &**m).rev();
+        models.find(|m| match (source, m.source) {
             (GeoSource::Area(a), ModelSource::Area(b)) => a == b,
             (GeoSource::Model(a), ModelSource::GeoModel(b) | ModelSource::DisplayListModel(b)) => {
                 a == b
@@ -886,16 +890,18 @@ impl RomSession {
     pub(crate) fn parse_level(&self, level_id: u16) -> ServiceResult<LoadedLevel> {
         let rom = self.buffer.data();
         let tables = self.base_banks.preset_tables(self.region);
-        let mut banks = self.base_banks.clone();
-        let level = parse_level_from(rom, tables, &mut banks, level_id)?;
+        let mut loaded = self.base_banks.clone();
+        let level = parse_level_from(rom, tables, &mut loaded, level_id)?;
         let warps = warps_from_script(&level.script)?;
         let mut banks = self.base_banks.clone();
         banks.clear_level();
-        let models = parse_level_models(rom, &mut banks, level_id)?;
+        let known = self.level.as_ref().map_or(&[][..], |l| &l.built);
+        let built = parse_script_models(rom, &mut banks, &level.script, &loaded, known)?;
         Ok(LoadedLevel {
             level,
             warps,
-            models,
+            models: built.iter().map(|b| b.model.clone()).collect(),
+            built,
             banks,
             revision: next_revision(),
         })

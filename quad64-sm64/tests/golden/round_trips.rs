@@ -177,7 +177,7 @@ fn session_views_match_the_parsers() -> Result<(), Failure> {
                 ModelSource::Area(a) => GeoSource::Area(a),
                 ModelSource::GeoModel(m) | ModelSource::DisplayListModel(m) => GeoSource::Model(m),
             };
-            if !level.model(source).is_some_and(|m| std::ptr::eq(m, lm)) {
+            if !level.model(source).is_some_and(|m| std::ptr::eq(m, &**lm)) {
                 continue;
             }
             for (i, d) in lm.display_lists.iter().enumerate() {

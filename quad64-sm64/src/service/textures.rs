@@ -9,6 +9,7 @@ use crate::texture::{TextureFormat, decode_texture, encode_texture};
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 const OTHER_TEXTURES_NA_JSON: &str = include_str!("../../data/OtherTextures_NA.json");
 pub const SKYBOX_ADDRESS: u32 = 0x0A00_0000;
@@ -423,7 +424,9 @@ impl RomSession {
         if let Some(level) = &mut self.level {
             let mut banks = self.base_banks.clone();
             banks.clear_level();
-            level.models = parse_level_models(rom, &mut banks, level.level.level_id)?;
+            let models = parse_level_models(rom, &mut banks, level.level.level_id)?;
+            level.models = models.into_iter().map(Arc::new).collect();
+            level.built.clear();
             level.banks = banks;
             level.revision = next_revision();
         }
@@ -687,7 +690,7 @@ impl RomSession {
             .iter()
             .filter_map(|l| self.parse_level(l.level_id).ok())
             .flat_map(|l| l.models)
-            .filter_map(|m| m.geo_layout)
+            .filter_map(|m| m.geo_layout.clone())
             .flat_map(|g| {
                 let backgrounds = g.flatten().into_iter().map(|n| n.command.kind.clone());
                 backgrounds.collect::<Vec<_>>()

@@ -12,9 +12,11 @@ use crate::level::PresetTables;
 use crate::materials::MaterialTables;
 use crate::render_mode::LayerModes;
 use crate::rom::{RomDescriptor, RomRegion};
+use crate::unpacked::UnpackedBlocks;
 use quad64_core::{Quad64CoreError, Result};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SEG02_DEFAULT_LOCATION: (u32, u32) = (0x108A40, 0x114750);
 pub const MIO0_MAGIC: [u8; 4] = *b"MIO0";
@@ -29,6 +31,25 @@ pub struct SegmentBank {
     pub is_compressed: bool,
     pub data: Arc<Vec<u8>>,
 }
+
+impl SegmentBank {
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
+            && (self.rom_start, self.is_compressed) == (other.rom_start, other.is_compressed)
+    }
+}
+
+/// The segments that were asked for, present or not.
+#[derive(Debug, Clone, Default)]
+struct Reads(Option<Arc<[AtomicU64; 4]>>);
+
+impl PartialEq for Reads {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Reads {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Segment02Info {
@@ -46,6 +67,8 @@ pub struct SegmentBanks {
     level_context: LevelContext,
     layer_modes: Arc<LayerModes>,
     ram: Arc<Vec<(u32, u32)>>,
+    unpacked: UnpackedBlocks,
+    reads: Reads,
     global: BTreeMap<u8, SegmentBank>,
     per_area: BTreeMap<u8, BTreeMap<u8, SegmentBank>>,
 }
@@ -184,6 +207,27 @@ impl SegmentBanks {
         self.level_context = context;
     }
 
+    pub(crate) fn level_context(&self) -> &LevelContext {
+        &self.level_context
+    }
+
+    /// A copy that notes the segments read from it.
+    pub(crate) fn tracked(&self) -> Self {
+        Self {
+            reads: Reads(Some(Arc::default())),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn segments_read(&self) -> impl Iterator<Item = u8> {
+        (0..=u8::MAX).filter(|segment| {
+            self.reads.0.as_ref().is_some_and(|reads| {
+                let of_part = reads[usize::from(segment / 64)].load(Ordering::Relaxed);
+                of_part >> (segment % 64) & 1 != 0
+            })
+        })
+    }
+
     pub(crate) fn level_batches(&self) -> Option<u32> {
         self.level_context.batches
     }
@@ -317,7 +361,7 @@ impl SegmentBanks {
             SegmentBank {
                 rom_start: start,
                 is_compressed: false,
-                data: Arc::new(data.to_vec()),
+                data: self.unpacked.stored((start, end), data),
             },
             area,
         );
@@ -336,11 +380,17 @@ impl SegmentBanks {
             }
             match headerless {
                 Some(Headerless::Deflate) => {
-                    if let Some((data, _)) = inflate_headerless(&rom[from..to]) {
+                    let block = &rom[from..to];
+                    let unpacked = self.unpacked.get((start, end), block).or_else(|| {
+                        let data = Arc::new(inflate_headerless(block)?.0);
+                        self.unpacked.keep((start, end), block, data.clone());
+                        Some(data)
+                    });
+                    if let Some(data) = unpacked {
                         let bank = SegmentBank {
                             rom_start: 0,
                             is_compressed: true,
-                            data: Arc::new(data),
+                            data,
                         };
                         self.insert(segment, bank, None);
                         return Ok(());
@@ -354,7 +404,14 @@ impl SegmentBanks {
             return self.dialect().unknown_compression(segment, start);
         };
         let block = &rom[from..to];
-        let data = Arc::new(compressor.decode(block)?);
+        let data = match self.unpacked.get((start, end), block) {
+            Some(data) => data,
+            None => {
+                let data = Arc::new(compressor.decode(block)?);
+                self.unpacked.keep((start, end), block, data.clone());
+                data
+            }
+        };
         let stored = compressor.stored_payload(block);
         self.insert(
             segment,
@@ -383,6 +440,9 @@ impl SegmentBanks {
     }
 
     pub fn bank(&self, segment: u8, area: Option<u8>) -> Option<&SegmentBank> {
+        if let Some(reads) = &self.reads.0 {
+            reads[usize::from(segment / 64)].fetch_or(1 << (segment % 64), Ordering::Relaxed);
+        }
         area.and_then(|a| self.per_area.get(&a))
             .and_then(|m| m.get(&segment))
             .or_else(|| self.global.get(&segment))

@@ -35,6 +35,7 @@ mod text;
 pub mod texture;
 mod tmem;
 pub mod transform;
+mod unpacked;
 mod visible;
 pub mod warps;
 

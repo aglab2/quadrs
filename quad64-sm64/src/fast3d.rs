@@ -1,11 +1,12 @@
 use crate::combiner::{CombinedMaterial, CombinerInput, CombinerState};
 use crate::geolayout::{GeoDisplayList, GeoLayout, LevelContext, parse_geo_layout_partial};
-use crate::levelscript::{CommandKind, LevelScriptNode, parse_level_script_with};
-use crate::segments::{SegmentBanks, split_segmented};
+use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
+use crate::segments::{SegmentBank, SegmentBanks, split_segmented};
 use crate::texture::{TextureFormat, format_to_string};
 use crate::tmem::{Image, TextureKey, Tile, Tmem};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ const SNAKE_LEFT: u8 = 1;
 const SNAKE_LAST: u8 = 0x80;
 const FAST3D_LIGHT_1: u8 = 0x86;
 const TILES: usize = 8;
+const VERTEX_SIZE: usize = 0x10;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Microcode {
@@ -1199,6 +1201,8 @@ pub struct Fast3DState {
     material: TempMaterial,
     vertices: [RawVertex; F3DEX3_VERTEX_LIMIT],
     snake: [u8; 3],
+    loaded: u64,
+    uses_previous_vertices: bool,
 }
 
 impl Default for Fast3DState {
@@ -1207,6 +1211,8 @@ impl Default for Fast3DState {
             material: TempMaterial::default(),
             vertices: [RawVertex::default(); F3DEX3_VERTEX_LIMIT],
             snake: [0; 3],
+            loaded: 0,
+            uses_previous_vertices: false,
         }
     }
 }
@@ -1222,7 +1228,17 @@ impl Fast3DState {
             ..Self::default()
         }
     }
+
+    fn keep_vertices_of(&mut self, later: &Self) {
+        for (i, vertex) in later.vertices.iter().enumerate() {
+            if later.loaded >> i & 1 != 0 {
+                self.vertices[i] = *vertex;
+            }
+        }
+    }
 }
+
+const _: () = assert!(F3DEX3_VERTEX_LIMIT <= u64::BITS as usize);
 
 #[derive(Debug, Clone, Default)]
 struct TempMesh {
@@ -1246,6 +1262,7 @@ pub struct ModelBuilder {
     textures: Vec<ModelTexture>,
     meshes: Vec<TempMesh>,
     fog: Option<Fog>,
+    combined: Option<(CombinerState, Option<CombinedMaterial>)>,
 }
 
 impl Default for ModelBuilder {
@@ -1261,19 +1278,13 @@ impl Default for ModelBuilder {
             textures: Vec::new(),
             meshes: Vec::new(),
             fog: None,
+            combined: None,
         }
     }
 }
 
 fn invalid(msg: String) -> Quad64CoreError {
     Quad64CoreError::InvalidData(msg)
-}
-
-fn sub_array_safe(data: &[u8], off: usize, size: usize) -> Vec<u8> {
-    if data.len() <= off {
-        return vec![0; size];
-    }
-    data[off..data.len().min(off + size)].to_vec()
 }
 
 fn light_color(color: u32) -> [f32; 4] {
@@ -1581,23 +1592,24 @@ impl ModelBuilder {
         Ok(())
     }
 
-    fn triangle(&mut self, st: &Fast3DState, idx: [usize; 3], limit: usize) -> Result<()> {
+    fn triangle(&mut self, st: &mut Fast3DState, idx: [usize; 3], limit: usize) -> Result<()> {
         self.triangle_count += 1;
         let mut verts = [RawVertex::default(); 3];
         for (slot, i) in verts.iter_mut().zip(idx) {
             *slot = *st.vertices[..limit]
                 .get(i)
                 .ok_or_else(|| invalid(format!("triangle vertex index {i} out of range")))?;
+            st.uses_previous_vertices |= st.loaded >> i & 1 == 0;
         }
         let m = &st.material;
+        let (uv_scale, uv_offset) = (m.tile().coordinate_scale(), m.tile().coordinate_offset());
         let is_combined = self
             .current_material
             .is_some_and(|i| self.meshes[i].key.combined.is_some());
         for v in verts {
             let pos = [v.x as f32, v.y as f32, v.z as f32];
-            let uv = m
-                .tile()
-                .coordinates([v.u as f32 * m.tex_scale[0], v.v as f32 * m.tex_scale[1]]);
+            let uv = [v.u, v.v];
+            let uv = [0, 1].map(|i| uv[i] as f32 * m.tex_scale[i] * uv_scale[i] - uv_offset[i]);
             let [r, g, b, _] = if m.geometry_mode & G_LIGHTING != 0 {
                 light_color(m.color)
             } else {
@@ -1652,11 +1664,22 @@ impl ModelBuilder {
         i
     }
 
+    fn material_of(&mut self, combiner: &CombinerState) -> Option<CombinedMaterial> {
+        match &self.combined {
+            Some((known, material)) if known == combiner => *material,
+            _ => {
+                let material = combiner.material();
+                self.combined = Some((*combiner, material));
+                material
+            }
+        }
+    }
+
     fn select_mesh(&mut self, m: &TempMaterial) {
         let current = self
             .current_material
             .and_then(|i| self.meshes[i].key.combined);
-        if !self.processing_texture && m.combiner.material() == current {
+        if !self.processing_texture && self.material_of(&m.combiner) == current {
             return;
         }
         self.processing_texture = false;
@@ -1719,7 +1742,7 @@ impl ModelBuilder {
     pub fn build(self) -> Fast3DModel {
         let meshes = self
             .textures
-            .into_iter()
+            .into_par_iter()
             .zip(self.meshes)
             .map(|(texture, temp)| build_mesh(texture, temp))
             .collect();
@@ -1752,29 +1775,37 @@ fn load_vertices(
     let data = banks
         .data(seg, area)
         .ok_or(Quad64CoreError::UnmappedSegment { segment: seg })?;
-    let v = sub_array_safe(data, off as usize, amount * 0x10);
-    let byte = |i: usize| {
-        v.get(i)
-            .copied()
-            .ok_or(Quad64CoreError::OutOfBounds { offset: i, len: 1 })
-    };
-    let half =
-        |hi: usize, lo: usize| -> Result<i16> { Ok(i16::from_be_bytes([byte(hi)?, byte(lo)?])) };
+    let stored = data.get(off as usize..).unwrap_or_default();
+    let is_mapped = !stored.is_empty();
     for i in 0..amount {
+        let slot = first + i;
         let vert = st.vertices[..limit]
-            .get_mut(first + i)
+            .get_mut(slot)
             .ok_or_else(|| invalid(format!("F3D_VTX loads {amount} vertices (max {limit})")))?;
-        let b = i * 0x10;
-        vert.x = half(b, b + 1)?;
-        vert.y = half(b + 2, b + 3)?;
-        vert.z = half(b + 4, b + 5)?;
-        vert.f = half(b + 9, b + 7)?;
-        vert.u = half(b + 8, b + 9)?;
-        vert.v = half(b + 10, b + 11)?;
-        vert.r = byte(b + 12)?;
-        vert.g = byte(b + 13)?;
-        vert.b = byte(b + 14)?;
-        vert.a = byte(b + 15)?;
+        let bytes = match stored.get(i * VERTEX_SIZE..).and_then(|v| v.first_chunk()) {
+            Some(bytes) => *bytes,
+            None if !is_mapped => [0; VERTEX_SIZE],
+            None => {
+                return Err(Quad64CoreError::OutOfBounds {
+                    offset: stored.len(),
+                    len: 1,
+                });
+            }
+        };
+        let half = |at: usize| i16::from_be_bytes([bytes[at], bytes[at + 1]]);
+        *vert = RawVertex {
+            x: half(0),
+            y: half(2),
+            z: half(4),
+            f: i16::from_be_bytes([bytes[9], bytes[7]]),
+            u: half(8),
+            v: half(10),
+            r: bytes[12],
+            g: bytes[13],
+            b: bytes[14],
+            a: bytes[15],
+        };
+        st.loaded |= 1 << slot;
     }
     Ok(())
 }
@@ -1782,7 +1813,7 @@ fn load_vertices(
 fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
     let sx = texture.width as f32 * UV_UNITS_PER_TEXEL;
     let sy = texture.height as f32 * UV_UNITS_PER_TEXEL;
-    let mut seen: HashMap<[u32; 9], u32> = HashMap::new();
+    let mut seen: HashMap<[u32; 9], u32> = HashMap::with_capacity(temp.positions.len() / 2);
     let mut mesh = Mesh {
         texture,
         second_texture: temp.second_texture,
@@ -1790,7 +1821,7 @@ fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
         positions: Vec::new(),
         tex_coords: Vec::new(),
         colors: Vec::new(),
-        indices: Vec::new(),
+        indices: Vec::with_capacity(temp.positions.len()),
         triangle_layers: temp.layers,
     };
     for ((p, uv), c) in temp.positions.iter().zip(&temp.uvs).zip(&temp.colors) {
@@ -1922,23 +1953,156 @@ pub fn parse_level_models(
     let mut scratch = banks.clone();
     let (segment, offset) = split_segmented(banks.script_entry());
     let script = parse_level_script_with(rom, &mut scratch, level_id, segment, offset)?;
-    banks.set_level_context(LevelContext::find(&scratch, &script));
+    let built = parse_script_models(rom, banks, &script, &scratch, &[])?;
+    let owned = |b: BuiltModel| Arc::try_unwrap(b.model).unwrap_or_else(|m| (*m).clone());
+    Ok(built.into_iter().map(owned).collect())
+}
+
+/// A model with all it was built from, to use it again in the next level.
+#[derive(Debug, Clone)]
+pub(crate) struct BuiltModel {
+    pub model: Arc<LevelModel>,
+    layer: u8,
+    context: LevelContext,
+    reads: Vec<(u8, [Option<SegmentBank>; 2])>,
+    state: Box<Fast3DState>,
+}
+
+/// `loaded` are the banks after the whole script.
+pub(crate) fn parse_script_models(
+    rom: &[u8],
+    banks: &mut SegmentBanks,
+    script: &LevelScript,
+    loaded: &SegmentBanks,
+    known: &[BuiltModel],
+) -> Result<Vec<BuiltModel>> {
+    banks.set_level_context(LevelContext::find(loaded, script));
     let mut replay = Replay {
         rom,
         banks,
-        state: Fast3DState::new(),
-        out: Vec::new(),
+        snapshot: None,
+        requests: Vec::new(),
     };
     let data = replay.banks.data(0x15, None).cloned();
-    replay.frame(&script.nodes, data)?;
-    Ok(replay.out)
+    let replayed = replay.frame(&script.nodes, data);
+    let requests = replay.requests;
+    let built: Vec<_> = requests
+        .par_iter()
+        .with_max_len(1)
+        .map(|request| {
+            let reusable = known.iter().find(|built| request.gives(built));
+            reusable.map_or_else(
+                || request.build(Fast3DState::new()),
+                |built| Ok(built.clone()),
+            )
+        })
+        .collect();
+    let mut previous = Fast3DState::new();
+    let mut models = Vec::with_capacity(built.len());
+    for (request, built) in requests.iter().zip(built) {
+        let mut built = built?;
+        if built.state.uses_previous_vertices {
+            built.model = request.build(previous.clone())?.model;
+        }
+        previous.keep_vertices_of(&built.state);
+        models.push(built);
+    }
+    replayed?;
+    Ok(models)
+}
+
+struct ModelRequest {
+    banks: Arc<SegmentBanks>,
+    source: ModelSource,
+    entry: u32,
+    layer: u8,
+    area: Option<u8>,
+}
+
+impl ModelRequest {
+    fn build(&self, mut state: Fast3DState) -> Result<BuiltModel> {
+        let banks = self.banks.tracked();
+        let model = self.build_from(&banks, &mut state)?;
+        Ok(BuiltModel {
+            model: Arc::new(model),
+            layer: self.layer,
+            context: banks.level_context().clone(),
+            reads: banks
+                .segments_read()
+                .map(|segment| (segment, self.banks_of(segment).map(|b| b.cloned())))
+                .collect(),
+            state: Box::new(state),
+        })
+    }
+
+    fn banks_of(&self, segment: u8) -> [Option<&SegmentBank>; 2] {
+        [self.area, None].map(|area| self.banks.bank(segment, area))
+    }
+
+    fn gives(&self, built: &BuiltModel) -> bool {
+        let model = &built.model;
+        let is_same = |(now, then): (Option<&SegmentBank>, &Option<SegmentBank>)| match (now, then)
+        {
+            (Some(now), Some(then)) => now.is_same(then),
+            (None, None) => true,
+            _ => false,
+        };
+        (model.source, model.entry, model.area) == (self.source, self.entry, self.area)
+            && built.layer == self.layer
+            && !built.state.uses_previous_vertices
+            && built.context == *self.banks.level_context()
+            && built.reads.iter().all(|(segment, then)| {
+                let now = self.banks_of(*segment);
+                now.into_iter().zip(then).all(is_same)
+            })
+    }
+
+    fn build_from(&self, banks: &SegmentBanks, state: &mut Fast3DState) -> Result<LevelModel> {
+        let mut out = LevelModel {
+            source: self.source,
+            entry: self.entry,
+            area: self.area,
+            geo_layout: None,
+            display_lists: Vec::new(),
+            model: Fast3DModel::default(),
+            error: None,
+        };
+        let is_area = matches!(self.source, ModelSource::Area(_));
+        let (segment, _) = split_segmented(self.entry);
+        if !is_area && banks.data(segment, self.area).is_none() {
+            return Ok(out);
+        }
+        if let ModelSource::DisplayListModel(_) = self.source {
+            let (model, list, error) =
+                build_display_list_model(banks, state, self.entry, self.layer, self.area);
+            if let Some(e) = error {
+                return Err(e);
+            }
+            out.model = model;
+            out.display_lists.push(list);
+            return Ok(out);
+        }
+        let (layout, geo_error) = parse_geo_layout_partial(banks, self.entry, self.area);
+        if is_area && let Some(e) = geo_error {
+            return Err(e);
+        }
+        let (model, lists, list_error) = build_geo_model(banks, state, &layout);
+        if is_area && let Some(e) = list_error {
+            return Err(e);
+        }
+        out.model = model;
+        out.display_lists = lists;
+        out.error = list_error.or(geo_error).map(|e| e.to_string());
+        out.geo_layout = Some(layout);
+        Ok(out)
+    }
 }
 
 struct Replay<'a> {
     rom: &'a [u8],
     banks: &'a mut SegmentBanks,
-    state: Fast3DState,
-    out: Vec<LevelModel>,
+    snapshot: Option<Arc<SegmentBanks>>,
+    requests: Vec<ModelRequest>,
 }
 
 fn read_u32(data: &[u8], o: usize) -> Option<u32> {
@@ -1947,6 +2111,25 @@ fn read_u32(data: &[u8], o: usize) -> Option<u32> {
 }
 
 impl Replay<'_> {
+    fn load_raw(&mut self, segment: u8, start: u32, end: u32, area: Option<u8>) -> Result<()> {
+        self.snapshot = None;
+        self.banks.load_raw(self.rom, segment, start, end, area)
+    }
+
+    fn request(&mut self, source: ModelSource, entry: u32, layer: u8, area: Option<u8>) {
+        let banks = self
+            .snapshot
+            .get_or_insert_with(|| Arc::new(self.banks.clone()))
+            .clone();
+        self.requests.push(ModelRequest {
+            banks,
+            source,
+            entry,
+            layer,
+            area,
+        });
+    }
+
     fn frame(&mut self, nodes: &[LevelScriptNode], data: Option<Arc<Vec<u8>>>) -> Result<()> {
         let mut area: Option<u8> = None;
         for node in nodes {
@@ -1954,15 +2137,10 @@ impl Replay<'_> {
                 CommandKind::Execute { load, .. }
                 | CommandKind::ExitAndExecute { load, .. }
                 | CommandKind::LoadRaw(load) => {
-                    self.banks.load_raw(
-                        self.rom,
-                        load.segment,
-                        load.rom_start,
-                        load.rom_end,
-                        None,
-                    )?;
+                    self.load_raw(load.segment, load.rom_start, load.rom_end, None)?;
                 }
                 CommandKind::LoadMio0(load) | CommandKind::LoadMio0Texture(load) => {
+                    self.snapshot = None;
                     self.banks.load_compressed(
                         self.rom,
                         load.segment,
@@ -1978,78 +2156,20 @@ impl Replay<'_> {
                     if let Some(d) = &data {
                         self.set_area_bank_0e(*id, d)?;
                     }
-                    let (layout, err) = parse_geo_layout_partial(self.banks, *geo_layout, area);
-                    if let Some(e) = err {
-                        return Err(e);
-                    }
-                    let (model, display_lists, err) =
-                        build_geo_model(self.banks, &mut self.state, &layout);
-                    if let Some(e) = err {
-                        return Err(e);
-                    }
-                    self.out.push(LevelModel {
-                        source: ModelSource::Area(*id),
-                        entry: *geo_layout,
-                        area,
-                        geo_layout: Some(layout),
-                        display_lists,
-                        model,
-                        error: None,
-                    });
+                    self.request(ModelSource::Area(*id), *geo_layout, DEFAULT_LAYER, area);
                 }
                 CommandKind::EndArea => area = None,
                 CommandKind::LoadModelFromDl {
                     model,
                     display_list,
                 } => {
-                    let (seg, _) = split_segmented(*display_list);
-                    let mut entry = LevelModel {
-                        source: ModelSource::DisplayListModel(self.banks.model_id(*model)),
-                        entry: *display_list,
-                        area,
-                        geo_layout: None,
-                        display_lists: Vec::new(),
-                        model: Fast3DModel::default(),
-                        error: None,
-                    };
-                    if self.banks.data(seg, area).is_some() {
-                        let (m, dl, err) = build_display_list_model(
-                            self.banks,
-                            &mut self.state,
-                            *display_list,
-                            node.command.model_layer().unwrap_or(DEFAULT_LAYER),
-                            area,
-                        );
-                        if let Some(e) = err {
-                            return Err(e);
-                        }
-                        entry.model = m;
-                        entry.display_lists.push(dl);
-                    }
-                    self.out.push(entry);
+                    let source = ModelSource::DisplayListModel(self.banks.model_id(*model));
+                    let layer = node.command.model_layer().unwrap_or(DEFAULT_LAYER);
+                    self.request(source, *display_list, layer, area);
                 }
                 CommandKind::LoadModelFromGeo { model, geo_layout } => {
-                    let (seg, _) = split_segmented(*geo_layout);
-                    let mut entry = LevelModel {
-                        source: ModelSource::GeoModel(self.banks.model_id(*model)),
-                        entry: *geo_layout,
-                        area,
-                        geo_layout: None,
-                        display_lists: Vec::new(),
-                        model: Fast3DModel::default(),
-                        error: None,
-                    };
-                    if self.banks.data(seg, area).is_some() {
-                        let (layout, geo_err) =
-                            parse_geo_layout_partial(self.banks, *geo_layout, area);
-                        let (m, dls, f3d_err) =
-                            build_geo_model(self.banks, &mut self.state, &layout);
-                        entry.model = m;
-                        entry.display_lists = dls;
-                        entry.error = f3d_err.or(geo_err).map(|e| e.to_string());
-                        entry.geo_layout = Some(layout);
-                    }
-                    self.out.push(entry);
+                    let source = ModelSource::GeoModel(self.banks.model_id(*model));
+                    self.request(source, *geo_layout, DEFAULT_LAYER, area);
                 }
                 _ => {}
             }
@@ -2070,7 +2190,7 @@ impl Replay<'_> {
         let (Some(start), Some(end)) = (read_u32(data, off), read_u32(data, off + 4)) else {
             return Ok(());
         };
-        self.banks.load_raw(self.rom, 0x0E, start, end, Some(area))
+        self.load_raw(0x0E, start, end, Some(area))
     }
 }
 

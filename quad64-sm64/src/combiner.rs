@@ -224,7 +224,7 @@ pub struct CombinedMaterial {
     pub translucency: Option<Translucency>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CombinerState {
     pub mux: Option<u64>,
     pub environment: [u8; 4],

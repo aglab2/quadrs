@@ -1,5 +1,5 @@
 use crate::viewer::floors::FloorMesh;
-use crate::viewer::scene::{Scene, SceneMesh, SceneTexture, Vertex};
+use crate::viewer::scene::{Scene, SceneMaterial, SceneMesh, SceneTexture, Vertex};
 use crate::viewer::walls::{ShownWalls, StripVertex, WallBox};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -8,7 +8,8 @@ use eframe::{egui, wgpu};
 use glam::{Mat4, Vec4};
 use quad64_sm64::{CulledFace, TextureFilter, TextureWrap, Translucency};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
 pub const CORNFLOWER_BLUE: [f64; 3] = [100.0 / 255.0, 149.0 / 255.0, 237.0 / 255.0];
 pub const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -68,19 +69,39 @@ pub struct Frame {
     pub cull_back_faces: bool,
 }
 
+type GpuTextures = HashMap<SceneTexture, wgpu::TextureView>;
+
+static BLANK_TEXTURE: LazyLock<SceneTexture> = LazyLock::new(|| SceneTexture {
+    width: 1,
+    height: 1,
+    rgba: vec![0xFF; 4],
+    wrap: [TextureWrap::Repeat; 2],
+    filter: TextureFilter::Linear,
+});
+
+struct MeshPlace {
+    base_vertex: i32,
+    triangles: Range<u32>,
+    edges: Range<u32>,
+    material: u64,
+}
+
 struct GpuMesh {
-    vertices: wgpu::Buffer,
-    triangles: wgpu::Buffer,
-    triangle_indices: u32,
-    edges: wgpu::Buffer,
-    edge_indices: u32,
+    place: MeshPlace,
     material: wgpu::BindGroup,
     translucency: Option<Translucency>,
 }
 
 struct GpuModel {
     meshes: Vec<GpuMesh>,
-    outline: Option<GpuMesh>,
+    outline: Option<MeshPlace>,
+}
+
+struct GpuScene {
+    id: u64,
+    models: Vec<GpuModel>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
 }
 
 struct Target {
@@ -139,7 +160,8 @@ pub struct Renderer {
     camera_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
     samplers: HashMap<([TextureWrap; 2], TextureFilter), wgpu::Sampler>,
-    scene: Option<(u64, Vec<GpuModel>)>,
+    textures: GpuTextures,
+    scene: Option<GpuScene>,
     walls: Option<(u64, Vec<GpuWalls>)>,
     floors: Option<(u64, Vec<(wgpu::Buffer, u32)>)>,
     target: Option<Target>,
@@ -158,6 +180,33 @@ fn filter_mode(filter: TextureFilter) -> wgpu::FilterMode {
         TextureFilter::Point => wgpu::FilterMode::Nearest,
         TextureFilter::Linear => wgpu::FilterMode::Linear,
     }
+}
+
+fn upload_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &SceneTexture,
+) -> wgpu::TextureView {
+    let gpu = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("viewer surface"),
+            size: wgpu::Extent3d {
+                width: texture.width,
+                height: texture.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &texture.rgba,
+    );
+    gpu.create_view(&Default::default())
 }
 
 fn wall_buffers<T: Pod>(device: &wgpu::Device, items: &[T]) -> Vec<(wgpu::Buffer, u32)> {
@@ -510,6 +559,7 @@ impl Renderer {
             camera_group,
             texture_layout,
             samplers: HashMap::new(),
+            textures: GpuTextures::default(),
             scene: None,
             walls: None,
             floors: None,
@@ -521,35 +571,25 @@ impl Renderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        known: &mut GpuTextures,
         texture: Option<&SceneTexture>,
     ) -> (wgpu::TextureView, wgpu::Sampler) {
         let limit = device.limits().max_texture_dimension_2d;
-        let texture = texture.filter(|t| t.width <= limit && t.height <= limit);
-        let (width, height, rgba) =
-            texture.map_or((1, 1, &[0xFF; 4][..]), |t| (t.width, t.height, &t.rgba[..]));
-        let (wrap, filter) = texture
-            .map_or(([TextureWrap::Repeat; 2], TextureFilter::Linear), |t| {
-                (t.wrap, t.filter)
-            });
-        let gpu = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("viewer surface"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+        let texture = texture
+            .filter(|t| t.width <= limit && t.height <= limit)
+            .unwrap_or(&BLANK_TEXTURE);
+        let (wrap, filter) = (texture.wrap, texture.filter);
+        let view = match self.textures.get(texture) {
+            Some(view) => view.clone(),
+            None => match known.remove_entry(texture) {
+                Some((texture, view)) => self.textures.entry(texture).or_insert(view).clone(),
+                None => {
+                    let view = upload_texture(device, queue, texture);
+                    self.textures.insert(texture.clone(), view.clone());
+                    view
+                }
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            rgba,
-        );
+        };
         let sampler = self.samplers.entry((wrap, filter)).or_insert_with(|| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("viewer surface"),
@@ -560,31 +600,28 @@ impl Renderer {
                 ..Default::default()
             })
         });
-        (gpu.create_view(&Default::default()), sampler.clone())
+        (view, sampler.clone())
     }
 
     fn material(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        known: &mut GpuTextures,
         mesh: &SceneMesh,
+        uniform: wgpu::BufferBinding,
     ) -> wgpu::BindGroup {
-        let first = self.texture(device, queue, mesh.texture.as_ref());
+        let first = self.texture(device, queue, known, mesh.texture.as_ref());
         let second = match &mesh.second_texture {
-            Some(texture) => self.texture(device, queue, Some(texture)),
+            Some(texture) => self.texture(device, queue, known, Some(texture)),
             None => first.clone(),
         };
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("viewer material"),
-            contents: bytemuck::bytes_of(&mesh.material),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
         let resources = [
             wgpu::BindingResource::TextureView(&first.0),
             wgpu::BindingResource::Sampler(&first.1),
             wgpu::BindingResource::TextureView(&second.0),
             wgpu::BindingResource::Sampler(&second.1),
-            uniform.as_entire_binding(),
+            wgpu::BindingResource::Buffer(uniform),
         ];
         let entries: Vec<_> = (0..)
             .zip(resources)
@@ -597,52 +634,91 @@ impl Renderer {
         })
     }
 
-    fn mesh(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &SceneMesh) -> GpuMesh {
-        let buffer = |contents: &[u8], usage| {
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) {
+        if self.scene.as_ref().is_some_and(|s| s.id == scene.id) {
+            return;
+        }
+        self.scene = None;
+        let mut known = std::mem::take(&mut self.textures);
+        let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
+        let stride = size_of::<SceneMaterial>().next_multiple_of(alignment);
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut materials: Vec<u8> = Vec::new();
+        let mut placed = |mesh: &SceneMesh| {
+            let base_vertex = vertices.len() as i32;
+            vertices.extend_from_slice(&mesh.vertices);
+            let mut range = |list: &[u32]| {
+                let first = indices.len() as u32;
+                indices.extend_from_slice(list);
+                first..indices.len() as u32
+            };
+            let (triangles, edges) = (range(&mesh.triangles), range(&mesh.edges));
+            let material = materials.len() as u64;
+            materials.extend_from_slice(bytemuck::bytes_of(&mesh.material));
+            materials.resize(material as usize + stride, 0);
+            MeshPlace {
+                base_vertex,
+                triangles,
+                edges,
+                material,
+            }
+        };
+        let places: Vec<_> = scene
+            .models
+            .iter()
+            .map(|model| {
+                let shown = model.meshes.iter().filter(|m| !m.triangles.is_empty());
+                let outline = model.outline.as_ref().filter(|m| !m.edges.is_empty());
+                (
+                    shown.map(|m| (m, placed(m))).collect::<Vec<_>>(),
+                    outline.map(&mut placed),
+                )
+            })
+            .collect();
+        let buffer = |label, contents: &[u8], usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("viewer mesh"),
+                label: Some(label),
                 contents,
                 usage,
             })
         };
-        let indices = |list: &[u32]| buffer(bytemuck::cast_slice(list), wgpu::BufferUsages::INDEX);
-        GpuMesh {
-            vertices: buffer(
-                bytemuck::cast_slice(&mesh.vertices),
-                wgpu::BufferUsages::VERTEX,
-            ),
-            triangles: indices(&mesh.triangles),
-            triangle_indices: mesh.triangles.len() as u32,
-            edges: indices(&mesh.edges),
-            edge_indices: mesh.edges.len() as u32,
-            material: self.material(device, queue, mesh),
-            translucency: mesh.translucency,
-        }
-    }
-
-    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) {
-        if self.scene.as_ref().is_some_and(|(id, _)| *id == scene.id) {
-            return;
-        }
-        self.scene = None;
-        let models = scene
-            .models
-            .iter()
-            .map(|model| GpuModel {
-                meshes: model
-                    .meshes
-                    .iter()
-                    .filter(|m| !m.triangles.is_empty())
-                    .map(|m| self.mesh(device, queue, m))
+        let materials = buffer("viewer materials", &materials, wgpu::BufferUsages::UNIFORM);
+        let models = places
+            .into_iter()
+            .map(|(meshes, outline)| GpuModel {
+                meshes: meshes
+                    .into_iter()
+                    .map(|(mesh, place)| {
+                        let uniform = wgpu::BufferBinding {
+                            buffer: &materials,
+                            offset: place.material,
+                            size: wgpu::BufferSize::new(size_of::<SceneMaterial>() as u64),
+                        };
+                        GpuMesh {
+                            material: self.material(device, queue, &mut known, mesh, uniform),
+                            translucency: mesh.translucency,
+                            place,
+                        }
+                    })
                     .collect(),
-                outline: model
-                    .outline
-                    .as_ref()
-                    .filter(|m| !m.edges.is_empty())
-                    .map(|m| self.mesh(device, queue, m)),
+                outline,
             })
             .collect();
-        self.scene = Some((scene.id, models));
+        self.scene = Some(GpuScene {
+            id: scene.id,
+            models,
+            vertices: buffer(
+                "viewer vertices",
+                bytemuck::cast_slice(&vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buffer(
+                "viewer indices",
+                bytemuck::cast_slice(&indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+        });
     }
 
     fn upload_walls(&mut self, device: &wgpu::Device, shown: Option<&ShownWalls>) {
@@ -729,7 +805,7 @@ impl Renderer {
             .collect();
         let instances = vertex_buffer("viewer instances", bytemuck::cast_slice(&transforms));
         let lines = vertex_buffer("viewer lines", bytemuck::cast_slice(&frame.lines));
-        let (Some(target), Some((_, models))) = (&self.target, &self.scene) else {
+        let (Some(target), Some(scene)) = (&self.target, &self.scene) else {
             return;
         };
         let [r, g, b] = frame.clear;
@@ -760,34 +836,33 @@ impl Renderer {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.camera_group, &[]);
-        if let Some(instances) = &instances {
+        if let Some(instances) = instances.as_ref().filter(|_| scene.indices.size() > 0) {
+            pass.set_vertex_buffer(0, scene.vertices.slice(..));
+            pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_vertex_buffer(1, instances.slice(..));
             let mut visible: Vec<(u32, &GpuMesh)> = (0..)
                 .zip(&frame.draws)
-                .filter_map(|(i, draw)| Some((i, models.get(draw.model)?)))
+                .filter_map(|(i, draw)| Some((i, scene.models.get(draw.model)?)))
                 .flat_map(|(i, model)| model.meshes.iter().map(move |mesh| (i, mesh)))
                 .collect();
             visible.sort_by_key(|(_, mesh)| mesh.translucency.map(|t| t.layer));
             for (i, mesh) in visible {
                 pass.set_pipeline(self.pipelines.for_mesh(mesh, frame));
-                let (indices, count) = if frame.wireframe {
-                    (&mesh.edges, mesh.edge_indices)
+                let indices = if frame.wireframe {
+                    &mesh.place.edges
                 } else {
-                    (&mesh.triangles, mesh.triangle_indices)
+                    &mesh.place.triangles
                 };
                 pass.set_bind_group(1, &mesh.material, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..count, 0, i..i + 1);
+                pass.draw_indexed(indices.clone(), mesh.place.base_vertex, i..i + 1);
             }
             if !frame.wireframe {
                 pass.set_pipeline(&self.pipelines.outline);
                 for (i, draw) in frame.draws.iter().enumerate() {
                     let i = i as u32;
-                    if let Some(mesh) = models.get(draw.model).and_then(|m| m.outline.as_ref()) {
-                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                        pass.set_index_buffer(mesh.edges.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.edge_indices, 0, i..i + 1);
+                    let model = scene.models.get(draw.model);
+                    if let Some(place) = model.and_then(|m| m.outline.as_ref()) {
+                        pass.draw_indexed(place.edges.clone(), place.base_vertex, i..i + 1);
                     }
                 }
             }

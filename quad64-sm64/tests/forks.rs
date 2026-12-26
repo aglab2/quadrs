@@ -8,6 +8,7 @@ use quad64_sm64::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const BOB: u16 = 0x09;
 const ENDING: u16 = 0x19;
@@ -1116,4 +1117,31 @@ fn poses_of_a_decomp_rom_are_those_of_the_retail_rom() {
     };
     assert!(retail.len() >= 3, "{retail:?}");
     assert_eq!(decomp, retail);
+}
+
+#[test]
+fn models_are_built_again_only_after_their_data_changes() {
+    let Some(path) = rom_path("ma-opt.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    let mut models = |edit: &dyn Fn(&mut RomSession)| {
+        edit(&mut session);
+        session.load_level(BOB).unwrap().models.clone()
+    };
+    let first = models(&|_| {});
+    let again = models(&|_| {});
+    let is_reused = |model| first.iter().any(|known| Arc::ptr_eq(known, model));
+    assert!(first == again && again.iter().all(is_reused));
+    let changed = models(&|session| {
+        let textures = session.level_textures().unwrap();
+        let texture = textures.iter().find(|t| t.is_editable()).unwrap();
+        let size = [texture.width as usize, texture.height as usize];
+        let rgba = session.texture_pixels(texture).unwrap();
+        let inverted: Vec<u8> = rgba.iter().map(|c| !c).collect();
+        session
+            .texture_encode(texture.address, texture.format, size[0], size[1], &inverted)
+            .unwrap();
+    });
+    assert!(changed != first);
 }

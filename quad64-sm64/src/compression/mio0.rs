@@ -74,57 +74,62 @@ pub fn decode_mio0(data: &[u8]) -> Result<Vec<u8>> {
         });
     }
 
+    let out_of_bounds = |offset| Quad64CoreError::OutOfBounds {
+        offset,
+        len: data.len(),
+    };
     let mut decoded = vec![0_u8; header.dest_size];
-    let mut bytes_written = 0usize;
-    let mut bit_index = 0usize;
-    let mut comp_index = 0usize;
-    let mut uncomp_index = 0usize;
+    let mut written = 0;
+    let mut flags_at = MIO0_HEADER_SIZE;
+    let mut comp_at = header.comp_offset;
+    let mut uncomp_at = header.uncomp_offset;
 
-    while bytes_written < header.dest_size {
-        if get_bit(data, MIO0_HEADER_SIZE, bit_index) != 0 {
-            let literal_index = header.uncomp_offset + uncomp_index;
-            if literal_index >= data.len() {
-                return Err(Quad64CoreError::OutOfBounds {
-                    offset: literal_index,
-                    len: data.len(),
-                });
+    while written < header.dest_size {
+        let flags = *data.get(flags_at).ok_or_else(|| out_of_bounds(flags_at))?;
+        flags_at += 1;
+        if flags == 0xFF
+            && let Some(literals) = data.get(uncomp_at..uncomp_at + 8)
+            && let Some(to) = decoded.get_mut(written..written + 8)
+        {
+            to.copy_from_slice(literals);
+            written += 8;
+            uncomp_at += 8;
+            continue;
+        }
+        for bit in (0..8).rev() {
+            if written >= header.dest_size {
+                break;
             }
-            decoded[bytes_written] = data[literal_index];
-            bytes_written += 1;
-            uncomp_index += 1;
-        } else {
-            let comp_start = header.comp_offset + comp_index;
-            if comp_start + 1 >= data.len() {
-                return Err(Quad64CoreError::OutOfBounds {
-                    offset: comp_start,
-                    len: data.len(),
-                });
+            if flags >> bit & 1 != 0 {
+                decoded[written] = *data
+                    .get(uncomp_at)
+                    .ok_or_else(|| out_of_bounds(uncomp_at))?;
+                written += 1;
+                uncomp_at += 1;
+                continue;
             }
-
-            let a = data[comp_start];
-            let b = data[comp_start + 1];
-            comp_index += 2;
-
-            let length = ((a >> 4) & 0x0F) as usize + 3;
-            let idx = (((a & 0x0F) as usize) << 8) + b as usize + 1;
-
-            if idx > bytes_written {
+            let Some(&[a, b]) = data.get(comp_at..).and_then(|rest| rest.first_chunk()) else {
+                return Err(out_of_bounds(comp_at));
+            };
+            comp_at += 2;
+            let length = usize::from(a >> 4) + 3;
+            let distance = (usize::from(a & 0x0F) << 8) + usize::from(b) + 1;
+            if distance > written {
                 return Err(Quad64CoreError::InvalidData(format!(
-                    "MIO0 backreference offset {idx} exceeds written bytes {bytes_written}"
+                    "MIO0 backreference offset {distance} exceeds written bytes {written}"
                 )));
             }
-
-            for _ in 0..length {
-                if bytes_written >= header.dest_size {
-                    break;
+            let end = (written + length).min(header.dest_size);
+            let from = written - distance;
+            if distance >= length {
+                decoded.copy_within(from..from + end - written, written);
+            } else {
+                for i in written..end {
+                    decoded[i] = decoded[i - distance];
                 }
-                let source_index = bytes_written - idx;
-                decoded[bytes_written] = decoded[source_index];
-                bytes_written += 1;
             }
+            written = end;
         }
-
-        bit_index += 1;
     }
 
     Ok(decoded)
@@ -208,12 +213,6 @@ pub fn decode_segment(data: &[u8]) -> Result<Vec<u8>> {
     }
 
     decode_mio0(data)
-}
-
-fn get_bit(data: &[u8], offset: usize, bit_index: usize) -> u8 {
-    let byte_index = offset + (bit_index / 8);
-    let bit_offset = 7 - (bit_index % 8);
-    (data[byte_index] >> bit_offset) & 0x01
 }
 
 fn read_u32_be(data: &[u8], offset: usize) -> u32 {

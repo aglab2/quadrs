@@ -1,6 +1,6 @@
 use crate::fast3d::TextureWrap;
 use crate::texture::{TextureFormat, decode_texture};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{DefaultHasher, Hasher};
 
 const SIZE: usize = 0x1000;
 const HALF: usize = SIZE / 2;
@@ -98,7 +98,8 @@ impl Tile {
         TextureFormat::from_byte(self.format).is_ci()
     }
 
-    pub fn coordinates(&self, uv: [f32; 2]) -> [f32; 2] {
+    #[cfg(test)]
+    fn coordinates(&self, uv: [f32; 2]) -> [f32; 2] {
         let scale = self.coordinate_scale();
         let offset = self.coordinate_offset();
         [0, 1].map(|i| uv[i] * scale[i] - offset[i])
@@ -154,6 +155,13 @@ struct Source {
     is_swapped: bool,
 }
 
+impl Source {
+    fn bits(self) -> u64 {
+        let address = self.address.map_or(0, |a| 1 << 32 | u64::from(a));
+        address | u64::from(self.is_swapped) << 33
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextureKey {
     tile: Tile,
@@ -199,13 +207,21 @@ fn copy<const N: usize>(data: &[u8], at: usize) -> [u8; N] {
     out
 }
 
+fn swapped(word: [u8; WORD], is_swapped: bool) -> [u8; WORD] {
+    let bits = u64::from_ne_bytes(word);
+    let bits = if is_swapped {
+        bits.rotate_left(32)
+    } else {
+        bits
+    };
+    bits.to_ne_bytes()
+}
+
 impl Tmem {
     fn write_word(&mut self, word: usize, value: [u8; WORD], source: Source) {
         let word = word % WORDS;
-        let swap = if source.is_swapped { ODD_LINE_SWAP } else { 0 };
-        for (i, byte) in value.into_iter().enumerate() {
-            self.bytes[word * WORD + (i ^ swap)] = byte;
-        }
+        let value = swapped(value, source.is_swapped);
+        self.bytes[word * WORD..][..WORD].copy_from_slice(&value);
         self.sources[word] = source;
     }
 
@@ -353,13 +369,13 @@ impl Tmem {
         let size = tile.period();
         let mut hasher = DefaultHasher::new();
         for (word, ..) in Self::row_words(tile, size).take(WORDS) {
-            self.sources[word].hash(&mut hasher);
+            hasher.write_u64(self.sources[word].bits());
             if tile.is_32_bits() {
-                self.sources[word + PALETTE_START].hash(&mut hasher);
+                hasher.write_u64(self.sources[word + PALETTE_START].bits());
             }
         }
         for word in Self::palette_words(tile) {
-            self.sources[word].hash(&mut hasher);
+            hasher.write_u64(self.sources[word].bits());
         }
         Some(TextureKey {
             tile: Tile {
@@ -380,33 +396,37 @@ impl Tmem {
         let swap = |row: usize| if row % 2 == 1 { ODD_LINE_SWAP } else { 0 };
         let limit = if tile.is_ci() { HALF } else { SIZE };
         let coordinates = (0..height).flat_map(|row| (0..width).map(move |x| (row, x)));
-        match bits {
-            4 => {
-                let nibbles: Vec<u8> = coordinates
-                    .map(|(row, x)| {
-                        let byte = self.bytes[((start(row) + x / 2) ^ swap(row)) % limit];
-                        if x % 2 == 0 { byte >> 4 } else { byte & 0xF }
-                    })
-                    .collect();
-                nibbles
-                    .chunks(2)
-                    .map(|pair| pair[0] << 4 | pair.get(1).copied().unwrap_or_default())
-                    .collect()
-            }
-            32 => coordinates
+        if bits == 32 {
+            return coordinates
                 .flat_map(|(row, x)| {
                     let at = ((start(row) + x * 2) ^ swap(row)) % HALF;
                     [at, at + 1, at + HALF, at + HALF + 1].map(|at| self.bytes[at])
                 })
-                .collect(),
-            _ => coordinates
-                .flat_map(|(row, x)| {
-                    let count = bits / 8;
-                    (0..count).map(move |i| ((start(row) + x * count + i) ^ swap(row)) % limit)
-                })
-                .map(|at| self.bytes[at])
-                .collect(),
+                .collect();
         }
+        if (width * bits).is_multiple_of(8) {
+            let row_bytes = width * bits / 8;
+            let mut out = Vec::with_capacity(row_bytes * height + WORD);
+            for row in 0..height {
+                let first = start(row);
+                for at in (first..first + row_bytes).step_by(WORD) {
+                    let word = copy(&self.bytes, at % limit);
+                    out.extend_from_slice(&swapped(word, row % 2 == 1));
+                }
+                out.truncate((row + 1) * row_bytes);
+            }
+            return out;
+        }
+        let nibbles: Vec<u8> = coordinates
+            .map(|(row, x)| {
+                let byte = self.bytes[((start(row) + x / 2) ^ swap(row)) % limit];
+                if x % 2 == 0 { byte >> 4 } else { byte & 0xF }
+            })
+            .collect();
+        nibbles
+            .chunks(2)
+            .map(|pair| pair[0] << 4 | pair.get(1).copied().unwrap_or_default())
+            .collect()
     }
 
     fn decode(&self, tile: &Tile, size: [usize; 2], has_ia_palette: bool) -> Vec<u8> {

@@ -5,7 +5,8 @@ use quad64_sm64::{
     AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, Mesh, ModelTexture, ObjectData,
     ObjectModel, RomSession, TextureFilter, TextureWrap, Translucency,
 };
-use std::collections::{BTreeMap, HashMap};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BOX_MARGIN: f32 = 2.0;
@@ -24,7 +25,7 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SceneTexture {
     pub width: u32,
     pub height: u32,
@@ -379,34 +380,62 @@ impl Scene {
         let Ok(level) = session.level() else {
             return scene;
         };
-        for area in &level.level.areas {
-            let visual = level.area_model(area.area_id).map(|visual| {
-                scene.models.push(SceneModel::from_model(&visual.model));
+        let areas: Vec<_> = level
+            .level
+            .areas
+            .par_iter()
+            .map(|area| {
+                let visual = level.area_model(area.area_id);
+                (
+                    visual.map(|visual| SceneModel::from_model(&visual.model)),
+                    SceneModel::from_collision(&area.collision),
+                )
+            })
+            .collect();
+        for (area, (visual, collision_model)) in level.level.areas.iter().zip(areas) {
+            let visual = visual.map(|visual| {
+                scene.models.push(visual);
                 scene.models.len() - 1
             });
             let collision = scene.models.len();
-            scene
-                .models
-                .push(SceneModel::from_collision(&area.collision));
+            scene.models.push(collision_model);
             scene
                 .areas
                 .insert(area.area_id, AreaModels { visual, collision });
         }
+        let mut seen = HashSet::new();
+        let looks: Vec<_> = Self::placed(session)
+            .filter(|data| seen.insert(ObjectKey::from(data)))
+            .map(|data| (ObjectKey::from(&data), session.object_look(&data)))
+            .collect();
+        let mut seen = HashSet::new();
+        let poses: Vec<_> = looks
+            .iter()
+            .map(|(key, look)| (key.model_id, look.pose))
+            .filter(|pose| seen.insert(*pose))
+            .collect();
+        let built: Vec<_> = poses
+            .par_iter()
+            .with_max_len(1)
+            .map(|(model_id, pose)| {
+                let mut models = Vec::new();
+                let model = level.object_model(*model_id, *pose);
+                (SceneObject::unscaled(model, &mut models), models)
+            })
+            .collect();
         let mut posed = HashMap::new();
-        for data in Self::placed(session) {
-            let key = ObjectKey::from(&data);
-            if scene.objects.contains_key(&key) {
-                continue;
+        for (pose, (mut object, models)) in poses.into_iter().zip(built) {
+            for part in &mut object.parts {
+                part.model += scene.models.len();
             }
-            let look = session.object_look(&data);
-            let unscaled = posed.entry((key.model_id, look.pose)).or_insert_with(|| {
-                let model = level.object_model(key.model_id, look.pose);
-                SceneObject::unscaled(model, &mut scene.models)
-            });
+            scene.models.extend(models);
+            posed.insert(pose, object);
+        }
+        for (key, look) in looks {
             let object = SceneObject {
                 scale: look.scale,
                 faces_camera: look.faces_camera,
-                ..unscaled.clone()
+                ..posed[&(key.model_id, look.pose)].clone()
             };
             scene.objects.insert(key, object);
         }

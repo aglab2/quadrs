@@ -281,3 +281,23 @@ fn models_do_not_inherit_the_texture_scale_of_the_ones_before() {
     assert_eq!(extent(YELLOW_COIN), 31.0 / 32.0);
     assert!(extent(WINGED_METAL_CAP) > 0.1);
 }
+
+#[test]
+fn levels_do_not_depend_on_the_levels_loaded_before() {
+    let Some(rom) = fixture() else { return };
+    let mut touring = open_rom(&rom).unwrap();
+    let levels: Vec<u16> = touring.list_levels().iter().map(|l| l.level_id).collect();
+    std::thread::scope(|scope| {
+        for &id in &levels {
+            let level = touring.load_level(id).unwrap();
+            let (models, banks) = (level.models.clone(), level.banks.clone());
+            let rom = &rom;
+            scope.spawn(move || {
+                let mut fresh = open_rom(rom).unwrap();
+                let expected = fresh.load_level(id).unwrap();
+                assert!(models == expected.models, "{id:02X}");
+                assert!(banks == expected.banks, "{id:02X}");
+            });
+        }
+    });
+}
