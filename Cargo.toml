@@ -6,3 +6,9 @@ members = [
     "quad64-cli",
 ]
 resolver = "2"
+
+[profile.dist]
+inherits = "release"
+strip = "symbols"
+lto = "fat"
+codegen-units = 1

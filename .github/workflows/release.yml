@@ -35,13 +35,12 @@ jobs:
         run: cargo test --locked --workspace --all-targets
 
       - name: Build
-        run: cargo build --locked --release -p quad64-app
+        run: cargo build --locked --profile dist -p quad64-app
 
       - name: Package
         run: |
           mkdir "${{ matrix.name }}"
-          cp "target/release/quad64-app${{ matrix.suffix }}" \
-             README.md "${{ matrix.name }}/"
+          cp "target/dist/quad64-app${{ matrix.suffix }}" "${{ matrix.name }}/"
           if [ "$RUNNER_OS" = Windows ]; then
             7z a "${{ matrix.name }}.zip" "${{ matrix.name }}"
           else
