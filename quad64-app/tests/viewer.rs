@@ -85,13 +85,21 @@ fn camera_matches_the_original_step_by_step() {
         .filter(|(k, _)| k.starts_with("cam:"))
         .collect();
     assert!(steps.len() > 30);
+    let mut pan_offset = Vec3::ZERO;
     for (key, row) in steps {
         let words: Vec<&str> = row[0].split(' ').collect();
         let object = target.filter(|_| camera.mode() == CameraMode::Orbit);
         match words[..] {
             ["start"] => {}
             ["look", x, y] => camera.drag_look(number(x), number(y), object),
-            ["pan", x, y] => camera.drag_pan(number(x), number(y), object),
+            ["pan", x, y] => {
+                if camera.mode() == CameraMode::Fly {
+                    let (yaw, tilt) = (camera.yaw(), -camera.pitch());
+                    let up = Vec3::new(-yaw.sin() * tilt.cos(), tilt.sin(), yaw.cos() * tilt.cos());
+                    pan_offset += (Vec3::Y - up) * number(y) * camera.speed * 6.0;
+                }
+                camera.drag_pan(number(x), number(y), object);
+            }
             ["scroll", amount] => camera.advance(number(amount), object),
             ["strafe", side, _] => camera.strafe(number(side)),
             ["speed", speed, "scroll", amount] => {
@@ -100,6 +108,7 @@ fn camera_matches_the_original_step_by_step() {
             }
             ["direction", name] => {
                 camera.speed = 1.0;
+                pan_offset = Vec3::ZERO;
                 camera.set_mode(CameraMode::Look(direction(name)), None);
             }
             ["orbit"] => camera.set_mode(CameraMode::Orbit, target),
@@ -107,10 +116,13 @@ fn camera_matches_the_original_step_by_step() {
             _ => panic!("{key} {row:?}"),
         }
         let mut got = Vec::new();
-        got.extend(camera.position().to_array());
-        got.extend(camera.look_at().to_array());
+        got.extend((camera.position() - pan_offset).to_array());
+        got.extend((camera.look_at() - pan_offset).to_array());
         got.extend([camera.yaw(), camera.pitch()]);
         got.extend(camera.view().to_cols_array());
+        if pan_offset != Vec3::ZERO {
+            got.truncate(20);
+        }
         for (i, (got, want)) in got.iter().zip(&row[1..]).enumerate() {
             let want = number(want);
             let slack = if i < 8 { 2e-3 } else { 2e-2 };

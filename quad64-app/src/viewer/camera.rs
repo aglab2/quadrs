@@ -244,6 +244,10 @@ impl Camera {
         Vec3::new(sin(yaw), 0.0, -cos(yaw))
     }
 
+    fn upward(&self) -> Vec3 {
+        self.backward().cross(self.sideways())
+    }
+
     fn angles_from_look_at(&mut self) {
         let mut d = self.look_at - self.position;
         let distance = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt();
@@ -363,8 +367,8 @@ impl Camera {
             (CameraMode::Look(direction), _) => self.slide(direction, dx, dy),
             (CameraMode::Isometric, _) => self.slide_isometric(dx, dy),
             _ => {
-                self.position += self.sideways() * (dx * self.speed * 6.0);
-                self.position.y -= dy * self.speed * 6.0;
+                let step = self.sideways() * dx - self.upward() * dy;
+                self.position += step * self.speed * 6.0;
                 self.aim();
                 self.update_view(self.look_at);
             }
@@ -455,6 +459,24 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn panning_the_fly_camera_stays_in_the_plane_of_the_screen() {
+        for tilt in [0.0, 60.0, -90.0, 1000.0, -1000.0] {
+            let mut camera = Camera::default();
+            camera.drag_look(70.0, tilt, None);
+            let before = camera.clone();
+            camera.drag_pan(40.0, -25.0, None);
+            let moved = before.view().transform_point3(camera.position());
+            let expected = Vec3::new(240.0, 150.0, 0.0);
+            assert!(moved.distance(expected) < 0.5, "{tilt}: {moved}");
+            assert_eq!(
+                [camera.yaw(), camera.pitch()],
+                [before.yaw(), before.pitch()]
+            );
+        }
+    }
+
     #[test]
     fn the_isometric_view_turns_like_the_fly_camera_and_keeps_its_place() {
         let mut camera = Camera::default();

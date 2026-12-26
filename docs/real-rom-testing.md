@@ -179,6 +179,9 @@ to `SUPPORTED` in `checks/decomp_compression.rs`.
 levels in three views, and the object under each cell according to the original's color picking. The C# sources and
 the recorder are no longer in the project, so it cannot be regenerated.
 
+The original pans the Fly camera up and down along the world Y axis. Ours pans along the up axis of the camera, so the
+camera test takes that difference out of the recorded positions.
+
 The original ignores combiners and translucency, so the test removes the materials before it compares pictures. It also draws
 filtered textures half a texel off, so the test moves them back.
 
