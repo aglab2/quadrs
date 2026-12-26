@@ -175,18 +175,12 @@ to `SUPPORTED` in `checks/decomp_compression.rs`.
 
 ## 3D viewer (`cargo test --release -p quad64-app --test viewer`)
 
-`golden/render.tsv` comes from the original viewer itself: `tools/oracle/render` compiles every original source
-file and draws with real OpenGL. It holds camera steps, 80x60 downscaled pictures of six levels in three views,
-and the object under each cell according to the original's color picking. It needs an X display:
-
-```bash
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s "-screen 0 1280x800x24" \
-    tools/oracle/gen_golden.sh render ROMs/baserom.us.z64
-```
+`golden/render.tsv` was recorded from the original C# viewer. It holds camera steps, 80x60 downscaled pictures of six
+levels in three views, and the object under each cell according to the original's color picking. The C# sources and
+the recorder are no longer in the project, so it cannot be regenerated.
 
 The original ignores combiners and translucency, so the test removes the materials before it compares pictures. It also draws
 filtered textures half a texel off, so the test moves them back.
 
-Set `ORACLE_PNG=<dir>` to also save the original's full-size pictures. The viewer tests render offscreen and are
+The viewer tests render offscreen and are
 skipped without a GPU adapter or ROM. `WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1` runs them on the CPU renderer.
-The original C# sources are no longer in the project, so this file cannot be regenerated without them.
