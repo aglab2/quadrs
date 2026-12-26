@@ -56,7 +56,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let act = state.selected_act();
     let game_act = state.service.game_act(state.browser.act);
     let objects = state.viewport.walls.objects.then_some(game_act);
-    state.viewport.floors.update(&state.service, objects);
+    state
+        .viewport
+        .floors
+        .update(&state.service, &state.settings, objects);
     let mut frame = frame_for(
         state.service.session(),
         scene,
@@ -65,7 +68,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         &state.settings,
         &view,
     );
-    frame.floors = state.viewport.floors.shown().cloned();
+    let floors = state.viewport.floors.shown().cloned();
+    if let Some((area, floors)) = state.service.current_area_id().zip(floors) {
+        frame.show_floors(area, floors);
+    }
     frame.walls = state.viewport.walls.shown();
     match state.viewport.format {
         Some(format) => {
@@ -116,25 +122,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-pub fn floor_text(floor: &Floor, rules: FloorRules) -> [String; 3] {
+pub fn floor_text(floor: &Floor, rules: FloorRules) -> Vec<String> {
     let name = surface_name(floor.kind, rules).unwrap_or("Unknown");
-    let effect = match floor.second_effect {
-        Some(second) => format!(
-            "{}, {}",
-            floor.effect.label(),
-            second.label().to_lowercase()
-        ),
-        None => floor.effect.label().into(),
-    };
+    let effect = floor.effect.label();
+    let is_named = name.to_lowercase().contains(&effect.to_lowercase());
+    let has_news = floor.effect != FloorEffect::Default && !is_named;
     let steepness = match floor.steepness {
-        Steepness::Slide if floor.steep_jump => "Slide, steep jump".into(),
-        steepness => steepness.label().to_string(),
+        Steepness::Slide if floor.steep_jump => "Slide, steep jump",
+        steepness => steepness.label(),
     };
-    [
-        format!("{name} (0x{:02X})", floor.kind),
-        format!("Effect: {effect}"),
-        format!("{:.1}°: {steepness}", floor.degrees),
-    ]
+    let mut lines = vec![format!("{name} (0x{:02X})", floor.kind)];
+    lines.extend(has_news.then(|| effect.into()));
+    lines.push(format!("{:.1}°: {steepness}", floor.degrees));
+    lines
 }
 
 fn swatch(ui: &mut egui::Ui, [r, g, b]: [u8; 3]) {
@@ -148,8 +148,14 @@ pub struct SurfaceRow {
     pub color: [u8; 3],
 }
 
-pub fn surface_rows(map: &CollisionMap, rules: FloorRules) -> Vec<SurfaceRow> {
-    surface_kinds(map)
+pub fn surface_rows(
+    map: &CollisionMap,
+    floors: Option<&FloorMesh>,
+    rules: FloorRules,
+) -> Vec<SurfaceRow> {
+    let mut kinds = surface_kinds(map);
+    kinds.extend(floors.into_iter().flat_map(|m| &m.floors).map(|f| f.kind));
+    kinds
         .into_iter()
         .map(|kind| {
             let name = surface_name(kind, rules).unwrap_or("Unknown");
@@ -163,14 +169,19 @@ pub fn surface_rows(map: &CollisionMap, rules: FloorRules) -> Vec<SurfaceRow> {
 
 fn legends(ui: &mut egui::Ui, view: egui::Rect, state: &AppState) {
     const WIDTH: f32 = 210.0;
+    if !state.settings.render_collision_map {
+        return;
+    }
+    let Some(session) = state.service.session() else {
+        return;
+    };
+    let area = session.current_area_id().ok();
+    let Some(area) = area.and_then(|id| session.level().ok()?.area(id)) else {
+        return;
+    };
     let floors = state.viewport.floors.shown();
-    let session = state.service.session();
-    let area = session.and_then(|s| s.level().ok()?.area(s.current_area_id().ok()?));
-    let map = area
-        .filter(|_| state.settings.render_collision_map)
-        .map(|a| &a.collision)
-        .filter(|map| !map.surfaces.is_empty());
-    if floors.is_none() && map.is_none() {
+    let rows = surface_rows(&area.collision, floors.map(|f| &**f), session.floor_rules());
+    if rows.is_empty() {
         return;
     }
     let corner = view.right_top() + egui::vec2(-WIDTH - 8.0, 8.0);
@@ -178,16 +189,11 @@ fn legends(ui: &mut egui::Ui, view: egui::Rect, state: &AppState) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
         ui.set_clip_rect(view);
         ui.style_mut().interaction.selectable_labels = false;
-        if let Some(mesh) = floors {
-            floor_legend(ui, mesh);
-        }
-        if let Some((map, session)) = map.zip(session) {
-            surface_legend(ui, map, session.floor_rules(), view.height() * 0.5);
-        }
+        surface_legend(ui, &rows, floors.is_some(), view.height() * 0.5);
     });
 }
 
-fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, rules: FloorRules, max_height: f32) {
+fn surface_legend(ui: &mut egui::Ui, rows: &[SurfaceRow], has_steepness: bool, max_height: f32) {
     egui::Frame::popup(ui.style()).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         egui::ScrollArea::vertical()
@@ -195,40 +201,25 @@ fn surface_legend(ui: &mut egui::Ui, map: &CollisionMap, rules: FloorRules, max_
             .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for row in surface_rows(map, rules) {
+                for row in rows {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         swatch(ui, row.color);
                         ui.add_space(4.0);
-                        ui.add(egui::Label::new(row.label).truncate());
+                        ui.add(egui::Label::new(&row.label).truncate());
                     });
                 }
             });
-    });
-}
-
-fn floor_legend(ui: &mut egui::Ui, mesh: &FloorMesh) {
-    egui::Frame::popup(ui.style()).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        for (effect, is_hard) in &mesh.effects {
+        if has_steepness {
+            ui.separator();
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 for steepness in Steepness::ALL {
-                    swatch(ui, floor_color(*effect, *is_hard, steepness));
+                    swatch(ui, floor_color(0x00, steepness));
+                    ui.small(steepness.label());
                 }
-                ui.add_space(4.0);
-                let hard = if *is_hard { ", hard" } else { "" };
-                ui.label(format!("{}{hard}", effect.label()));
             });
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for steepness in Steepness::ALL {
-                swatch(ui, floor_color(FloorEffect::Default, false, steepness));
-                ui.small(steepness.label());
-            }
-        });
     });
 }
 
@@ -585,9 +576,13 @@ fn controls(ui: &mut egui::Ui, state: &mut AppState) {
     });
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.viewport.walls.enabled, "Invisible walls");
-        ui.checkbox(&mut state.viewport.floors.enabled, "Floor effects");
+        let collision_map = state.settings.render_collision_map;
+        if collision_map {
+            ui.checkbox(&mut state.viewport.floors.enabled, "Floor effects")
+                .on_hover_text("Shows how steep the floors are that Mario can walk on");
+        }
         let walls = &mut state.viewport.walls;
-        if walls.enabled || state.viewport.floors.enabled {
+        if walls.enabled || (collision_map && state.viewport.floors.enabled) {
             ui.checkbox(&mut walls.objects, "Object collision")
                 .on_hover_text("Uses the act selected in the object search");
         }
@@ -631,6 +626,26 @@ pub fn triangle_text(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hovering_names_the_effect_only_when_the_type_does_not() {
+        const SLIDE: u16 = 6;
+        let rules = FloorRules::RETAIL;
+        for (kind, terrain, effect) in [
+            (0x00, 0, None),
+            (0x00, SLIDE, Some("Very slippery")),
+            (0x0B, 0, None),
+            (0x15, SLIDE, None),
+            (0x2A, 0, None),
+            (0x2E, 0, Some("Very slippery")),
+            (0x37, 0, None),
+            (0x7A, 0, Some("Not slippery")),
+        ] {
+            let lines = floor_text(&rules.floor([[0; 3]; 3], kind, terrain, 1.0), rules);
+            let shown = (lines.len() == 3).then(|| lines[1].as_str());
+            assert_eq!(shown, effect, "{kind:02X}");
+        }
+    }
 
     #[test]
     fn pad_motion_follows_the_camera_like_the_original() {

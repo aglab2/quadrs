@@ -1,10 +1,11 @@
 use crate::service::RomService;
+use crate::settings::Settings;
 use crate::viewer::gizmo::Projector;
 use crate::viewer::picking::hit_triangle;
+use crate::viewer::surfaces::surface_color;
 use crate::viewer::walls::StripVertex;
 use glam::{Vec2, Vec3};
-use quad64_sm64::{Floor, FloorEffect, Steepness};
-use std::collections::BTreeSet;
+use quad64_sm64::{Floor, FloorEffect, Steepness, WallScene};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -37,27 +38,25 @@ pub(crate) fn hard_color(color: [u8; 3]) -> [u8; 3] {
     [r, g, b].map(|c| (gray + (c - gray) * HARD_SATURATION).round() as u8)
 }
 
-pub fn is_hard(floor: &Floor) -> bool {
-    floor.second_effect == Some(FloorEffect::Hard)
-}
-
-pub fn floor_color(effect: FloorEffect, is_hard: bool, steepness: Steepness) -> [u8; 3] {
+pub fn floor_color(kind: u16, steepness: Steepness) -> [u8; 3] {
     let brightness = match steepness {
         Steepness::Stand => 1.0,
         Steepness::SteepJump => 0.72,
         Steepness::Slide => 0.46,
     };
-    let color = effect_color(effect);
-    let color = if is_hard { hard_color(color) } else { color };
-    color.map(|c| (f32::from(c) * brightness) as u8)
+    surface_color(kind).map(|c| (f32::from(c) * brightness) as u8)
+}
+
+pub fn walkable_color(floor: &Floor) -> Option<[u8; 3]> {
+    let walkable = floor.effect.is_walkable();
+    walkable.then(|| floor_color(floor.kind, floor.steepness))
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloorMesh {
     pub id: u64,
     pub floors: Vec<Floor>,
-    pub effects: BTreeSet<(FloorEffect, bool)>,
-    pub vertices: Vec<StripVertex>,
+    pub object_vertices: Vec<StripVertex>,
 }
 
 fn corners(floor: &Floor) -> [[f32; 3]; 3] {
@@ -65,13 +64,14 @@ fn corners(floor: &Floor) -> [[f32; 3]; 3] {
 }
 
 impl FloorMesh {
-    pub fn new(floors: Vec<Floor>) -> Self {
+    pub fn new(scene: &WallScene) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let vertices = floors
-            .iter()
-            .flat_map(|floor| {
-                let [r, g, b] = floor_color(floor.effect, is_hard(floor), floor.steepness);
-                corners(floor).map(|position| StripVertex {
+        let floors: Vec<_> = scene.floors().filter(|f| f.effect.is_walkable()).collect();
+        let object_vertices = scene
+            .object_floors()
+            .filter_map(|floor| Some((floor, walkable_color(&floor)?)))
+            .flat_map(|(floor, [r, g, b])| {
+                corners(&floor).map(|position| StripVertex {
                     position,
                     lift: LIFT,
                     color: [r, g, b, OPACITY],
@@ -80,9 +80,8 @@ impl FloorMesh {
             .collect();
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            effects: floors.iter().map(|f| (f.effect, is_hard(f))).collect(),
             floors,
-            vertices,
+            object_vertices,
         }
     }
 }
@@ -99,10 +98,10 @@ impl FloorOverlay {
         self.mesh.as_ref().filter(|_| self.enabled)
     }
 
-    pub fn update(&mut self, service: &RomService, act: Option<u8>) {
+    pub fn update(&mut self, service: &RomService, settings: &Settings, act: Option<u8>) {
+        let active = self.enabled && settings.render_collision_map;
         let place = service.current_level_id().zip(service.current_area_id());
-        let (true, Some(session), Some((level, area))) = (self.enabled, service.session(), place)
-        else {
+        let (true, Some(session), Some((level, area))) = (active, service.session(), place) else {
             self.known = None;
             self.mesh = None;
             return;
@@ -113,8 +112,7 @@ impl FloorOverlay {
         }
         self.known = known;
         let scene = session.wall_scene(area, act).ok();
-        let floors = scene.map(|s| s.floors().collect());
-        self.mesh = floors.map(|f| Arc::new(FloorMesh::new(f)));
+        self.mesh = scene.map(|s| Arc::new(FloorMesh::new(&s)));
     }
 
     pub fn floor_at(&self, service: &RomService, view: &Projector, pointer: Vec2) -> Option<Floor> {

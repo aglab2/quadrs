@@ -153,9 +153,20 @@ impl WallScene {
     }
 
     pub fn floors(&self) -> impl Iterator<Item = Floor> + '_ {
-        self.level
+        self.level_floors().chain(self.object_floors())
+    }
+
+    pub fn level_floors(&self) -> impl Iterator<Item = Floor> + '_ {
+        self.floors_of(&self.level)
+    }
+
+    pub fn object_floors(&self) -> impl Iterator<Item = Floor> + '_ {
+        self.floors_of(&self.objects)
+    }
+
+    fn floors_of<'a>(&'a self, surfaces: &'a [Surface]) -> impl Iterator<Item = Floor> + 'a {
+        surfaces
             .iter()
-            .chain(&self.objects)
             .filter(|s| s.kind == SurfaceKind::Floor)
             .filter(|s| ![CAMERA_BOUNDARY, INTANGIBLE].contains(&s.material))
             .map(|s| {

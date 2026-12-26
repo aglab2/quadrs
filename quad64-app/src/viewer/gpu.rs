@@ -74,6 +74,19 @@ pub struct Frame {
     pub lighting: bool,
 }
 
+impl Frame {
+    pub fn show_floors(&mut self, area: u8, floors: Arc<FloorMesh>) {
+        if let Some(models) = self.scene.areas.get(&area) {
+            for draw in &mut self.draws {
+                if draw.model == models.collision {
+                    draw.model = models.floors;
+                }
+            }
+        }
+        self.floors = Some(floors);
+    }
+}
+
 type GpuTextures = HashMap<SceneTexture, wgpu::TextureView>;
 
 static BLANK_TEXTURE: LazyLock<SceneTexture> = LazyLock::new(|| SceneTexture {
@@ -784,7 +797,7 @@ impl Renderer {
         self.upload_walls(device, frame.walls.as_ref());
         self.floors = frame.floors.as_ref().map(|mesh| match self.floors.take() {
             Some((id, buffers)) if id == mesh.id => (id, buffers),
-            _ => (mesh.id, wall_buffers(device, &mesh.vertices)),
+            _ => (mesh.id, wall_buffers(device, &mesh.object_vertices)),
         });
         self.resize(device, size);
         let camera = CameraUniform {

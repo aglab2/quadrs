@@ -64,6 +64,23 @@ impl FloorEffect {
             Self::Hard => "Hard",
         }
     }
+
+    pub fn is_walkable(self) -> bool {
+        match self {
+            Self::Default
+            | Self::NotSlippery
+            | Self::Slippery
+            | Self::VerySlippery
+            | Self::SuperSlippery
+            | Self::HorizontalWind
+            | Self::FlowingWater
+            | Self::Slow
+            | Self::Hard => true,
+            Self::Burning | Self::Quicksand | Self::Death | Self::Warp | Self::VerticalWind => {
+                false
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

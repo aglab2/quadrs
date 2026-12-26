@@ -1,3 +1,4 @@
+use crate::viewer::floors::walkable_color;
 use crate::viewer::surfaces::surface_color;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -185,6 +186,7 @@ pub struct AreaModels {
     pub visual: Option<usize>,
     pub visual_offset: Vec3,
     pub collision: usize,
+    pub floors: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -328,6 +330,10 @@ impl SceneModel {
     }
 
     pub fn from_collision(map: &CollisionMap) -> Self {
+        Self::colored_collision(map, &FloorColors::new())
+    }
+
+    fn colored_collision(map: &CollisionMap, floors: &FloorColors) -> Self {
         let mesh = |color: [f32; 4], triangles: Vec<u32>| SceneMesh {
             vertices: map
                 .vertices
@@ -346,19 +352,21 @@ impl SceneModel {
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         for surface in &map.surfaces {
-            let [r, g, b] = surface_color(surface.kind).map(|c| f32::from(c) / 255.0);
-            let color = [r, g, b, 1.0];
             for t in surface
                 .indices
                 .iter()
                 .filter(|t| t.iter().all(|i| (*i as usize) < count))
             {
-                for index in t {
+                let corners = t.map(|i| map.vertices[usize::from(i)]);
+                let own = floors.get(&(surface.kind, corners)).copied();
+                let color = own.unwrap_or_else(|| surface_color(surface.kind));
+                let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
+                for position in corners {
                     triangles.push(vertices.len() as u32);
                     vertices.push(Vertex {
-                        position: map.vertices[*index as usize].map(f32::from),
+                        position: position.map(f32::from),
                         uv: [0.0; 2],
-                        color,
+                        color: [r, g, b, 1.0],
                         normal: [0; 4],
                     });
                 }
@@ -418,9 +426,12 @@ impl SceneObject {
     }
 }
 
+type FloorColors = HashMap<(u16, [[i16; 3]; 3]), [u8; 3]>;
+
 enum AreaSource<'a> {
     Visual(&'a Arc<Fast3DModel>),
     Collision(&'a CollisionMap),
+    Floors(&'a CollisionMap, FloorColors),
 }
 
 impl AreaSource<'_> {
@@ -428,6 +439,7 @@ impl AreaSource<'_> {
         match (self, other) {
             (Self::Visual(a), Self::Visual(b)) => Arc::ptr_eq(a, b),
             (Self::Collision(a), Self::Collision(b)) => a == b,
+            (Self::Floors(a, x), Self::Floors(b, y)) => a == b && x == y,
             _ => false,
         }
     }
@@ -436,6 +448,7 @@ impl AreaSource<'_> {
         match self {
             Self::Visual(model) => SceneModel::from_model(model),
             Self::Collision(map) => SceneModel::from_collision(map),
+            Self::Floors(map, colors) => SceneModel::colored_collision(map, colors),
         }
     }
 }
@@ -456,11 +469,21 @@ impl Scene {
         let mut sources = Vec::new();
         for area in &level.level.areas {
             let visual = level.area_model(area.area_id);
+            let floors = session.wall_scene(area.area_id, None).ok();
+            let floor_colors = floors
+                .iter()
+                .flat_map(|s| s.level_floors())
+                .filter_map(|f| Some(((f.kind, f.corners), walkable_color(&f)?)))
+                .collect();
             let models = AreaModels {
                 visual: visual
                     .map(|visual| place_of(AreaSource::Visual(&visual.model), &mut sources)),
                 visual_offset: visual.map_or(Vec3::ZERO, |visual| visual.offset.into()),
                 collision: place_of(AreaSource::Collision(&area.collision), &mut sources),
+                floors: place_of(
+                    AreaSource::Floors(&area.collision, floor_colors),
+                    &mut sources,
+                ),
             };
             scene.areas.insert(area.area_id, models);
         }

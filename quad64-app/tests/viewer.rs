@@ -7,7 +7,7 @@ use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use quad64_app::panels::viewport::{floor_text, surface_rows};
-use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color, is_hard};
+use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color};
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::Draw;
 use quad64_app::viewer::scene::{
@@ -1134,18 +1134,26 @@ fn floor_effects_follow_the_level_its_objects_and_the_pointer() {
     let count = |h: &Harness| h.state.viewport.floors.shown().map(|m| m.floors.len());
     let golden = |id: &str| -> usize {
         let row = golden::record("floors", id);
-        let effects = row["stand_steep_slide"].as_object().unwrap().values();
-        let counts = effects.flat_map(|c| c.as_array().unwrap());
+        let walkable = |label: &str| {
+            let mut effects = FloorEffect::ALL.into_iter();
+            effects.any(|e| e.label() == label && e.is_walkable())
+        };
+        let effects = row["stand_steep_slide"].as_object().unwrap().iter();
+        let counts = effects
+            .filter(|(label, _)| walkable(label))
+            .flat_map(|(_, c)| c.as_array().unwrap());
         counts.map(|n| n.as_u64().unwrap() as usize).sum()
     };
     assert_eq!(count(&h), None);
+    assert!(!h.shows("Floor effects"));
+    h.state.settings.render_collision_map = true;
     h.click("Floor effects");
     h.visible();
     let with_objects = count(&h).unwrap();
     assert_eq!(with_objects, golden("09:01:act1"));
     let shown: Vec<String> = h.visible().into_iter().map(|(text, _)| text).collect();
     let has = |label: &str| shown.iter().any(|t| t == label);
-    assert!(has("Not slippery") && has("Steep jump") && !has("Quicksand"));
+    assert!(has("Not slippery (0x15)") && has("Steep jump") && !has("Not slippery"));
 
     h.click("Object collision");
     h.visible();
@@ -1160,26 +1168,49 @@ fn floor_effects_follow_the_level_its_objects_and_the_pointer() {
     let steps = || (0..40).flat_map(|y| (0..40).map(move |x| Vec2::new(x as f32, y as f32)));
     let hit = steps().find_map(|p| floors.floor_at(service, &projector, p * projector.size / 40.0));
     let text = floor_text(&hit.unwrap(), service.session().unwrap().floor_rules());
-    assert!(text[1].starts_with("Effect: ") && text[2].contains('°'));
+    assert!(text[0].contains("(0x") && text.last().unwrap().contains('°'));
 
     h.state.apply(MenuAction::LoadLevel(0x1B));
     h.visible();
     assert_eq!(count(&h), Some(golden("1B:01:act1")));
+    h.state.apply(MenuAction::LoadLevel(0x18));
+    h.visible();
+    assert_eq!(count(&h), Some(golden("18:01:act1")));
+    let floors = h.state.viewport.floors.shown().unwrap();
+    let kinds: Vec<u16> = floors.floors.iter().map(|f| f.kind).collect();
+    let session = h.state.service.session().unwrap();
+    let map = &session.level().unwrap().area(1).unwrap().collision;
+    let rows = surface_rows(map, Some(floors), session.floor_rules());
+    let listed = |kind| {
+        rows.iter()
+            .any(|r| r.label.ends_with(&format!("(0x{kind:02X})")))
+    };
+    assert!(kinds.into_iter().all(listed));
+    assert!(floors.floors.iter().all(|f| f.effect != FloorEffect::Death));
+    h.state.settings.render_collision_map = false;
+    assert!(!h.shows("Floor effects") && !h.shows("Object collision"));
+    assert_eq!(count(&h), None);
+    h.state.settings.render_collision_map = true;
+    h.visible();
+    assert!(count(&h).is_some());
     h.click("Floor effects");
     h.visible();
     assert_eq!(count(&h), None);
 }
 
 #[test]
-fn floor_effects_are_drawn_over_the_level() {
+fn floor_effects_color_walkable_floors_only() {
     let Some(mut gpu) = Gpu::new() else { return };
     let Some(rom) = fixture() else { return };
     let mut session = RomSession::open(rom).unwrap();
-    let settings = Settings::default();
+    let settings = Settings {
+        render_collision_map: true,
+        ..Settings::default()
+    };
     let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
     session.load_level(0x16).unwrap();
-    let floors: Vec<_> = session.wall_scene(1, Some(1)).unwrap().floors().collect();
-    let lava = floors.iter().find(|f| f.effect == FloorEffect::Burning);
+    let floors = session.wall_scene(1, None).unwrap();
+    let lava = floors.floors().find(|f| f.effect == FloorEffect::Burning);
     let target = Vec3::from(lava.unwrap().corners[0].map(f32::from));
     let mut view = projector(&Camera::default(), &settings, size);
     let eye = Vec3::new(0.0, 6000.0, 100.0);
@@ -1187,20 +1218,20 @@ fn floor_effects_are_drawn_over_the_level() {
     let scene = Arc::new(Scene::from_session(&session));
     let selection = Selection::default();
     let mut frame = frame_for(Some(&session), scene, &selection, None, &settings, &view);
-    let close_to = |image: &[u8], effect| {
-        let want = floor_color(effect, false, Steepness::Stand);
+    let close_to = |image: &[u8], kind, steepness| {
+        let want = floor_color(kind, steepness);
         let pixels = image.as_chunks::<4>().0.iter();
         let near = |p: &&[u8; 4]| (0..3).all(|i| p[i].abs_diff(want[i]) <= 18);
         pixels.filter(near).count()
     };
     let without = gpu.image(&frame);
-    frame.floors = Some(Arc::new(FloorMesh::new(floors)));
+    frame.show_floors(1, Arc::new(FloorMesh::new(&floors)));
     let with = gpu.image(&frame);
-    for effect in [FloorEffect::Burning, FloorEffect::Default] {
-        let [before, after] = [&without, &with].map(|image| close_to(image, effect));
-        eprintln!("{effect:?}: {before} pixels without and {after} with the overlay");
-        assert!(after > before + 5000, "{effect:?}: {before} to {after}");
-    }
+    let [lava, slides] = [(0x01, Steepness::Stand), (0x00, Steepness::Slide)]
+        .map(|(kind, steepness)| [&without, &with].map(|i| close_to(i, kind, steepness)));
+    eprintln!("lava: {lava:?}, slides: {slides:?}");
+    assert!(lava[0] > 5000 && lava[0] == lava[1], "{lava:?}");
+    assert!(slides[1] > slides[0] + 500, "{slides:?}");
 }
 
 fn isometric(zoom: f32, center: egui::Vec2, turn: egui::Vec2) -> Camera {
@@ -1221,14 +1252,19 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
     service.load_level(0x09).unwrap();
     let settings = Settings {
         draw_object_models: false,
+        render_collision_map: true,
         ..Settings::default()
     };
     let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
     let mut floors = FloorOverlay::default();
     floors.enabled = true;
-    floors.update(&service, None);
+    floors.update(&service, &settings, None);
     let session = service.session().unwrap();
-    let scene = Arc::new(Scene::from_session(session));
+    let mut scene = Scene::from_session(session);
+    for model in &mut scene.models {
+        model.outline = None;
+    }
+    let scene = Arc::new(scene);
     for (zoom, center, turn) in [
         (0.0, egui::Vec2::ZERO, egui::Vec2::ZERO),
         (1500.0, egui::Vec2::ZERO, egui::Vec2::ZERO),
@@ -1241,7 +1277,7 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
         let draw = |selection: &Selection| {
             let scene = scene.clone();
             let mut frame = frame_for(Some(session), scene, selection, None, &settings, &view);
-            frame.floors = floors.shown().cloned();
+            frame.show_floors(1, floors.shown().unwrap().clone());
             frame
         };
         let image = gpu.image(&draw(&selection));
@@ -1262,7 +1298,7 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
             .iter()
             .filter_map(|(i, pixel)| Some((i, floors.floor_at(&service, &view, *pixel)?)))
             .map(|(i, floor)| {
-                let want = floor_color(floor.effect, is_hard(&floor), floor.steepness);
+                let want = floor_color(floor.kind, floor.steepness);
                 (0..3).all(|c| floor_pixels[*i][c].abs_diff(want[c]) <= 24)
             })
             .collect();
@@ -1384,7 +1420,7 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
 
     let session = h.state.service.session().unwrap();
     let map = &session.level().unwrap().area(1).unwrap().collision;
-    let rows = surface_rows(map, session.floor_rules());
+    let rows = surface_rows(map, None, session.floor_rules());
     let mut listed: Vec<[u8; 3]> = rows.iter().map(|r| r.color).collect();
     let model = SceneModel::from_collision(map);
     let mut drawn: Vec<[u8; 3]> = model.meshes[0]
@@ -1407,14 +1443,14 @@ fn the_collision_map_has_a_legend_with_the_colors_it_is_drawn_in() {
     let (first, second) = vertices.split_at(vertices.len() / 2);
     assert!(first.iter().zip(second).all(|(a, b)| a.color == b.color));
     assert_eq!(
-        surface_rows(&split, session.floor_rules()).len(),
+        surface_rows(&split, None, session.floor_rules()).len(),
         rows.len()
     );
 
     h.click("Floor effects");
     assert!(h.shows("Steep jump") && h.shows(not_slippery));
     h.state.settings.render_collision_map = false;
-    assert!(!h.shows(not_slippery));
+    assert!(!h.shows("Steep jump") && !h.shows(not_slippery));
 }
 
 #[test]
