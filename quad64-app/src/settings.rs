@@ -43,6 +43,7 @@ pub struct Settings {
     pub wireframe: bool,
     pub backface_culling: bool,
     pub lighting: bool,
+    pub translucency: bool,
     pub draw_object_models: bool,
     pub render_collision_map: bool,
     pub field_of_view: f32,
@@ -62,6 +63,7 @@ impl Default for Settings {
             wireframe: false,
             backface_culling: false,
             lighting: true,
+            translucency: true,
             draw_object_models: true,
             render_collision_map: false,
             field_of_view: 60.0,
@@ -124,7 +126,7 @@ mod tests {
     #[test]
     fn defaults_match_original_globals() {
         let s = Settings::default();
-        assert!(s.draw_object_models);
+        assert!(s.draw_object_models && s.translucency);
         assert!(!s.wireframe && !s.backface_culling && !s.render_collision_map);
         assert!(!s.auto_load_rom && !s.auto_save_on_launch);
         assert_eq!((s.field_of_view, s.near, s.far), (60.0, 100.0, 100_000.0));

@@ -199,6 +199,10 @@ fn settings(ctx: &egui::Context, state: &mut AppState) {
         ui.checkbox(&mut draft.wireframe, "Enable wireframe");
         ui.checkbox(&mut draft.backface_culling, "Enable backface culling");
         ui.checkbox(&mut draft.lighting, "Enable lighting");
+        ui.checkbox(&mut draft.translucency, "Enable translucency")
+            .on_hover_text(
+                "Turn off to draw see-through surfaces solid, which is faster on slow GPUs",
+            );
         ui.checkbox(&mut draft.draw_object_models, "Draw Object Models");
         ui.horizontal(|ui| {
             ui.label("Render Map");

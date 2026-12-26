@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const SIZE: [u32; 2] = [2560, 1408];
+const FACING_DISTANCES: [f32; 2] = [2000.0, 5000.0];
 const TURNS: usize = 8;
 const WARM_UP: usize = 20;
 const FRAMES: usize = 21;
@@ -148,10 +149,32 @@ fn views(session: &RomSession, scene: &Scene, settings: &Settings) -> Vec<Projec
             Projector { view, ..start }
         })
     };
+    let facing = scene.areas[&area]
+        .visual
+        .iter()
+        .flat_map(|visual| &scene.models[*visual].meshes)
+        .filter(|mesh| mesh.translucency.is_some())
+        .flat_map(|mesh| {
+            let at = |i: &u32| Vec3::from(mesh.vertices[*i as usize].position);
+            let corners = |t: &[u32]| [at(&t[0]), at(&t[1]), at(&t[2])];
+            let cross = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a);
+            let triangles = mesh.triangles.chunks_exact(3).map(corners);
+            let largest = triangles
+                .max_by(|a, b| cross(*a).length().total_cmp(&cross(*b).length()))
+                .unwrap();
+            let normal = cross(largest).normalize_or(Vec3::Y);
+            let middle = largest.into_iter().sum::<Vec3>() / 3.0;
+            FACING_DISTANCES.map(|distance| {
+                let up = normal.any_orthogonal_vector();
+                let view = look_at_mat4(middle + normal * distance, middle, up);
+                Projector { view, ..start }
+            })
+        });
     [start]
         .into_iter()
         .chain(turned(1.0, 1.0, 0.0))
         .chain(turned(0.01, 0.1, 1.0))
+        .chain(facing)
         .collect()
 }
 
@@ -162,14 +185,23 @@ fn main() {
     let images = args.next();
     let mut session = RomSession::open(&path).unwrap();
     session.switch_level(level).unwrap();
-    let scene = Arc::new(Scene::from_session(&session));
-    let settings = Settings::default();
+    let mut scene = Scene::from_session(&session);
+    let settings = Settings {
+        translucency: std::env::var_os("SOLID").is_none(),
+        ..Settings::default()
+    };
     let start = Instant::now();
     let mut gpu = Gpu::new();
     println!("renderer: {:.1} ms", start.elapsed().as_secs_f64() * 1e3);
     let selection = Selection::default();
     let mut total = [0.0; 2];
     let views = views(&session, &scene, &settings);
+    if std::env::var_os("NO_TRANSLUCENT").is_some() {
+        for model in &mut scene.models {
+            model.meshes.retain(|mesh| mesh.translucency.is_none());
+        }
+    }
+    let scene = Arc::new(scene);
     for (i, view) in views.iter().enumerate() {
         let frame = frame_for(
             Some(&session),

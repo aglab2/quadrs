@@ -228,6 +228,7 @@ pub fn frame_for(
         wireframe: settings.wireframe,
         cull_back_faces: settings.backface_culling,
         lighting: settings.lighting,
+        translucency: settings.translucency,
         scene,
     };
     let area = session.and_then(|s| s.current_area_id().ok());

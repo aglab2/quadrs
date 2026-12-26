@@ -73,6 +73,7 @@ pub struct Frame {
     pub wireframe: bool,
     pub cull_back_faces: bool,
     pub lighting: bool,
+    pub translucency: bool,
 }
 
 impl Frame {
@@ -139,18 +140,21 @@ struct MeshStyle {
     writes_depth: bool,
     is_decal: bool,
     is_wire: bool,
+    is_solid: bool,
 }
 
 impl MeshStyle {
     fn new(mesh: &GpuMesh, frame: &Frame) -> Self {
         let translucency = mesh.translucency.filter(|_| !frame.wireframe);
+        let is_solid = translucency.is_some() && !frame.translucency;
         let forced = (frame.cull_back_faces && !frame.wireframe).then_some(CulledFace::Back);
         Self {
             combiner: mesh.combiner,
             culled: translucency.and_then(|t| t.culled).or(forced),
-            writes_depth: translucency.is_none_or(|t| t.writes_depth),
+            writes_depth: is_solid || translucency.is_none_or(|t| t.writes_depth),
             is_decal: translucency.is_some_and(|t| t.is_decal),
             is_wire: frame.wireframe,
+            is_solid,
         }
     }
 }
@@ -368,7 +372,7 @@ impl MeshPipelines {
                 CulledFace::Back => wgpu::Face::Back,
                 CulledFace::Front => wgpu::Face::Front,
             }),
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            blend: (!style.is_solid).then_some(wgpu::BlendState::ALPHA_BLENDING),
             depth: wgpu::DepthStencilState {
                 depth_write_enabled: Some(style.writes_depth),
                 bias: if style.is_decal {

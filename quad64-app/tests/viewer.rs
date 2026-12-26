@@ -410,6 +410,7 @@ fn lit_quad(gpu: &mut Gpu, set: &LightSet, view: Mat4, transform: Mat4, lighting
         clear: [0.0; 3],
         wireframe: false,
         cull_back_faces: false,
+        translucency: true,
         lighting,
     });
     let at = ((SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) * 4) as usize;
@@ -477,7 +478,7 @@ fn every_light_of_a_set_adds_up() {
 #[test]
 fn translucent_surfaces_blend_with_what_is_behind_them() {
     let Some(mut gpu) = Gpu::new() else { return };
-    let mut center = |meshes: Vec<SceneMesh>| {
+    let mut center_of = |meshes: Vec<SceneMesh>, translucency: bool| {
         let mut scene = Scene::empty();
         scene.models.push(SceneModel {
             meshes,
@@ -500,6 +501,7 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
             clear: [0.0; 3],
             wireframe: false,
             cull_back_faces: false,
+            translucency,
             lighting: true,
         });
         let at = ((SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) * 4) as usize;
@@ -511,8 +513,14 @@ fn translucent_surfaces_blend_with_what_is_behind_them() {
         writes_depth: false,
         is_decal: false,
     };
-    let green = |z| translucent_quad(z, HALF_GREEN, surface);
+    let green = |z: f32| translucent_quad(z, HALF_GREEN, surface);
     let wall = || screen_quad(0.5, RED);
+    assert_eq!(
+        center_of(vec![green(0.2), green(0.3), wall()], false),
+        [0.0, 4.0, 0.0]
+    );
+    assert_eq!(center_of(vec![green(0.8), wall()], false), [4.0, 0.0, 0.0]);
+    let mut center = |meshes| center_of(meshes, true);
 
     assert_eq!(center(vec![green(0.2), wall()]), [2.0, 2.0, 0.0]);
     assert_eq!(center(vec![green(0.8), wall()]), [4.0, 0.0, 0.0]);
@@ -754,6 +762,7 @@ fn the_placeholder_floor_and_every_render_option_draw() {
         |s: &mut Settings| s.wireframe = true,
         |s: &mut Settings| s.backface_culling = true,
         |s: &mut Settings| s.lighting = false,
+        |s: &mut Settings| s.translucency = false,
         |s: &mut Settings| s.draw_object_models = false,
         |s: &mut Settings| s.render_collision_map = true,
     ] {
