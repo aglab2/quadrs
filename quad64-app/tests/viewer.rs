@@ -334,10 +334,10 @@ fn like_the_original(mut scene: Scene) -> Scene {
             }
             texture.filter = TextureFilter::Linear;
         }
-        let mut lighting = mesh.material.lighting;
+        let mut lighting = mesh.material.inputs.lighting;
         lighting.lights[0].color = lighting.lights[0].color.map(|c| c * 255.0 / 256.0);
         mesh.material = SceneMaterial::default();
-        mesh.material.lighting = lighting;
+        mesh.material.inputs.lighting = lighting;
         mesh.translucency = None;
         for vertex in &mut mesh.vertices {
             vertex.color[3] = 1.0;
@@ -387,7 +387,7 @@ fn lit_quad(gpu: &mut Gpu, set: &LightSet, view: Mat4, transform: Mat4, lighting
     for vertex in &mut quad.vertices {
         vertex.normal = [0, 0, 127, 0];
     }
-    quad.material.lighting = set.into();
+    quad.material.inputs.lighting = set.into();
     let mut scene = Scene::empty();
     scene.models.push(SceneModel {
         meshes: vec![quad],

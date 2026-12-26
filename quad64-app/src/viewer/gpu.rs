@@ -1,6 +1,6 @@
 use crate::memory::release_unused;
 use crate::viewer::floors::FloorMesh;
-use crate::viewer::scene::{Scene, SceneMaterial, SceneMesh, SceneTexture, Vertex};
+use crate::viewer::scene::{Scene, SceneCombiner, SceneInputs, SceneMesh, SceneTexture, Vertex};
 use crate::viewer::walls::{ShownWalls, StripVertex, WallBox};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -8,7 +8,8 @@ use eframe::wgpu::util::DeviceExt;
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec4};
 use quad64_sm64::{CulledFace, TextureFilter, TextureWrap, Translucency};
-use std::collections::HashMap;
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
@@ -107,6 +108,7 @@ struct MeshPlace {
 struct GpuMesh {
     place: MeshPlace,
     material: wgpu::BindGroup,
+    combiner: SceneCombiner,
     translucency: Option<Translucency>,
 }
 
@@ -131,10 +133,26 @@ struct Target {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct TranslucentStyle {
+struct MeshStyle {
+    combiner: SceneCombiner,
     culled: Option<CulledFace>,
     writes_depth: bool,
     is_decal: bool,
+    is_wire: bool,
+}
+
+impl MeshStyle {
+    fn new(mesh: &GpuMesh, frame: &Frame) -> Self {
+        let translucency = mesh.translucency.filter(|_| !frame.wireframe);
+        let forced = (frame.cull_back_faces && !frame.wireframe).then_some(CulledFace::Back);
+        Self {
+            combiner: mesh.combiner,
+            culled: translucency.and_then(|t| t.culled).or(forced),
+            writes_depth: translucency.is_none_or(|t| t.writes_depth),
+            is_decal: translucency.is_some_and(|t| t.is_decal),
+            is_wire: frame.wireframe,
+        }
+    }
 }
 
 struct GpuWalls {
@@ -143,10 +161,6 @@ struct GpuWalls {
 }
 
 struct Pipelines {
-    solid: wgpu::RenderPipeline,
-    culled: wgpu::RenderPipeline,
-    wire: wgpu::RenderPipeline,
-    translucent: HashMap<TranslucentStyle, wgpu::RenderPipeline>,
     outline: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     boxes: wgpu::RenderPipeline,
@@ -154,26 +168,15 @@ struct Pipelines {
     floors: wgpu::RenderPipeline,
 }
 
-impl Pipelines {
-    fn for_mesh(&self, mesh: &GpuMesh, frame: &Frame) -> &wgpu::RenderPipeline {
-        match mesh.translucency {
-            _ if frame.wireframe => &self.wire,
-            Some(t) => {
-                let forced = frame.cull_back_faces.then_some(CulledFace::Back);
-                &self.translucent[&TranslucentStyle {
-                    culled: t.culled.or(forced),
-                    writes_depth: t.writes_depth,
-                    is_decal: t.is_decal,
-                }]
-            }
-            None if frame.cull_back_faces => &self.culled,
-            None => &self.solid,
-        }
-    }
+struct MeshPipelines {
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    built: HashMap<MeshStyle, wgpu::RenderPipeline>,
 }
 
 pub struct Renderer {
     pipelines: Pipelines,
+    mesh_pipelines: MeshPipelines,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
@@ -241,38 +244,166 @@ fn wall_buffers<T: Pod>(device: &wgpu::Device, items: &[T]) -> Vec<(wgpu::Buffer
         .collect()
 }
 
+const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 8 => Snorm8x4];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+const MESH_BUFFERS: [Option<wgpu::VertexBufferLayout>; 2] = [
+    Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &MESH_ATTRIBUTES,
+    }),
+    Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<Instance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &INSTANCE_ATTRIBUTES,
+    }),
+];
+
+fn solid_depth() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
+
+struct PipelineParts<'a> {
+    label: &'a str,
+    layout: &'a wgpu::PipelineLayout,
+    shader: &'a wgpu::ShaderModule,
+    vertex: &'a str,
+    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+    fragment: &'a str,
+    constants: &'a [(&'a str, f64)],
+    topology: wgpu::PrimitiveTopology,
+    cull_mode: Option<wgpu::Face>,
+    blend: Option<wgpu::BlendState>,
+    depth: wgpu::DepthStencilState,
+}
+
+impl PipelineParts<'_> {
+    fn build(self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(self.label),
+            layout: Some(self.layout),
+            vertex: wgpu::VertexState {
+                module: self.shader,
+                entry_point: Some(self.vertex),
+                compilation_options: Default::default(),
+                buffers: self.buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: self.topology,
+                cull_mode: self.cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(self.depth),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: self.shader,
+                entry_point: Some(self.fragment),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: self.constants,
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FRAME_FORMAT,
+                    blend: self.blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
+impl MeshPipelines {
+    fn new(
+        device: &wgpu::Device,
+        shader: wgpu::ShaderModule,
+        camera: &wgpu::BindGroupLayout,
+        texture: &wgpu::BindGroupLayout,
+    ) -> Self {
+        Self {
+            shader,
+            layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("viewer textured"),
+                bind_group_layouts: &[Some(camera), Some(texture)],
+                immediate_size: 0,
+            }),
+            built: HashMap::new(),
+        }
+    }
+
+    fn build(&self, device: &wgpu::Device, style: MeshStyle) -> wgpu::RenderPipeline {
+        let SceneCombiner { mode, cycles } = style.combiner;
+        let [first_color, first_alpha, second_color, second_alpha] = cycles.map(f64::from);
+        PipelineParts {
+            label: "viewer mesh",
+            layout: &self.layout,
+            shader: &self.shader,
+            vertex: "mesh_vertex",
+            buffers: &MESH_BUFFERS,
+            fragment: "mesh_fragment",
+            constants: &[
+                ("mode", f64::from(mode)),
+                ("first_color", first_color),
+                ("first_alpha", first_alpha),
+                ("second_color", second_color),
+                ("second_alpha", second_alpha),
+            ],
+            topology: if style.is_wire {
+                wgpu::PrimitiveTopology::LineList
+            } else {
+                wgpu::PrimitiveTopology::TriangleList
+            },
+            cull_mode: style.culled.map(|face| match face {
+                CulledFace::Back => wgpu::Face::Back,
+                CulledFace::Front => wgpu::Face::Front,
+            }),
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            depth: wgpu::DepthStencilState {
+                depth_write_enabled: Some(style.writes_depth),
+                bias: if style.is_decal {
+                    DECAL_BIAS
+                } else {
+                    Default::default()
+                },
+                ..solid_depth()
+            },
+        }
+        .build(device)
+    }
+
+    fn prepare(&mut self, device: &wgpu::Device, styles: impl Iterator<Item = MeshStyle>) {
+        let missing: HashSet<_> = styles.filter(|s| !self.built.contains_key(s)).collect();
+        let built: Vec<_> = missing
+            .into_par_iter()
+            .map(|style| (style, self.build(device, style)))
+            .collect();
+        self.built.extend(built);
+    }
+}
+
 fn pipelines(
     device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
     camera: &wgpu::BindGroupLayout,
-    texture: &wgpu::BindGroupLayout,
 ) -> Pipelines {
-    let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-    let textured = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("viewer textured"),
-        bind_group_layouts: &[Some(camera), Some(texture)],
-        immediate_size: 0,
-    });
-    let plain = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    use wgpu::PrimitiveTopology::{LineList, TriangleList};
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("viewer lines"),
         bind_group_layouts: &[Some(camera)],
         immediate_size: 0,
     });
-    let mesh_attributes =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 8 => Snorm8x4];
-    let instance_attributes = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
     let line_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
-    let mesh_buffers = [
-        Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &mesh_attributes,
-        }),
-        Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<Instance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &instance_attributes,
-        }),
-    ];
     let line_buffers = [Some(wgpu::VertexBufferLayout {
         array_stride: size_of::<LineVertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -289,13 +420,6 @@ fn pipelines(
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &wall_attributes,
     })];
-    let solid_depth = wgpu::DepthStencilState {
-        format: DEPTH_FORMAT,
-        depth_write_enabled: Some(true),
-        depth_compare: Some(wgpu::CompareFunction::LessEqual),
-        stencil: Default::default(),
-        bias: Default::default(),
-    };
     let wall_depth = wgpu::DepthStencilState {
         depth_write_enabled: Some(false),
         bias: wgpu::DepthBiasState {
@@ -303,7 +427,7 @@ fn pipelines(
             slope_scale: -2.0,
             clamp: 0.0,
         },
-        ..solid_depth.clone()
+        ..solid_depth()
     };
     let once = wgpu::StencilFaceState {
         compare: wgpu::CompareFunction::NotEqual,
@@ -319,139 +443,32 @@ fn pipelines(
         },
         ..wall_depth.clone()
     };
-    let build = |label,
-                 layout,
-                 vertex,
-                 buffers: &[_],
-                 fragment,
-                 topology,
-                 cull_mode,
-                 blend,
-                 depth: &wgpu::DepthStencilState| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some(vertex),
-                compilation_options: Default::default(),
-                buffers,
-            },
-            primitive: wgpu::PrimitiveState {
-                topology,
-                cull_mode,
-                ..Default::default()
-            },
-            depth_stencil: Some(depth.clone()),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(fragment),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: FRAME_FORMAT,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-    use wgpu::PrimitiveTopology::{LineList, TriangleList};
-    let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
-    let mesh = |label, topology, cull, depth: &wgpu::DepthStencilState| {
-        build(
+    let build = |label, vertex, buffers: &[_], topology, blend, depth: &wgpu::DepthStencilState| {
+        PipelineParts {
             label,
-            &textured,
-            "mesh_vertex",
-            &mesh_buffers,
-            "mesh_fragment",
-            topology,
-            cull,
-            alpha,
-            depth,
-        )
-    };
-    let wall = |label, vertex, buffers, depth| {
-        build(
-            label,
-            &plain,
+            layout: &layout,
+            shader,
             vertex,
             buffers,
-            "line_fragment",
-            TriangleList,
-            None,
-            alpha,
-            depth,
-        )
+            fragment: "line_fragment",
+            constants: &[],
+            topology,
+            cull_mode: None,
+            blend,
+            depth: depth.clone(),
+        }
+        .build(device)
     };
-    let translucent = |style: TranslucentStyle| {
-        let face = style.culled.map(|face| match face {
-            CulledFace::Back => wgpu::Face::Back,
-            CulledFace::Front => wgpu::Face::Front,
-        });
-        let bias = if style.is_decal {
-            DECAL_BIAS
-        } else {
-            Default::default()
-        };
-        let depth = wgpu::DepthStencilState {
-            depth_write_enabled: Some(style.writes_depth),
-            bias,
-            ..solid_depth.clone()
-        };
-        (
-            style,
-            mesh("viewer translucent", TriangleList, face, &depth),
-        )
+    let lines = |label, vertex, buffers: &[_]| {
+        build(label, vertex, buffers, LineList, None, &solid_depth())
     };
-    let styles = [None, Some(CulledFace::Back), Some(CulledFace::Front)]
-        .into_iter()
-        .flat_map(|culled| {
-            [(false, false), (false, true), (true, false), (true, true)].map(
-                |(writes_depth, is_decal)| TranslucentStyle {
-                    culled,
-                    writes_depth,
-                    is_decal,
-                },
-            )
-        });
+    let wall = |label, vertex, buffers: &[_], depth| {
+        let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
+        build(label, vertex, buffers, TriangleList, alpha, depth)
+    };
     Pipelines {
-        solid: mesh("viewer solid", TriangleList, None, &solid_depth),
-        culled: mesh(
-            "viewer culled",
-            TriangleList,
-            Some(wgpu::Face::Back),
-            &solid_depth,
-        ),
-        wire: mesh("viewer wireframe", LineList, None, &solid_depth),
-        translucent: styles.map(translucent).collect(),
-        outline: build(
-            "viewer outline",
-            &plain,
-            "outline_vertex",
-            &mesh_buffers,
-            "line_fragment",
-            LineList,
-            None,
-            None,
-            &solid_depth,
-        ),
-        lines: build(
-            "viewer lines",
-            &plain,
-            "line_vertex",
-            &line_buffers,
-            "line_fragment",
-            LineList,
-            None,
-            None,
-            &solid_depth,
-        ),
+        outline: lines("viewer outline", "outline_vertex", &MESH_BUFFERS),
+        lines: lines("viewer lines", "line_vertex", &line_buffers),
         boxes: wall(
             "viewer invisible walls",
             "box_vertex",
@@ -572,8 +589,10 @@ impl Renderer {
                 resource: camera.as_entire_binding(),
             }],
         });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         Self {
-            pipelines: pipelines(device, &camera_layout, &texture_layout),
+            pipelines: pipelines(device, &shader, &camera_layout),
+            mesh_pipelines: MeshPipelines::new(device, shader, &camera_layout, &texture_layout),
             camera,
             camera_group,
             texture_layout,
@@ -660,7 +679,7 @@ impl Renderer {
         self.scene = None;
         let mut known = std::mem::take(&mut self.textures);
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
-        let stride = size_of::<SceneMaterial>().next_multiple_of(alignment);
+        let stride = size_of::<SceneInputs>().next_multiple_of(alignment);
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut materials: Vec<u8> = Vec::new();
@@ -673,7 +692,7 @@ impl Renderer {
             indices.extend(mesh.edges());
             let (triangles, edges) = (first..last, last..indices.len() as u32);
             let material = materials.len() as u64;
-            materials.extend_from_slice(bytemuck::bytes_of(&mesh.material));
+            materials.extend_from_slice(bytemuck::bytes_of(&mesh.material.inputs));
             materials.resize(material as usize + stride, 0);
             MeshPlace {
                 base_vertex,
@@ -711,10 +730,11 @@ impl Renderer {
                         let uniform = wgpu::BufferBinding {
                             buffer: &materials,
                             offset: place.material,
-                            size: wgpu::BufferSize::new(size_of::<SceneMaterial>() as u64),
+                            size: wgpu::BufferSize::new(size_of::<SceneInputs>() as u64),
                         };
                         GpuMesh {
                             material: self.material(device, queue, &mut known, mesh, uniform),
+                            combiner: mesh.material.combiner,
                             translucency: mesh.translucency,
                             place,
                         }
@@ -831,6 +851,16 @@ impl Renderer {
         let (Some(target), Some(scene)) = (&self.target, &self.scene) else {
             return;
         };
+        let mut visible: Vec<(u32, &GpuMesh, MeshStyle)> = (0..)
+            .zip(&frame.draws)
+            .filter_map(|(i, draw)| Some((i, scene.models.get(draw.model)?)))
+            .flat_map(|(i, model)| model.meshes.iter().map(move |mesh| (i, mesh)))
+            .map(|(i, mesh)| (i, mesh, MeshStyle::new(mesh, frame)))
+            .collect();
+        visible.sort_by_key(|(_, mesh, _)| mesh.translucency.map(|t| t.layer));
+        let runs = visible.chunk_by(|(_, _, a), (_, _, b)| a == b);
+        self.mesh_pipelines
+            .prepare(device, runs.clone().map(|run| run[0].2));
         let [r, g, b] = frame.clear;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("viewer"),
@@ -863,21 +893,17 @@ impl Renderer {
             pass.set_vertex_buffer(0, scene.vertices.slice(..));
             pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_vertex_buffer(1, instances.slice(..));
-            let mut visible: Vec<(u32, &GpuMesh)> = (0..)
-                .zip(&frame.draws)
-                .filter_map(|(i, draw)| Some((i, scene.models.get(draw.model)?)))
-                .flat_map(|(i, model)| model.meshes.iter().map(move |mesh| (i, mesh)))
-                .collect();
-            visible.sort_by_key(|(_, mesh)| mesh.translucency.map(|t| t.layer));
-            for (i, mesh) in visible {
-                pass.set_pipeline(self.pipelines.for_mesh(mesh, frame));
-                let indices = if frame.wireframe {
-                    &mesh.place.edges
-                } else {
-                    &mesh.place.triangles
-                };
-                pass.set_bind_group(1, &mesh.material, &[]);
-                pass.draw_indexed(indices.clone(), mesh.place.base_vertex, i..i + 1);
+            for run in runs {
+                pass.set_pipeline(&self.mesh_pipelines.built[&run[0].2]);
+                for (i, mesh, _) in run {
+                    let indices = if frame.wireframe {
+                        &mesh.place.edges
+                    } else {
+                        &mesh.place.triangles
+                    };
+                    pass.set_bind_group(1, &mesh.material, &[]);
+                    pass.draw_indexed(indices.clone(), mesh.place.base_vertex, *i..*i + 1);
+                }
             }
             if !frame.wireframe {
                 pass.set_pipeline(&self.pipelines.outline);

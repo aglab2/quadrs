@@ -37,16 +37,27 @@ pub struct SceneTexture {
     pub filter: TextureFilter,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SceneMaterial {
+    pub combiner: SceneCombiner,
+    pub inputs: SceneInputs,
+}
+
+/// Each cycle packs its four selectors from the lowest bits up, 4 bits each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SceneCombiner {
+    pub mode: u32,
+    pub cycles: [u16; 4],
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
-pub struct SceneMaterial {
-    pub cycles: [[u32; 4]; 4],
+pub struct SceneInputs {
     pub environment: [f32; 4],
     pub primitive: [f32; 4],
     pub second_uv: [f32; 4],
     pub primitive_lod: f32,
-    pub mode: u32,
-    padding: [u32; 2],
+    padding: [u32; 3],
     pub lighting: SceneLighting,
 }
 
@@ -87,27 +98,41 @@ impl From<&LightSet> for SceneLighting {
     }
 }
 
-impl SceneMaterial {
+impl SceneCombiner {
     const OPAQUE: u32 = 1;
     const CUTOUT: u32 = 2;
     const TRANSLUCENT: u32 = 3;
 
-    pub fn new(material: &CombinedMaterial, second_uv: [f32; 4]) -> Self {
-        let color = |c: [u8; 4]| c.map(|v| f32::from(v) / 255.0);
+    fn new(material: &CombinedMaterial) -> Self {
         let [first, second] = material.combiner.cycles;
         Self {
-            cycles: [first.color, first.alpha, second.color, second.alpha]
-                .map(|terms| terms.map(|input| input as u32)),
-            environment: color(material.environment),
-            primitive: color(material.primitive),
-            second_uv,
-            primitive_lod: f32::from(material.primitive_lod) / 256.0,
+            cycles: [first.color, first.alpha, second.color, second.alpha].map(|terms| {
+                terms
+                    .into_iter()
+                    .rev()
+                    .fold(0, |packed, input| packed << 4 | input as u16)
+            }),
             mode: match material.alpha {
                 AlphaMode::Opaque => Self::OPAQUE,
                 AlphaMode::Cutout => Self::CUTOUT,
                 AlphaMode::Translucent => Self::TRANSLUCENT,
             },
-            ..Self::default()
+        }
+    }
+}
+
+impl SceneMaterial {
+    pub fn new(material: &CombinedMaterial, second_uv: [f32; 4]) -> Self {
+        let color = |c: [u8; 4]| c.map(|v| f32::from(v) / 255.0);
+        Self {
+            combiner: SceneCombiner::new(material),
+            inputs: SceneInputs {
+                environment: color(material.environment),
+                primitive: color(material.primitive),
+                second_uv,
+                primitive_lod: f32::from(material.primitive_lod) / 256.0,
+                ..SceneInputs::default()
+            },
         }
     }
 }
@@ -300,6 +325,12 @@ impl SceneMesh {
                 normal,
             })
             .collect();
+        let mut material = mesh
+            .combined
+            .as_ref()
+            .map(|m| SceneMaterial::new(m, second_uv))
+            .unwrap_or_default();
+        material.inputs.lighting = mesh.lights.as_ref().map(Into::into).unwrap_or_default();
         Self {
             vertices,
             triangles: mesh.indices.clone(),
@@ -308,14 +339,7 @@ impl SceneMesh {
                 .second_texture
                 .as_ref()
                 .and_then(|second| texture(&second.texture)),
-            material: SceneMaterial {
-                lighting: mesh.lights.as_ref().map(Into::into).unwrap_or_default(),
-                ..mesh
-                    .combined
-                    .as_ref()
-                    .map(|m| SceneMaterial::new(m, second_uv))
-                    .unwrap_or_default()
-            },
+            material,
             translucency: mesh.combined.and_then(|m| m.translucency),
         }
     }
@@ -641,7 +665,7 @@ mod tests {
                 indices: vec![0; 3],
                 triangle_layers: vec![1],
             });
-            let [scale, _, offset, _] = mesh.material.second_uv;
+            let [scale, _, offset, _] = mesh.material.inputs.second_uv;
             let uv = mesh.vertices[0].uv[0];
             [uv * 4.0, (uv * scale + offset) * 8.0]
         };

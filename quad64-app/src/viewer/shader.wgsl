@@ -7,6 +7,12 @@ struct Camera {
     is_lighting_on: u32,
 }
 
+override mode: u32 = PLAIN;
+override first_color: u32 = 0;
+override first_alpha: u32 = 0;
+override second_color: u32 = 0;
+override second_alpha: u32 = 0;
+
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var surface: texture_2d<f32>;
 @group(1) @binding(1) var surface_sampler: sampler;
@@ -15,12 +21,10 @@ struct Camera {
 @group(1) @binding(4) var<uniform> material: Material;
 
 struct Material {
-    cycles: array<vec4<u32>, 4>,
     environment: vec4<f32>,
     primitive: vec4<f32>,
     second_uv: vec4<f32>,
     primitive_lod: f32,
-    mode: u32,
     lighting: Lighting,
 }
 
@@ -67,18 +71,12 @@ fn combiner_input(selector: u32, combined: vec4<f32>, sources: Sources) -> vec4<
     }
 }
 
-fn combine(terms: vec4<u32>, combined: vec4<f32>, sources: Sources) -> vec4<f32> {
-    let a = combiner_input(terms.x, combined, sources);
-    let b = combiner_input(terms.y, combined, sources);
-    let c = combiner_input(terms.z, combined, sources);
-    let d = combiner_input(terms.w, combined, sources);
+fn combine(terms: u32, combined: vec4<f32>, sources: Sources) -> vec4<f32> {
+    let a = combiner_input(terms & 15u, combined, sources);
+    let b = combiner_input((terms >> 4u) & 15u, combined, sources);
+    let c = combiner_input((terms >> 8u) & 15u, combined, sources);
+    let d = combiner_input((terms >> 12u) & 15u, combined, sources);
     return (a - b) * c + d;
-}
-
-fn combine_cycle(cycle: u32, combined: vec4<f32>, sources: Sources) -> vec4<f32> {
-    let color = combine(material.cycles[cycle * 2u], combined, sources);
-    let alpha = combine(material.cycles[cycle * 2u + 1u], combined, sources);
-    return vec4<f32>(color.rgb, alpha.a);
 }
 
 struct MeshOut {
@@ -141,7 +139,7 @@ fn mesh_color(in: MeshOut) -> vec4<f32> {
     let texel0 = textureSample(surface, surface_sampler, in.uv);
     let second_uv = in.uv * material.second_uv.xy + material.second_uv.zw;
     let texel1 = textureSample(second_surface, second_sampler, second_uv);
-    if material.mode == PLAIN {
+    if mode == PLAIN {
         let color = texel0 * in.color;
         if color.a < 0.5 {
             discard;
@@ -149,12 +147,20 @@ fn mesh_color(in: MeshOut) -> vec4<f32> {
         return color;
     }
     let sources = Sources(texel0, texel1, in.color);
-    let first = combine_cycle(0u, vec4<f32>(0.0), sources);
-    let color = clamp(combine_cycle(1u, first, sources), vec4<f32>(0.0), vec4<f32>(1.0));
-    if material.mode == OPAQUE {
+    let none = vec4<f32>(0.0);
+    let first = vec4<f32>(
+        combine(first_color, none, sources).rgb,
+        combine(first_alpha, none, sources).a,
+    );
+    let second = vec4<f32>(
+        combine(second_color, first, sources).rgb,
+        combine(second_alpha, first, sources).a,
+    );
+    let color = clamp(second, vec4<f32>(0.0), vec4<f32>(1.0));
+    if mode == OPAQUE {
         return vec4<f32>(color.rgb, 1.0);
     }
-    if color.a < select(0.004, 0.5, material.mode == CUTOUT) {
+    if color.a < select(0.004, 0.5, mode == CUTOUT) {
         discard;
     }
     return color;
