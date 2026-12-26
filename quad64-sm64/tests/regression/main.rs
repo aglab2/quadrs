@@ -465,3 +465,36 @@ fn unknown_and_extra_level_ids() {
         objects(&mut retail, RETARGETED_LEVEL)
     );
 }
+
+#[test]
+fn undone_edits_restore_the_rom_and_the_level() {
+    let Some(us) = us_rom() else { return };
+    let mut undone_kinds = 0;
+    for pick in PICKS {
+        let rom = variant(&us, pick.variant).unwrap();
+        let mut s = RomSession::from_bytes(rom.clone()).unwrap();
+        s.load_level(pick.level).unwrap();
+        let read = |s: &RomSession| read_item(s, pick.kind, pick.area, 0).unwrap();
+        let original = read(&s);
+        if item_address(&original).is_none() {
+            continue;
+        }
+        undone_kinds += 1;
+        assert!(!s.can_undo());
+        write_item(&mut s, known_edit(original)).unwrap();
+        let edited = s.data().to_vec();
+        s.load_level(0x10).unwrap();
+        let place = s.undo().unwrap().unwrap();
+        assert_eq!((place.level_id, place.area_id), (pick.level, pick.area));
+        assert_eq!(s.current_area_id().unwrap(), pick.area);
+        assert!(s.data() == rom, "{}:{}", pick.kind, pick.variant);
+        assert_eq!(read(&s), original);
+        assert!(!s.can_undo() && s.can_redo());
+        s.redo().unwrap().unwrap();
+        assert!(s.data() == edited, "{}:{}", pick.kind, pick.variant);
+        assert_eq!(stored_fields(read(&s)), stored_fields(known_edit(original)));
+        assert!(s.can_undo() && !s.can_redo());
+        assert_eq!(s.redo().unwrap(), None);
+    }
+    assert!(undone_kinds >= KINDS.len());
+}

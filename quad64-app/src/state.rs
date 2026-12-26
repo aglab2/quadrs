@@ -162,7 +162,7 @@ impl AppState {
         self.error = Some(message);
     }
 
-    fn reset_editing(&mut self) {
+    pub(crate) fn reset_editing(&mut self) {
         self.selection.clear();
         self.picker = None;
         self.rename = None;
@@ -399,6 +399,8 @@ impl AppState {
                 }
             }
             MenuAction::SaveRomAs => self.save_as_open = self.service.is_loaded(),
+            MenuAction::Undo => self.undo(),
+            MenuAction::Redo => self.redo(),
             MenuAction::LaunchRom => {
                 if self.service.is_loaded() {
                     self.launch_rom();

@@ -1,8 +1,10 @@
+use crate::dialogs::level_label;
 use crate::selection::ItemRef;
 use crate::state::AppState;
+use crate::viewer::CameraMode;
 use quad64_sm64::{
-    BehaviorNames, LevelObject, LevelWarp, ObjectData, ObjectFlags, ObjectKind, ObjectRef,
-    PresetChoice, ServiceError, ServiceResult,
+    BehaviorNames, EditPlace, LevelObject, LevelWarp, ObjectData, ObjectFlags, ObjectKind,
+    ObjectRef, PresetChoice, RomSession, ServiceError, ServiceResult,
 };
 
 pub const PARAM_FLAGS: [ObjectFlags; 4] = [
@@ -139,6 +141,40 @@ impl AppState {
                 Ok(())
             });
         self.report(result)
+    }
+
+    pub fn undo(&mut self) {
+        self.step_history("Undid", RomSession::undo);
+    }
+
+    pub fn redo(&mut self) {
+        self.step_history("Redid", RomSession::redo);
+    }
+
+    fn step_history(
+        &mut self,
+        done: &str,
+        step: impl FnOnce(&mut RomSession) -> ServiceResult<Option<EditPlace>>,
+    ) {
+        let level = self.service.current_level_id();
+        let area = self.service.current_area_id();
+        let Some(session) = self.service.session_mut() else {
+            return;
+        };
+        match step(session) {
+            Ok(None) => {}
+            Ok(Some(place)) => {
+                if level != Some(place.level_id) {
+                    self.viewport.camera.set_mode(CameraMode::Fly, None);
+                }
+                if (level, area) != (Some(place.level_id), Some(place.area_id)) {
+                    self.reset_editing();
+                }
+                let label = level_label(self.service.levels(), place.level_id);
+                self.status = format!("{done} an edit in {label}, area {}", place.area_id);
+            }
+            Err(e) => self.fail(format!("The edit history failed: {e}")),
+        }
     }
 
     fn place(

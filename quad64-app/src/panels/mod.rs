@@ -29,6 +29,10 @@ pub fn compose(ui: &mut egui::Ui, state: &mut AppState) -> PanelRects {
     let central = central::show(ui, state);
     picker::show(ui.ctx(), state);
     dialogs::show(ui.ctx(), state);
+    let dragging = ui.input(|i| i.pointer.any_down() && !i.pointer.any_pressed());
+    if !dragging && let Some(session) = state.service.session_mut() {
+        session.finish_edit();
+    }
     PanelRects {
         top_bar,
         sidebar,

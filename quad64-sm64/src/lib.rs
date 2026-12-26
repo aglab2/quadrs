@@ -17,6 +17,7 @@ pub mod fast3d;
 mod floor_effect;
 pub mod geolayout;
 mod handlers;
+mod history;
 pub mod invisible_walls;
 pub mod level;
 pub mod levelscript;
@@ -82,6 +83,7 @@ pub use geolayout::{
     GeoParser, GeoSource, LevelGeoLayout, parse_geo_layout, parse_geo_layout_partial,
     parse_level_geo_layouts,
 };
+pub use history::EditPlace;
 pub use invisible_walls::{
     CollisionEngine, InvisibleWall, SurfaceChoice, WallFinder, WallKind, WallRoutine, WallScene,
 };

@@ -53,15 +53,25 @@ impl eframe::App for Quad64App {
 }
 
 pub fn shortcuts(ctx: &egui::Context, state: &mut AppState) {
-    let pressed = |key| {
-        let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+    let pressed_with = |modifiers, key| {
+        let shortcut = egui::KeyboardShortcut::new(modifiers, key);
         ctx.input_mut(|i| i.consume_shortcut(&shortcut))
     };
+    let pressed = |key| pressed_with(egui::Modifiers::COMMAND, key);
     if pressed(egui::Key::O) {
         state.apply(MenuAction::OpenRom);
     }
     if pressed(egui::Key::S) && state.service.is_loaded() {
         state.apply(MenuAction::SaveRom);
+    }
+    if ctx.text_edit_focused() || ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    let shifted = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    if pressed_with(shifted, egui::Key::Z) || pressed(egui::Key::Y) {
+        state.apply(MenuAction::Redo);
+    } else if pressed(egui::Key::Z) {
+        state.apply(MenuAction::Undo);
     }
 }
 

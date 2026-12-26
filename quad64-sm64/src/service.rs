@@ -13,6 +13,7 @@ use crate::fast3d::{
 };
 use crate::floor_effect::FloorRules;
 use crate::geolayout::{GeoLayout, GeoSource};
+use crate::history::{Direction, EditHistory, EditPlace};
 use crate::invisible_walls::WallScene;
 use crate::level::{
     Area, Level, MacroObject, Object3D, ObjectData, SpecialObject, parse_level_from,
@@ -643,6 +644,7 @@ pub struct RomSession {
     level: Option<LoadedLevel>,
     behavior_names: BehaviorNames,
     object_combos: ObjectCombos,
+    history: EditHistory,
 }
 
 /// Hacks can leave a level without a script. Any other level leads through the same startup script.
@@ -721,6 +723,7 @@ impl RomSession {
             level: None,
             behavior_names,
             object_combos,
+            history: EditHistory::default(),
         })
     }
 
@@ -925,6 +928,48 @@ impl RomSession {
         Ok(())
     }
 
+    fn apply_edit(&mut self, area_id: u8, patch: &RomPatch) -> ServiceResult<()> {
+        let level_id = self.level()?.level_id();
+        let place = EditPlace { level_id, area_id };
+        self.history.record(place, self.buffer.data(), patch);
+        self.apply(patch)
+    }
+
+    /// Object and warp edits up to this call are undone in one step.
+    pub fn finish_edit(&mut self) {
+        self.history.close();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can(Direction::Undo)
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can(Direction::Redo)
+    }
+
+    /// Loads the level and area of the undone edit.
+    pub fn undo(&mut self) -> ServiceResult<Option<EditPlace>> {
+        self.step_history(Direction::Undo)
+    }
+
+    /// Loads the level and area of the repeated edit.
+    pub fn redo(&mut self) -> ServiceResult<Option<EditPlace>> {
+        self.step_history(Direction::Redo)
+    }
+
+    fn step_history(&mut self, direction: Direction) -> ServiceResult<Option<EditPlace>> {
+        let Some((place, patches)) = self.history.step(direction) else {
+            return Ok(None);
+        };
+        for patch in &patches {
+            self.apply(patch)?;
+        }
+        self.load_level(place.level_id)?;
+        self.load_area(place.area_id)?;
+        Ok(Some(place))
+    }
+
     fn level_mut(&mut self) -> ServiceResult<&mut LoadedLevel> {
         self.level.as_mut().ok_or(ServiceError::NoLevelLoaded)
     }
@@ -1008,7 +1053,7 @@ impl RomSession {
         let mut object = object;
         object.set_address(current.address());
         if let Some(p) = object.patch(self.buffer.data()) {
-            self.apply(&p)?;
+            self.apply_edit(id.area_id, &p)?;
             self.revision = next_revision();
         }
         let loaded = self.level_mut()?;
@@ -1072,7 +1117,7 @@ impl RomSession {
         let mut warp = warp;
         warp.set_address(current.address());
         if let Some(p) = warp.patch(self.buffer.data()) {
-            self.apply(&p)?;
+            self.apply_edit(id.area_id, &p)?;
             self.revision = next_revision();
         }
         let a = self

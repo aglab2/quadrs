@@ -399,3 +399,96 @@ fn settings_and_combo_names_survive_a_restart() {
     assert!(h.shows("My Bridge"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn undo(h: &mut Harness) {
+    h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    h.key(egui::Key::Z);
+    h.modifiers = egui::Modifiers::NONE;
+}
+
+fn redo(h: &mut Harness) {
+    h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    h.key(egui::Key::Z);
+    h.modifiers = egui::Modifiers::NONE;
+}
+
+#[test]
+fn edits_are_undone_and_redone_one_by_one() {
+    let Some(mut h) = loaded() else { return };
+    let mut roms = vec![rom_bytes(&h)];
+    h.click("Tilting Bridge");
+    h.enter("X", "-1234");
+    roms.push(rom_bytes(&h));
+    let pad = h.position("Move X/Z");
+    h.drag(pad, egui::vec2(30.0, 20.0));
+    roms.push(rom_bytes(&h));
+    h.click("Drop to ground");
+    roms.push(rom_bytes(&h));
+    assert!(roms.windows(2).all(|w| w[0] != w[1]));
+
+    let camera = h.state.viewport.camera.clone();
+    for rom in roms.iter().rev().skip(1) {
+        undo(&mut h);
+        assert!(rom_bytes(&h) == *rom);
+    }
+    undo(&mut h);
+    assert!(rom_bytes(&h) == roms[0]);
+    assert_eq!(h.state.selection.items(), [ItemRef::Object(regular(1))]);
+    assert_eq!(h.state.viewport.camera.position(), camera.position());
+    for rom in &roms[1..] {
+        redo(&mut h);
+        assert!(rom_bytes(&h) == *rom);
+    }
+
+    h.click("Edit");
+    h.click("Undo");
+    assert!(rom_bytes(&h) == roms[2]);
+    h.enter("X", "55");
+    assert!(!h.state.service.session().unwrap().can_redo());
+}
+
+#[test]
+fn undo_waits_for_the_end_of_a_drag_and_returns_to_the_edited_level() {
+    let Some(mut h) = loaded() else { return };
+    let original = rom_bytes(&h);
+    h.click("Tilting Bridge");
+    let pad = h.position("Move X/Z");
+    h.frame(vec![egui::Event::PointerMoved(pad)]);
+    h.button(pad, true);
+    for x in [10.0, 40.0] {
+        let at = pad + egui::vec2(x, 0.0);
+        h.frame(vec![egui::Event::PointerMoved(at)]);
+    }
+    let moved = rom_bytes(&h);
+    assert!(moved != original);
+    undo(&mut h);
+    assert!(rom_bytes(&h) == moved);
+    h.button(pad + egui::vec2(40.0, 0.0), false);
+
+    h.state.apply(MenuAction::LoadLevel(0x06));
+    undo(&mut h);
+    assert_eq!(h.state.service.current_level_id(), Some(BOB));
+    assert!(rom_bytes(&h) == original);
+    assert!(h.state.selection.is_empty());
+}
+
+#[test]
+fn undo_after_saving_marks_the_rom_as_changed() {
+    let Some(rom) = fixture() else { return };
+    let dir = temp_dir("undo-save");
+    let path = dir.join("hack.z64");
+    std::fs::copy(&rom, &path).unwrap();
+    let mut h = Harness::new();
+    assert!(h.state.open_rom(&path));
+    h.state.apply(MenuAction::LoadLevel(BOB));
+    h.click("Tilting Bridge");
+    h.enter("Z", "111");
+    assert!(h.state.save_rom());
+    undo(&mut h);
+    assert!(h.state.service.is_dirty());
+    assert!(h.state.save_rom());
+    assert!(std::fs::read(&path).unwrap() == std::fs::read(&rom).unwrap());
+    assert!(h.state.open_rom(&path));
+    assert!(!h.state.service.session().unwrap().can_redo());
+    std::fs::remove_dir_all(dir).unwrap();
+}
