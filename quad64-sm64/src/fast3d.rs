@@ -977,7 +977,7 @@ pub struct ModelTexture {
     pub tile: [u32; 2],
     pub is_partial: bool,
     pub is_mirrored: [bool; 2],
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<[u8]>,
     pub wrap_s: TextureWrap,
     pub wrap_t: TextureWrap,
     #[serde(default)]
@@ -999,7 +999,7 @@ impl ModelTexture {
             tile: [1, 1],
             is_partial: false,
             is_mirrored: [false; 2],
-            rgba: vec![0xFF; 4],
+            rgba: [0xFF; 4].into(),
             wrap_s: TextureWrap::Repeat,
             wrap_t: TextureWrap::Repeat,
             filter: TextureFilter::Linear,
@@ -1173,7 +1173,7 @@ impl TempMaterial {
             tile: texture.tile_size.map(u32::from),
             is_partial: texture.is_partial,
             is_mirrored: texture.is_mirrored,
-            rgba: texture.rgba,
+            rgba: texture.rgba.into(),
             wrap_s: texture.wrap[0],
             wrap_t: texture.wrap[1],
             filter: self.combiner.filter(),
@@ -1263,6 +1263,7 @@ pub struct ModelBuilder {
     meshes: Vec<TempMesh>,
     fog: Option<Fog>,
     combined: Option<(CombinerState, Option<CombinedMaterial>)>,
+    parsed: HashMap<(u32, Option<u8>), Arc<DisplayList>>,
 }
 
 impl Default for ModelBuilder {
@@ -1279,6 +1280,7 @@ impl Default for ModelBuilder {
             meshes: Vec::new(),
             fog: None,
             combined: None,
+            parsed: HashMap::new(),
         }
     }
 }
@@ -1710,23 +1712,30 @@ impl ModelBuilder {
         self.processing_texture = true;
     }
 
+    fn parsed(&mut self, banks: &SegmentBanks, address: u32, area: Option<u8>) -> Arc<DisplayList> {
+        self.parsed
+            .entry((address, area))
+            .or_insert_with(|| Arc::new(parse_display_list(banks, address, area)))
+            .clone()
+    }
+
     pub(crate) fn add_geo_display_list(
         &mut self,
         banks: &SegmentBanks,
         state: &mut Fast3DState,
         list: &GeoDisplayList,
         area: Option<u8>,
-    ) -> (Vec<DisplayList>, Result<()>) {
+    ) -> (Vec<Arc<DisplayList>>, Result<()>) {
         self.layer = list.layer;
         state
             .material
             .combiner
             .start_layer(list.layer, banks.layer_modes());
-        let parsed = parse_display_list(banks, list.address, area);
+        let parsed = self.parsed(banks, list.address, area);
         let material = list
             .material
             .or_else(|| banks.layer_material(list.layer, &parsed))
-            .map(|address| parse_display_list(banks, address, area));
+            .map(|address| self.parsed(banks, address, area));
         match material {
             Some(material) => {
                 let res = self.add_with_material(banks, state, &material, &parsed);
@@ -1837,6 +1846,10 @@ fn build_mesh(texture: ModelTexture, temp: TempMesh) -> Mesh {
         mesh.indices.push(i);
         seen.entry(vertex_key(*p, norm, *c)).or_insert(i);
     }
+    mesh.positions.shrink_to_fit();
+    mesh.tex_coords.shrink_to_fit();
+    mesh.colors.shrink_to_fit();
+    mesh.triangle_layers.shrink_to_fit();
     mesh
 }
 
@@ -1847,7 +1860,7 @@ pub struct ModelDisplayList {
     pub scale: u32,
     #[serde(default)]
     pub transform: Option<Transform>,
-    pub display_list: DisplayList,
+    pub display_list: Arc<DisplayList>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1857,14 +1870,18 @@ pub enum ModelSource {
     DisplayListModel(u16),
 }
 
+/// Areas with the same visuals share them, so the area of a layout or display list can be another one than `area`.
+/// Everything in them is moved by `offset`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LevelModel {
     pub source: ModelSource,
     pub entry: u32,
     pub area: Option<u8>,
-    pub geo_layout: Option<GeoLayout>,
-    pub display_lists: Vec<ModelDisplayList>,
-    pub model: Fast3DModel,
+    #[serde(default)]
+    pub offset: [f32; 3],
+    pub geo_layout: Option<Arc<GeoLayout>>,
+    pub display_lists: Arc<Vec<ModelDisplayList>>,
+    pub model: Arc<Fast3DModel>,
     pub error: Option<String>,
 }
 
@@ -1939,7 +1956,7 @@ pub fn build_display_list_model(
             offset: [0; 3],
             scale: 0x10000,
             transform: None,
-            display_list: dl,
+            display_list: dl.into(),
         },
         err,
     )
@@ -1986,7 +2003,20 @@ pub(crate) fn parse_script_models(
     let data = replay.banks.data(0x15, None).cloned();
     let replayed = replay.frame(&script.nodes, data);
     let requests = replay.requests;
-    let built: Vec<_> = requests
+    let mut distinct: Vec<&ModelRequest> = Vec::new();
+    let mut layouts = HashMap::new();
+    let mut places = Vec::with_capacity(requests.len());
+    for request in &requests {
+        let shared = distinct.iter().enumerate().find_map(|(place, other)| {
+            let offset = request.offset_from(other, &mut layouts)?;
+            Some((place, offset))
+        });
+        places.push(shared.unwrap_or_else(|| {
+            distinct.push(request);
+            (distinct.len() - 1, [0.0; 3])
+        }));
+    }
+    let built: Vec<_> = distinct
         .par_iter()
         .with_max_len(1)
         .map(|request| {
@@ -1998,9 +2028,18 @@ pub(crate) fn parse_script_models(
         })
         .collect();
     let mut previous = Fast3DState::new();
-    let mut models = Vec::with_capacity(built.len());
-    for (request, built) in requests.iter().zip(built) {
-        let mut built = built?;
+    let mut models = Vec::with_capacity(requests.len());
+    let built = built.into_iter().collect::<Result<Vec<_>>>()?;
+    for (request, (place, offset)) in requests.iter().zip(places) {
+        let mut built = built[place].clone();
+        if built.model.source != request.source {
+            built.model = Arc::new(LevelModel {
+                source: request.source,
+                area: request.area,
+                offset: [0, 1, 2].map(|i| built.model.offset[i] + offset[i]),
+                ..(*built.model).clone()
+            });
+        }
         if built.state.uses_previous_vertices {
             built.model = request.build(previous.clone())?.model;
         }
@@ -2010,6 +2049,8 @@ pub(crate) fn parse_script_models(
     replayed?;
     Ok(models)
 }
+
+type LayoutKey = (*const SegmentBanks, u32, Option<u8>);
 
 struct ModelRequest {
     banks: Arc<SegmentBanks>,
@@ -2033,6 +2074,37 @@ impl ModelRequest {
                 .collect(),
             state: Box::new(state),
         })
+    }
+
+    /// How far the visuals of this area are from the same visuals of another one.
+    fn offset_from(
+        &self,
+        other: &Self,
+        layouts: &mut HashMap<LayoutKey, GeoLayout>,
+    ) -> Option<[f32; 3]> {
+        let (ModelSource::Area(area), ModelSource::Area(other_area)) = (self.source, other.source)
+        else {
+            return None;
+        };
+        let is_same = (self.entry, self.layer) == (other.entry, other.layer)
+            && Arc::ptr_eq(&self.banks, &other.banks)
+            && !self.banks.has_area_banks(area)
+            && !self.banks.has_area_banks(other_area);
+        if !is_same {
+            return None;
+        }
+        let [offset, other_offset] = [area, other_area].map(|a| self.banks.render_offset(a));
+        if offset == other_offset {
+            return Some([0.0; 3]);
+        }
+        let keys = [self, other].map(|request| {
+            let key = (Arc::as_ptr(&request.banks), request.entry, request.area);
+            layouts.entry(key).or_insert_with(|| {
+                parse_geo_layout_partial(&request.banks, request.entry, request.area).0
+            });
+            key
+        });
+        layouts[&keys[0]].offset_from(&layouts[&keys[1]])
     }
 
     fn banks_of(&self, segment: u8) -> [Option<&SegmentBank>; 2] {
@@ -2062,9 +2134,10 @@ impl ModelRequest {
             source: self.source,
             entry: self.entry,
             area: self.area,
+            offset: [0.0; 3],
             geo_layout: None,
-            display_lists: Vec::new(),
-            model: Fast3DModel::default(),
+            display_lists: Arc::default(),
+            model: Arc::default(),
             error: None,
         };
         let is_area = matches!(self.source, ModelSource::Area(_));
@@ -2078,8 +2151,8 @@ impl ModelRequest {
             if let Some(e) = error {
                 return Err(e);
             }
-            out.model = model;
-            out.display_lists.push(list);
+            out.model = model.into();
+            out.display_lists = vec![list].into();
             return Ok(out);
         }
         let (layout, geo_error) = parse_geo_layout_partial(banks, self.entry, self.area);
@@ -2090,10 +2163,10 @@ impl ModelRequest {
         if is_area && let Some(e) = list_error {
             return Err(e);
         }
-        out.model = model;
-        out.display_lists = lists;
+        out.model = model.into();
+        out.display_lists = lists.into();
         out.error = list_error.or(geo_error).map(|e| e.to_string());
-        out.geo_layout = Some(layout);
+        out.geo_layout = Some(layout.into());
         Ok(out)
     }
 }
@@ -2488,7 +2561,7 @@ mod tests {
         let model = builder.build();
         let m = &model.meshes[0];
         assert_eq!(m.texture.address, 0);
-        assert_eq!(m.texture.rgba, vec![0xFF; 4]);
+        assert_eq!(m.texture.rgba[..], [0xFF; 4]);
         assert_eq!(m.colors[0], [0.5, 0.25, 0.125, 1.0]);
         assert_eq!(m.positions, vec![[1.0, 2.0, 3.0]]);
         assert_eq!(m.indices, vec![0, 0, 0]);
@@ -2532,7 +2605,7 @@ mod tests {
         assert!(area.error.is_none());
         assert!(area.model.triangle_count > 1000);
         assert!(area.model.textures().count() > 10);
-        for d in &area.display_lists {
+        for d in area.display_lists.iter() {
             assert!(d.display_list.stops().is_empty());
             for n in d.display_list.flatten() {
                 assert!(n.command.kind.is_known());

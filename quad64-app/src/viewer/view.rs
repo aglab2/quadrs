@@ -240,13 +240,13 @@ pub fn frame_for(
     let scene = &frame.scene;
     if let Some(models) = scene.areas.get(&area) {
         let model = if settings.render_collision_map {
-            Some(models.collision)
+            Some((models.collision, Vec3::ZERO))
         } else {
-            models.visual
+            models.visual.map(|visual| (visual, models.visual_offset))
         };
-        frame.draws.extend(model.map(|model| Draw {
+        frame.draws.extend(model.map(|(model, offset)| Draw {
             model,
-            transform: Mat4::IDENTITY,
+            transform: Mat4::from_translation(offset),
             absent: false,
         }));
     }

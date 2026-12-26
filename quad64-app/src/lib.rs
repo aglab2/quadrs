@@ -6,6 +6,7 @@ pub mod dialogs;
 pub mod editor;
 pub mod file_dialog;
 pub mod layout;
+pub mod memory;
 pub mod menu;
 pub mod numbers;
 pub mod panels;

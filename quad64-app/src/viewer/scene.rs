@@ -7,6 +7,7 @@ use quad64_sm64::{
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BOX_MARGIN: f32 = 2.0;
@@ -29,7 +30,7 @@ pub struct Vertex {
 pub struct SceneTexture {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<[u8]>,
     pub wrap: [TextureWrap; 2],
     pub filter: TextureFilter,
 }
@@ -75,7 +76,6 @@ impl SceneMaterial {
 pub struct SceneMesh {
     pub vertices: Vec<Vertex>,
     pub triangles: Vec<u32>,
-    pub edges: Vec<u32>,
     pub texture: Option<SceneTexture>,
     pub second_texture: Option<SceneTexture>,
     pub material: SceneMaterial,
@@ -141,9 +141,10 @@ pub struct SceneObject {
     pub bounds_pivot: Option<Vec3>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AreaModels {
     pub visual: Option<usize>,
+    pub visual_offset: Vec3,
     pub collision: usize,
 }
 
@@ -158,15 +159,6 @@ pub struct Scene {
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-fn edges(triangles: &[u32]) -> Vec<u32> {
-    triangles
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
-        .collect()
 }
 
 fn shown_size(t: &ModelTexture) -> [u32; 2] {
@@ -227,6 +219,13 @@ fn texture(t: &ModelTexture) -> Option<SceneTexture> {
 }
 
 impl SceneMesh {
+    pub fn edges(&self) -> impl Iterator<Item = u32> {
+        let (triangles, _) = self.triangles.as_chunks::<3>();
+        triangles
+            .iter()
+            .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
+    }
+
     fn from_mesh(mesh: &Mesh) -> Self {
         let shown = shown_size(&mesh.texture);
         let stored = [mesh.texture.width, mesh.texture.height];
@@ -258,7 +257,6 @@ impl SceneMesh {
             .collect();
         Self {
             vertices,
-            edges: edges(&mesh.indices),
             triangles: mesh.indices.clone(),
             texture: texture(&mesh.texture),
             second_texture: mesh
@@ -294,7 +292,6 @@ impl SceneModel {
                     color,
                 })
                 .collect(),
-            edges: edges(&triangles),
             triangles,
             ..SceneMesh::default()
         };
@@ -330,7 +327,6 @@ impl SceneModel {
         );
         Self {
             meshes: vec![SceneMesh {
-                edges: edges(&triangles),
                 vertices,
                 triangles,
                 ..SceneMesh::default()
@@ -374,35 +370,53 @@ impl SceneObject {
     }
 }
 
+enum AreaSource<'a> {
+    Visual(&'a Arc<Fast3DModel>),
+    Collision(&'a CollisionMap),
+}
+
+impl AreaSource<'_> {
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Visual(a), Self::Visual(b)) => Arc::ptr_eq(a, b),
+            (Self::Collision(a), Self::Collision(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn model(&self) -> SceneModel {
+        match self {
+            Self::Visual(model) => SceneModel::from_model(model),
+            Self::Collision(map) => SceneModel::from_collision(map),
+        }
+    }
+}
+
 impl Scene {
     pub fn from_session(session: &RomSession) -> Self {
         let mut scene = Self::empty();
         let Ok(level) = session.level() else {
             return scene;
         };
-        let areas: Vec<_> = level
-            .level
-            .areas
-            .par_iter()
-            .map(|area| {
-                let visual = level.area_model(area.area_id);
-                (
-                    visual.map(|visual| SceneModel::from_model(&visual.model)),
-                    SceneModel::from_collision(&area.collision),
-                )
+        fn place_of<'a>(source: AreaSource<'a>, sources: &mut Vec<AreaSource<'a>>) -> usize {
+            let known = sources.iter().position(|other| source.is_same(other));
+            known.unwrap_or_else(|| {
+                sources.push(source);
+                sources.len() - 1
             })
-            .collect();
-        for (area, (visual, collision_model)) in level.level.areas.iter().zip(areas) {
-            let visual = visual.map(|visual| {
-                scene.models.push(visual);
-                scene.models.len() - 1
-            });
-            let collision = scene.models.len();
-            scene.models.push(collision_model);
-            scene
-                .areas
-                .insert(area.area_id, AreaModels { visual, collision });
         }
+        let mut sources = Vec::new();
+        for area in &level.level.areas {
+            let visual = level.area_model(area.area_id);
+            let models = AreaModels {
+                visual: visual
+                    .map(|visual| place_of(AreaSource::Visual(&visual.model), &mut sources)),
+                visual_offset: visual.map_or(Vec3::ZERO, |visual| visual.offset.into()),
+                collision: place_of(AreaSource::Collision(&area.collision), &mut sources),
+            };
+            scene.areas.insert(area.area_id, models);
+        }
+        scene.models = sources.par_iter().map(AreaSource::model).collect();
         let mut seen = HashSet::new();
         let looks: Vec<_> = Self::placed(session)
             .filter(|data| seen.insert(ObjectKey::from(data)))
@@ -486,7 +500,7 @@ mod tests {
                 tile: [5, 1],
                 is_partial: false,
                 is_mirrored: [is_mirrored, false],
-                rgba: vec![1, 1, 1, 1, 2, 2, 2, 2],
+                rgba: [1, 1, 1, 1, 2, 2, 2, 2].into(),
                 wrap_s: wrap,
                 wrap_t: TextureWrap::Repeat,
                 filter: TextureFilter::Point,
@@ -524,7 +538,7 @@ mod tests {
             tile: [size; 2],
             is_partial: false,
             is_mirrored: [false; 2],
-            rgba: vec![0xFF; (size * size * 4) as usize],
+            rgba: vec![0xFF; (size * size * 4) as usize].into(),
             wrap_s: TextureWrap::Repeat,
             wrap_t: TextureWrap::Repeat,
             filter,

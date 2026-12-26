@@ -1,12 +1,15 @@
 use crate::file_dialog;
 use crate::layout::{MIN_WINDOW_SIZE, WINDOW_SIZE};
+use crate::memory;
 use crate::menu::MenuAction;
 use crate::panels::compose;
 use crate::settings::config_dir;
 use crate::state::AppState;
 use crate::textures;
-use eframe::egui;
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use eframe::{egui, wgpu};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub const APP_TITLE: &str = "Quad64";
 
@@ -71,9 +74,41 @@ pub fn close_guard(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
+/// The drivers of all other backends stay in memory once they were asked for adapters.
+fn needs_only_vulkan() -> bool {
+    if !cfg!(target_os = "linux") || wgpu::Backends::from_env().is_some() {
+        return false;
+    }
+    let backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    pollster::block_on(instance.enumerate_adapters(backends))
+        .iter()
+        .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)
+}
+
+fn wgpu_setup() -> WgpuSetup {
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    if needs_only_vulkan() {
+        setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+    }
+    let default_device = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..default_device(adapter)
+    });
+    setup.into()
+}
+
 pub fn native_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: WgpuConfiguration {
+            wgpu_setup: wgpu_setup(),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_TITLE)
             .with_inner_size(WINDOW_SIZE)
@@ -83,6 +118,7 @@ pub fn native_options() -> eframe::NativeOptions {
 }
 
 pub fn run(rom: Option<PathBuf>) -> eframe::Result {
+    memory::keep_small();
     let mut state = AppState::with_config_dir(config_dir());
     let last_rom = state
         .settings

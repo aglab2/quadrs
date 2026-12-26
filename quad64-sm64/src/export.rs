@@ -295,8 +295,9 @@ fn collision_sha1(map: &CollisionMap) -> String {
     hexadecimal(hash)
 }
 
-fn hash_mesh(hash: &mut Sha1, mesh: &Mesh) {
+fn hash_mesh(hash: &mut Sha1, mesh: &Mesh, offset: [f32; 3]) {
     for ((p, t), c) in std::iter::zip(&mesh.positions, &mesh.tex_coords).zip(&mesh.colors) {
+        let p = [0, 1, 2].map(|i| p[i] + offset[i]);
         for value in p.iter().chain(t).chain(c) {
             hash.update(value.to_be_bytes());
         }
@@ -320,7 +321,7 @@ fn model_row(level_id: u16, model: &LevelModel) -> ModelRow {
     };
     let mut hash = Sha1::new();
     for mesh in &model.model.meshes {
-        hash_mesh(&mut hash, mesh);
+        hash_mesh(&mut hash, mesh, model.offset);
     }
     ModelRow {
         id: format!("{level_id:02X}:{source}"),

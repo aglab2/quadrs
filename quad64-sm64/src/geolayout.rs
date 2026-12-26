@@ -1,5 +1,4 @@
 use crate::descriptions::{UNKNOWN, unknown_text};
-use crate::dialect::DisplayListKey;
 pub use crate::handlers::CommandLengths;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
 use crate::listing::Listing;
@@ -7,7 +6,7 @@ use crate::segments::{SegmentBanks, split_segmented};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 mod ma2;
@@ -144,6 +143,7 @@ const SCENE_LIGHT_LENGTH: usize = 8;
 const UNKNOWN_LENGTH: usize = 4;
 const LEVEL_UNITS: f32 = 0.000_124_931_34;
 const RENDER_OFFSET_SCALE: f32 = 10.0;
+const OFFSET_ROUNDING: f32 = 0.1;
 const NO_BATCHES: u32 = 0x8000_0000;
 const BATCH_COMMAND_SIZE: u32 = 8;
 const LAYER_BATCHES_SIZE: u32 = 8;
@@ -447,6 +447,33 @@ pub struct GeoLayout {
 }
 
 impl GeoLayout {
+    /// How far all display lists are from those of `other`, if that is the only difference.
+    pub(crate) fn offset_from(&self, other: &Self) -> Option<[f32; 3]> {
+        if self.display_lists.len() != other.display_lists.len() {
+            return None;
+        }
+        let mut offset = None;
+        for (list, from) in self.display_lists.iter().zip(&other.display_lists) {
+            let (Some(at), Some(from_at)) = (list.transform, from.transform) else {
+                return None;
+            };
+            let moved = GeoDisplayList {
+                transform: Some(Transform {
+                    translation: from_at.translation,
+                    ..at
+                }),
+                ..*list
+            };
+            let distance = [0, 1, 2].map(|i| at.translation[i] - from_at.translation[i]);
+            let expected = *offset.get_or_insert(distance.map(f32::round));
+            let is_near = |i: usize| (distance[i] - expected[i]).abs() < OFFSET_ROUNDING;
+            if moved != *from || !(0..3).all(is_near) {
+                return None;
+            }
+        }
+        offset
+    }
+
     pub fn flatten(&self) -> Vec<&GeoLayoutNode> {
         fn walk<'a>(nodes: &'a [GeoLayoutNode], out: &mut Vec<&'a GeoLayoutNode>) {
             for n in nodes {
@@ -487,7 +514,7 @@ pub fn parse_geo_layout_partial(
         builder_offset: [0; 3],
         node_transform: None,
         scale: DEFAULT_SCALE,
-        seen: Vec::new(),
+        seen: HashSet::new(),
         display_lists: Vec::new(),
         depth: 0,
     };
@@ -519,7 +546,7 @@ struct GeoWalker<'a> {
     builder_offset: [i32; 3],
     node_transform: Option<Transform>,
     scale: u32,
-    seen: Vec<DisplayListKey>,
+    seen: HashSet<(u32, Option<[[u32; 3]; 4]>)>,
     display_lists: Vec<GeoDisplayList>,
     depth: usize,
 }
@@ -540,16 +567,15 @@ impl GeoWalker<'_> {
     }
 
     fn first_use(&mut self, address: u32) -> bool {
-        let key = self
+        let (address, transform) = self
             .banks
             .dialect()
             .display_list_key(address, self.node_transform);
-        if self.seen.contains(&key) {
-            false
-        } else {
-            self.seen.push(key);
-            true
-        }
+        let bits = |t: Transform| {
+            let [x, y, z] = t.linear;
+            [x, y, z, t.translation].map(|row| row.map(|c| (c + 0.0).to_bits()))
+        };
+        self.seen.insert((address, transform.map(bits)))
     }
 
     fn record(&mut self, layer: u8, address: u32, command_address: u32) {
@@ -964,6 +990,38 @@ mod tests {
             None,
         );
         banks
+    }
+
+    #[test]
+    fn offset_is_only_found_when_nothing_else_differs() {
+        let list = |address, x: f32| GeoDisplayList {
+            address,
+            layer: 1,
+            offset: [0; 3],
+            scale: DEFAULT_SCALE,
+            transform: Some(Transform {
+                translation: [x, 0.0, 0.0],
+                ..Transform::default()
+            }),
+            first_use: true,
+            command_address: 0,
+            material: None,
+        };
+        let layout = |display_lists: &[GeoDisplayList]| GeoLayout {
+            entry: 0,
+            area: None,
+            nodes: Vec::new(),
+            display_lists: display_lists.to_vec(),
+        };
+        let first = layout(&[list(1, 0.0), list(2, 5.5)]);
+        let offset = |lists: &[GeoDisplayList]| layout(lists).offset_from(&first);
+        assert_eq!(
+            offset(&[list(1, 400.0), list(2, 405.516)]),
+            Some([400.0, 0.0, 0.0])
+        );
+        assert_eq!(offset(&[list(1, 400.0), list(2, 5.5)]), None);
+        assert_eq!(offset(&[list(1, 400.0), list(3, 405.5)]), None);
+        assert_eq!(offset(&[list(1, 400.0)]), None);
     }
 
     fn fixture() -> SegmentBanks {

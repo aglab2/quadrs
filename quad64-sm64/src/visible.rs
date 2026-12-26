@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn invisible_models_keep_their_size_and_empty_ones_have_none() {
         let mut model = quad(TextureWrap::Repeat, 1.0, None);
-        model.meshes[0].texture.rgba.fill(0);
+        model.meshes[0].texture.rgba = vec![0; model.meshes[0].texture.rgba.len()].into();
         assert_eq!(columns(&model), [0.0, 80.0]);
         assert_eq!(Fast3DModel::default().visible_bounds(), None);
     }

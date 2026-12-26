@@ -122,7 +122,7 @@ pub fn run(r: &mut Ctx) {
             if let Some(e) = &model.error {
                 errors.push(format!("{id:02X} {:?}: {e}", model.source));
             }
-            for list in &model.display_lists {
+            for list in model.display_lists.iter() {
                 let list = &list.display_list;
                 if !microcodes.contains(&list.microcode) {
                     microcodes.push(list.microcode);

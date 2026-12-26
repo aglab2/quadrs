@@ -1,3 +1,4 @@
+use crate::memory::release_unused;
 use crate::viewer::floors::FloorMesh;
 use crate::viewer::scene::{Scene, SceneMaterial, SceneMesh, SceneTexture, Vertex};
 use crate::viewer::walls::{ShownWalls, StripVertex, WallBox};
@@ -74,7 +75,7 @@ type GpuTextures = HashMap<SceneTexture, wgpu::TextureView>;
 static BLANK_TEXTURE: LazyLock<SceneTexture> = LazyLock::new(|| SceneTexture {
     width: 1,
     height: 1,
-    rgba: vec![0xFF; 4],
+    rgba: [0xFF; 4].into(),
     wrap: [TextureWrap::Repeat; 2],
     filter: TextureFilter::Linear,
 });
@@ -634,9 +635,9 @@ impl Renderer {
         })
     }
 
-    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) {
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> bool {
         if self.scene.as_ref().is_some_and(|s| s.id == scene.id) {
-            return;
+            return false;
         }
         self.scene = None;
         let mut known = std::mem::take(&mut self.textures);
@@ -648,12 +649,11 @@ impl Renderer {
         let mut placed = |mesh: &SceneMesh| {
             let base_vertex = vertices.len() as i32;
             vertices.extend_from_slice(&mesh.vertices);
-            let mut range = |list: &[u32]| {
-                let first = indices.len() as u32;
-                indices.extend_from_slice(list);
-                first..indices.len() as u32
-            };
-            let (triangles, edges) = (range(&mesh.triangles), range(&mesh.edges));
+            let first = indices.len() as u32;
+            indices.extend_from_slice(&mesh.triangles);
+            let last = indices.len() as u32;
+            indices.extend(mesh.edges());
+            let (triangles, edges) = (first..last, last..indices.len() as u32);
             let material = materials.len() as u64;
             materials.extend_from_slice(bytemuck::bytes_of(&mesh.material));
             materials.resize(material as usize + stride, 0);
@@ -669,7 +669,7 @@ impl Renderer {
             .iter()
             .map(|model| {
                 let shown = model.meshes.iter().filter(|m| !m.triangles.is_empty());
-                let outline = model.outline.as_ref().filter(|m| !m.edges.is_empty());
+                let outline = model.outline.as_ref().filter(|m| !m.triangles.is_empty());
                 (
                     shown.map(|m| (m, placed(m))).collect::<Vec<_>>(),
                     outline.map(&mut placed),
@@ -719,6 +719,7 @@ impl Renderer {
                 wgpu::BufferUsages::INDEX,
             ),
         });
+        true
     }
 
     fn upload_walls(&mut self, device: &wgpu::Device, shown: Option<&ShownWalls>) {
@@ -772,7 +773,9 @@ impl Renderer {
         frame: &Frame,
         size: [u32; 2],
     ) {
-        self.upload(device, queue, &frame.scene);
+        if self.upload(device, queue, &frame.scene) {
+            release_unused();
+        }
         self.upload_walls(device, frame.walls.as_ref());
         self.floors = frame.floors.as_ref().map(|mesh| match self.floors.take() {
             Some((id, buffers)) if id == mesh.id => (id, buffers),

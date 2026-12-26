@@ -19,6 +19,7 @@ fn median(mut times: Vec<f64>) -> f64 {
 }
 
 fn main() {
+    quad64_app::memory::keep_small();
     let mut args = std::env::args().skip(1);
     let rounds: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(5);
     let instance =

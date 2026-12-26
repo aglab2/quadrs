@@ -240,6 +240,10 @@ impl SegmentBanks {
             .unwrap_or_default()
     }
 
+    pub(crate) fn has_area_banks(&self, area: u8) -> bool {
+        self.per_area.get(&area).is_some_and(|m| !m.is_empty())
+    }
+
     pub(crate) fn batch_material(&self, layer: u8, batch: u16) -> Option<u32> {
         self.decomp()?.materials.batch(layer, batch)
     }

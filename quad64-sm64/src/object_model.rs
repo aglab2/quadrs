@@ -232,7 +232,7 @@ impl LoadedLevel {
         Some(match (&model.source, &model.geo_layout) {
             (ModelSource::GeoModel(_), Some(layout)) => posed_model(&self.banks, layout, pose),
             _ => ObjectModel {
-                body: model.model.clone(),
+                body: (*model.model).clone(),
                 billboards: Vec::new(),
             },
         })

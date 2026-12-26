@@ -4,7 +4,7 @@ use quad64_sm64::{
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
     LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectCategory, ObjectKind, Pose,
     RomFormat, RomSession, TextureCategory, TextureFilter, TextureFormat, TextureWrap,
-    decode_texture,
+    decode_texture, parse_geo_layout,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -328,7 +328,7 @@ fn check_scripts(level: &LoadedLevel, name: &str) {
                 node.command.raw()
             );
         }
-        for list in &model.display_lists {
+        for list in model.display_lists.iter() {
             let list = &list.display_list;
             assert!(list.stops().is_empty(), "{name}: {source:?}");
             assert!(
@@ -1144,4 +1144,35 @@ fn models_are_built_again_only_after_their_data_changes() {
             .unwrap();
     });
     assert!(changed != first);
+}
+
+#[test]
+fn areas_that_only_differ_by_their_render_offset_share_a_model() {
+    let Some(path) = rom_path("MA2/build/us_n64/ma2.z64") else {
+        return;
+    };
+    let mut session = RomSession::open(path).unwrap();
+    session.load_level(0x10).unwrap();
+    let level = session.level().unwrap();
+    let first = level.area_model(1).unwrap();
+    let mut offsets = Vec::new();
+    for area in level.area_ids() {
+        let model = level.area_model(area).unwrap();
+        assert_eq!(model.area, Some(area));
+        assert!(Arc::ptr_eq(&model.model, &first.model));
+        let own = parse_geo_layout(&level.banks, model.entry, Some(area)).unwrap();
+        let shared = &model.geo_layout.as_ref().unwrap().display_lists;
+        assert_eq!(own.display_lists.len(), shared.len());
+        for (own, shared) in own.display_lists.iter().zip(shared) {
+            let [own, shared] = [own, shared].map(|l| l.transform.unwrap().translation);
+            for axis in 0..3 {
+                let moved = shared[axis] + model.offset[axis];
+                assert!((own[axis] - moved).abs() < 0.1);
+            }
+        }
+        offsets.push(model.offset);
+    }
+    assert_eq!(offsets.len(), 13);
+    assert_eq!(offsets[0], [0.0; 3]);
+    assert_eq!(offsets[1], [0.0, 35300.0, -40000.0]);
 }

@@ -488,7 +488,7 @@ impl RomSession {
                     && t.texture_format() == Some(texture.format)
             })
             .map(|t| {
-                let mut rgba = t.rgba.clone();
+                let mut rgba = t.rgba.to_vec();
                 if texture.format.is_intensity() {
                     rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0xFF);
                 }
