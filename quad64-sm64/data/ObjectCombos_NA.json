@@ -35,13 +35,13 @@
       "Behavior": "0x13004044"
     },
     {
-      "Name": "Amp",
+      "Name": "Amp (Circling)",
       "ModelID": "0xC2",
       "ModelAddress": "0x0F000028",
       "Behavior": "0x13003388"
     },
     {
-      "Name": "Amp 2",
+      "Name": "Amp (Homing)",
       "ModelID": "0xC2",
       "ModelAddress": "0x0F000028",
       "Behavior": "0x13003354"
@@ -179,13 +179,13 @@
       "Behavior": "0x13002790"
     },
     {
-      "Name": "Boo Buddy 2",
+      "Name": "Boo Buddy (Ghost Hunt)",
       "ModelID": "0x54",
       "ModelAddress": "0x0C000224",
       "Behavior": "0x13002804"
     },
     {
-      "Name": "Boo Buddy 3",
+      "Name": "Boo Buddy (Regular)",
       "ModelID": "0x54",
       "ModelAddress": "0x0C000224",
       "Behavior": "0x130027E4"
@@ -221,7 +221,7 @@
       "Behavior": "0x130028FC"
     },
     {
-      "Name": "Bookshelf Check?",
+      "Name": "Flying Bookend Spawner",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x130050B4"
@@ -377,7 +377,7 @@
       "Behavior": "0x130032C8"
     },
     {
-      "Name": "Bubbles?",
+      "Name": "Seaweed",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13003158"
@@ -413,7 +413,7 @@
       "Behavior": "0x130033BC"
     },
     {
-      "Name": "Butterfly (Spawn 1-up?)",
+      "Name": "Three Butterflies (1-up or Bombs)",
       "ModelID": "0xBB",
       "ModelAddress": "0x160000A8",
       "Behavior": "0x13005598"
@@ -425,7 +425,7 @@
       "Behavior": "0x13000AFC"
     },
     {
-      "Name": "Cabin Door Check?",
+      "Name": "Slide Star Trigger (CCM)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x130015C0"
@@ -752,13 +752,13 @@
       "Behavior": "0x1300215C"
     },
     {
-      "Name": "Fish 2",
+      "Name": "Fish (Many Blue)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x1300213C"
     },
     {
-      "Name": "Fish 3",
+      "Name": "Fish (Few Blue)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x1300214C"
@@ -896,7 +896,7 @@
       "Behavior": "0x13000B0C"
     },
     {
-      "Name": "Haunted Room Check?",
+      "Name": "Coffin Spawner",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x130053F4"
@@ -968,19 +968,19 @@
       "Behavior": "0x130016B8"
     },
     {
-      "Name": "In Sunken Ship 2?",
+      "Name": "Sunken Ship Collision (Part 2)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13002480"
     },
     {
-      "Name": "In Sunken Ship 3?",
+      "Name": "Sunken Ship Collision (Part 3)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x130023EC"
     },
     {
-      "Name": "In Sunken Ship?",
+      "Name": "Sunken Ship Collision",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x1300246C"
@@ -1202,13 +1202,13 @@
       "Behavior": "0x13003A08"
     },
     {
-      "Name": "Metal Ball Generator",
+      "Name": "Metal Ball Generator (Slow)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13003AA4"
     },
     {
-      "Name": "Metal Ball Generator 2",
+      "Name": "Metal Ball Generator (Fast)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13003A80"
@@ -1436,25 +1436,25 @@
       "Behavior": "0x13002A48"
     },
     {
-      "Name": "Octogonal Platform",
+      "Name": "Octagonal Platform",
       "ModelID": "0x39",
       "ModelAddress": "0x0E000610",
       "Behavior": "0x13004E78"
     },
     {
-      "Name": "Octogonal Platform",
+      "Name": "Octagonal Platform",
       "ModelID": "0x09",
       "ModelAddress": "0x0E000450",
       "Behavior": "0x13002A48"
     },
     {
-      "Name": "Octogonal Platform",
+      "Name": "Octagonal Platform",
       "ModelID": "0x05",
       "ModelAddress": "0x0E000A10",
       "Behavior": "0x13002A48"
     },
     {
-      "Name": "Octogonal Rotating Platform",
+      "Name": "Octagonal Rotating Platform",
       "ModelID": "0x38",
       "ModelAddress": "0x0E0008A8",
       "Behavior": "0x13004E78"
@@ -1520,7 +1520,7 @@
       "Behavior": "0x13003228"
     },
     {
-      "Name": "Piranha Plant",
+      "Name": "Fire Piranha Plant",
       "ModelID": "0x64",
       "ModelAddress": "0x0D000358",
       "Behavior": "0x13005120"
@@ -1556,13 +1556,13 @@
       "Behavior": "0x13002A48"
     },
     {
-      "Name": "Platform for Cage 1",
+      "Name": "Express Elevator Platform (WDW)",
       "ModelID": "0x3A",
       "ModelAddress": "0x0E000610",
       "Behavior": "0x130021C0"
     },
     {
-      "Name": "Platform for Cage 2",
+      "Name": "Express Elevator (WDW)",
       "ModelID": "0x3A",
       "ModelAddress": "0x0E000610",
       "Behavior": "0x13002194"
@@ -1658,7 +1658,7 @@
       "Behavior": "0x1300481C"
     },
     {
-      "Name": "Pryamid Top",
+      "Name": "Pyramid Top",
       "ModelID": "0x3A",
       "ModelAddress": "0x0E000618",
       "Behavior": "0x13003BB4"
@@ -1802,7 +1802,7 @@
       "Behavior": "0x13000C84"
     },
     {
-      "Name": "Required for WDW water?",
+      "Name": "Water Level Controller (WDW)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13002620"
@@ -1946,13 +1946,13 @@
       "Behavior": "0x13003CA4"
     },
     {
-      "Name": "Scutlebug",
+      "Name": "Scuttlebug",
       "ModelID": "0x65",
       "ModelAddress": "0x0D000394",
       "Behavior": "0x13002B5C"
     },
     {
-      "Name": "Scuttlebug Spawner?",
+      "Name": "Scuttlebug Spawner",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13002BA0"
@@ -2000,13 +2000,13 @@
       "Behavior": "0x130023D0"
     },
     {
-      "Name": "Shortcut Check 2?",
+      "Name": "Music Trigger (Penguin Race Shortcut)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13002998"
     },
     {
-      "Name": "Shortcut Check?",
+      "Name": "Shortcut Check (Penguin Race)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x130053DC"
@@ -2480,13 +2480,13 @@
       "Behavior": "0x13002650"
     },
     {
-      "Name": "Twhomp",
+      "Name": "Thwomp",
       "ModelID": "0x58",
       "ModelAddress": "0x0C000248",
       "Behavior": "0x13000BC8"
     },
     {
-      "Name": "Twhomp 2",
+      "Name": "Thwomp (Other Collision)",
       "ModelID": "0x58",
       "ModelAddress": "0x0C000248",
       "Behavior": "0x13000B8C"
@@ -2534,25 +2534,25 @@
       "Behavior": "0x130032A8"
     },
     {
-      "Name": "Unknown",
+      "Name": "Volcano ambient sounds",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13003C44"
     },
     {
-      "Name": "Unknown",
+      "Name": "Warp (Dire, Dire Docks)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13001C34"
     },
     {
-      "Name": "Unknown",
+      "Name": "Donut Platform Spawner",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x130054EC"
     },
     {
-      "Name": "Unknown CG",
+      "Name": "Invisible Objects (Castle Bridge)",
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x13001BF4"
@@ -2828,7 +2828,7 @@
       "Behavior": "0x1300090C"
     },
     {
-      "Name": "Yellow Coin (for triggers?)",
+      "Name": "Yellow Coin (Base)",
       "ModelID": "0x74",
       "ModelAddress": "0x1600013C",
       "Behavior": "0x1300091C"

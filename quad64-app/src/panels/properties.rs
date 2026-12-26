@@ -112,6 +112,9 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef) {
         Some(entry) => (entry.name.clone(), entry.evidence.clone()),
         None => (UNDEFINED_BEHAVIOR.into(), None),
     };
+    let name_hint = session
+        .is_name_guessed(&before)
+        .then_some("Guessed from the behavior");
     let hidden = current.hidden_flags();
     let shown = |flag| !hidden.contains(flag);
     let editable = !current.is_read_only();
@@ -151,7 +154,7 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef) {
             enabled: editable,
         };
         rows.section("Info");
-        rows.text("Combo Name", &name);
+        rows.text_with_hint("Combo Name", &name, name_hint);
         rows.text("Address", &address_text(current.address()));
         match current {
             LevelObject::Regular(_) => {}

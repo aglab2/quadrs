@@ -800,13 +800,24 @@ impl RomSession {
     }
 
     pub(crate) fn name_without_combo(&self, model_id: u16, behavior: u32) -> String {
-        self.behavior_names
-            .get(behavior)
-            .filter(|_| self.is_decomp())
-            .map_or_else(
-                || undefined_combo_name(model_id, behavior),
-                |entry| entry.name.clone(),
-            )
+        self.behavior_names.name(behavior).map_or_else(
+            || undefined_combo_name(model_id, behavior),
+            |name| match name.split_once(" (param") {
+                Some((name, _)) if !self.is_decomp() => name.into(),
+                _ => name.into(),
+            },
+        )
+    }
+
+    /// Hacks can put other code at the address of a retail behavior.
+    pub fn is_name_guessed(&self, data: &ObjectData) -> bool {
+        let is_known = || self.behavior_names.name(data.behavior).is_some();
+        let has_combo = |level: &LoadedLevel| {
+            level
+                .find_combo(&self.object_combos, data.model_id, data.behavior)
+                .is_some()
+        };
+        !self.is_decomp() && is_known() && self.level().is_ok_and(|level| !has_combo(level))
     }
 
     pub fn object_combos(&self) -> &ObjectCombos {

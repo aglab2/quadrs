@@ -261,11 +261,11 @@
 	   "Behavior": "0x13000B58"
 	 },
 	 {
-	   "Name": "Twhomp 2",
+	   "Name": "Thwomp (Other Collision)",
 	   "Behavior": "0x13000B8C"
 	 },
 	 {
-	   "Name": "Twhomp",
+	   "Name": "Thwomp",
 	   "Behavior": "0x13000BC8"
 	 },
 	 {
@@ -301,7 +301,7 @@
 	   "Behavior": "0x13000D30"
 	 },
 	 {
-	   "Name": "White puff ??",
+	   "Name": "Water Mist",
 	   "Behavior": "0x13000D6C"
 	 },
 	 {
@@ -513,7 +513,7 @@
 	   "Behavior": "0x130015A4"
 	 },
 	 {
-	   "Name": "Cabin Door?",
+	   "Name": "Slide Star Trigger (CCM)",
 	   "Behavior": "0x130015C0"
 	 },
 	 {
@@ -777,11 +777,11 @@
 	   "Behavior": "0x130020E8"
 	 },
 	 {
-	   "Name": "Fish 2",
+	   "Name": "Fish (Many Blue)",
 	   "Behavior": "0x1300213C"
 	 },
 	 {
-	   "Name": "Fish 3",
+	   "Name": "Fish (Few Blue)",
 	   "Behavior": "0x1300214C"
 	 },
 	 {
@@ -857,7 +857,7 @@
 	   "Behavior": "0x130023D0"
 	 },
 	 {
-	   "Name": "In Sunken Ship 3?",
+	   "Name": "Sunken Ship Collision (Part 3)",
 	   "Behavior": "0x130023EC"
 	 },
 	 {
@@ -873,11 +873,11 @@
 	   "Behavior": "0x1300244C"
 	 },
 	 {
-	   "Name": "In Sunken Ship?",
+	   "Name": "Sunken Ship Collision",
 	   "Behavior": "0x1300246C"
 	 },
 	 {
-	   "Name": "In Sunken Ship 2?",
+	   "Name": "Sunken Ship Collision (Part 2)",
 	   "Behavior": "0x13002480"
 	 },
 	 {
@@ -969,11 +969,11 @@
 	   "Behavior": "0x130027D0"
 	 },
 	 {
-	   "Name": "Boo Buddy 3",
+	   "Name": "Boo Buddy (Regular)",
 	   "Behavior": "0x130027E4"
 	 },
 	 {
-	   "Name": "Boo Buddy 2",
+	   "Name": "Boo Buddy (Ghost Hunt)",
 	   "Behavior": "0x13002804"
 	 },
 	 {
@@ -981,7 +981,7 @@
 	   "Behavior": "0x1300286C"
 	 },
 	 {
-	   "Name": "Unknown",
+	   "Name": "Boo Staircase",
 	   "Behavior": "0x13002898"
 	 },
 	 {
@@ -1245,7 +1245,7 @@
 	   "Behavior": "0x13003134"
 	 },
 	 {
-	   "Name": "Bubbles?",
+	   "Name": "Seaweed",
 	   "Behavior": "0x13003158"
 	 },
 	 {
@@ -1285,11 +1285,11 @@
 	   "Behavior": "0x13003324"
 	 },
 	 {
-	   "Name": "Amp 2",
+	   "Name": "Amp (Homing)",
 	   "Behavior": "0x13003354"
 	 },
 	 {
-	   "Name": "Amp",
+	   "Name": "Amp (Circling)",
 	   "Behavior": "0x13003388"
 	 },
 	 {
@@ -1433,11 +1433,11 @@
 	   "Behavior": "0x13003A58"
 	 },
 	 {
-	   "Name": "Metal Ball Generator 2",
+	   "Name": "Metal Ball Generator (Fast)",
 	   "Behavior": "0x13003A80"
 	 },
 	 {
-	   "Name": "Metal Ball Generator",
+	   "Name": "Metal Ball Generator (Slow)",
 	   "Behavior": "0x13003AA4"
 	 },
 	 {
@@ -1493,7 +1493,7 @@
 	   "Behavior": "0x13003C7C"
 	 },
 	 {
-	   "Name": "Ambient Sounds?",
+	   "Name": "Ambient Sounds",
 	   "Behavior": "0x13003C90"
 	 },
 	 {
@@ -1561,7 +1561,7 @@
 	   "Behavior": "0x13003EAC"
 	 },
 	 {
-	   "Name": "Wind?",
+	   "Name": "Star for Red Coins (Hidden, Bowser Levels)",
 	   "Behavior": "0x13003EE4"
 	 },
 	 {
@@ -1693,7 +1693,7 @@
 	   "Behavior": "0x1300444C"
 	 },
 	 {
-	   "Name": "Star (Hidden for Treasure Chests?)",
+	   "Name": "Treasure Chests (Jolly Roger Bay)",
 	   "Behavior": "0x13004470"
 	 },
 	 {
@@ -1705,7 +1705,7 @@
 	   "Behavior": "0x130044B8"
 	 },
 	 {
-	   "Name": "Unknown",
+	   "Name": "Treasure Chest Top",
 	   "Behavior": "0x130044E0"
 	 },
 	 {
@@ -1889,7 +1889,7 @@
 	   "Behavior": "0x13004E4C"
 	 },
 	 {
-	   "Name": "Octogonal Platform Rotating",
+	   "Name": "Octagonal Platform Rotating",
 	   "Behavior": "0x13004E78"
 	 },
 	 {
@@ -1937,7 +1937,7 @@
 	   "Behavior": "0x1300506C"
 	 },
 	 {
-	   "Name": "BookShelf Check?",
+	   "Name": "Flying Bookend Spawner",
 	   "Behavior": "0x130050B4"
 	 },
 	 {
@@ -2005,11 +2005,11 @@
 	   "Behavior": "0x130053DC"
 	 },
 	 {
-	   "Name": "Haunted Room Check?",
+	   "Name": "Coffin Spawner",
 	   "Behavior": "0x130053F4"
 	 },
 	 {
-	   "Name": "Unknown",
+	   "Name": "Coffin",
 	   "Behavior": "0x13005414"
 	 },
 	 {

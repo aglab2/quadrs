@@ -350,7 +350,7 @@ impl ObjectCombos {
 }
 
 pub fn undefined_combo_name(model_id: u16, behavior: u32) -> String {
-    format!("Undefined Combo (0x{model_id:02X}, 0x{behavior:08X})")
+    format!("Unnamed (0x{model_id:02X}, 0x{behavior:08X})")
 }
 
 #[cfg(test)]
@@ -462,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             undefined_combo_name(0x54, 0x1300_472C),
-            "Undefined Combo (0x54, 0x1300472C)"
+            "Unnamed (0x54, 0x1300472C)"
         );
     }
 
