@@ -93,9 +93,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         .default_open(true)
                         .open(revealed.then_some(true))
                         .show(ui, |ui| {
-                            for row in group.rows {
-                                show_row(ui, state, row, extend, reveal);
-                            }
+                            show_rows(ui, state, group.rows, extend, reveal);
                         });
                 if shown.body_returned.is_some() {
                     stepped.extend(items);
@@ -117,27 +115,48 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-fn show_row(ui: &mut egui::Ui, state: &mut AppState, row: Row, extend: bool, reveal: bool) {
+fn show_rows(ui: &mut egui::Ui, state: &mut AppState, rows: Vec<Row>, extend: bool, reveal: bool) {
+    let spacing = ui.spacing();
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    let height = (text + 2.0 * spacing.button_padding.y).max(spacing.interact_size.y);
+    let step = height + spacing.item_spacing.y;
+    let total = (rows.len() as f32 * step - spacing.item_spacing.y).max(0.0);
+    let (_, area) = ui.allocate_space(egui::vec2(ui.available_width(), total));
+    let clip = ui.clip_rect();
+    for (index, row) in rows.into_iter().enumerate() {
+        let top = area.top() + index as f32 * step;
+        let rect = egui::Rect::from_x_y_ranges(area.x_range(), top..=top + height);
+        if reveal && state.selection.contains(row.item) {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+        if clip.y_range().intersects(rect.y_range()) {
+            let builder = egui::UiBuilder::new().id_salt(row.item).max_rect(rect);
+            show_row(&mut ui.new_child(builder), state, row, height, extend);
+        } else {
+            ui.skip_ahead_auto_ids(1);
+        }
+    }
+}
+
+fn show_row(ui: &mut egui::Ui, state: &mut AppState, row: Row, height: f32, extend: bool) {
     let selected = state.selection.contains(row.item);
     let mut name = egui::RichText::new(row.name);
     if row.absent {
         name = name.weak();
     }
-    let mut button = egui::Button::selectable(selected, name).truncate();
+    let mut button = egui::Button::selectable(selected, name)
+        .truncate()
+        .min_size(egui::vec2(0.0, height));
     if let Some(area) = row.area {
         let width = ui.available_width();
         button = button
-            .min_size(egui::vec2(width, 0.0))
+            .min_size(egui::vec2(width, height))
             .right_text(egui::RichText::new(format!("Area {area}")).weak());
     }
-    let response = ui.push_id(row.item, |ui| ui.add(button)).inner;
-    if response.clicked() {
+    if ui.add(button).clicked() {
         state.pick(row.item, extend);
         if matches!(row.item, ItemRef::Object(_)) {
             ui.memory_mut(|m| m.request_focus(focus_id()));
         }
-    }
-    if reveal && selected {
-        response.scroll_to_me(Some(egui::Align::Center));
     }
 }

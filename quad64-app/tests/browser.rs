@@ -399,3 +399,44 @@ fn the_arrows_do_not_change_the_selection_while_a_gizmo_is_dragged() {
         assert!(!h.state.viewport.steps_objects());
     }
 }
+
+#[test]
+fn rows_out_of_sight_are_revealed_and_clicked() {
+    let Some(mut h) = loaded(THI) else { return };
+    h.size.y = 800.0;
+    let session = h.state.service.session().unwrap();
+    let groups = h.state.browser.groups(session, None).unwrap();
+    let items: Vec<ItemRef> = groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .map(|r| r.item)
+        .collect();
+    let title = format!("{} ({})", groups[0].title, groups[0].rows.len());
+    let last = groups.iter().flat_map(|g| &g.rows).next_back().unwrap();
+    let (last, name) = (last.item, last.name.clone());
+    let row = |h: &mut Harness| {
+        let list = egui::Rect::from_min_max(egui::pos2(0.0, 110.0), egui::pos2(280.0, 350.0));
+        let mut texts = h.visible().into_iter();
+        texts
+            .rfind(|(t, at)| *t == name && list.contains(*at))
+            .map(|(_, at)| at)
+    };
+
+    let first = h.position(&title) + egui::vec2(0.0, 24.0);
+    h.click_at(first);
+    assert_eq!(h.state.selection.primary(), Some(items[0]));
+    assert_eq!(row(&mut h), None);
+    for _ in 1..items.len() {
+        h.key(Key::ArrowDown);
+    }
+    for _ in 0..60 {
+        h.frame(Vec::new());
+    }
+    assert_eq!(h.state.selection.primary(), Some(last));
+    assert!(!h.shows(&title));
+    let at = row(&mut h).unwrap();
+    h.key(Key::ArrowUp);
+    assert_ne!(h.state.selection.primary(), Some(last));
+    h.click_at(at);
+    assert_eq!(h.state.selection.primary(), Some(last));
+}
