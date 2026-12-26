@@ -31,7 +31,6 @@ Then run all tests and `rom_verify`, so that failures from the merge are not mis
 
 ## Setup
 
-- `orig/`, which `AGENTS.md` says to cross-reference, is missing from both checkouts. The new features go beyond the original as far as is known, but that could not be checked.
 - `quadrs` has `ROMs/baserom.us.z64` and, in `_testing`, the decomp ROMs and the HackerSM64 sources. `quadrs-work` has neither, and without a ROM the real-ROM tests **skip and look green**.
 - `asa.z64` in the root of `quadrs-work` is a large retail-based hack, useful for a second look.
 

@@ -1,6 +1,6 @@
 I am learning how to use skills in `skills` folder.
 
-This project is a Rust rewrite of Quad64 available in `orig` folder. You must cross reference your implementation with original code.
+This project is a Rust rewrite of Quad64. The original C# code is no longer used or available, so do not cross-reference it.
 
 We follow spec `RUST_REWRITE_SPEC_INPUT.md`. Tickets are available in `tickets` folder.
 

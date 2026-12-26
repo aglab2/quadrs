@@ -76,7 +76,6 @@ Texture editor:
 
 ## Practical notes
 
-- `orig` is not in this checkout, so tickets 46 to 54 were not cross-referenced with its source, only with its recorded pictures.
 - ROMs of hacks are in `_testing/`. Tests that need a missing one skip it.
 - After `QUAD64_BLESS=1`, mesh ids in `us.json` shift when meshes are added. Match meshes by texture and size, not by id, to review the diff.
 - Do not build a second worktree of this repo into the same `target`: cargo then links the library of the other one. Touch the sources if it happened.

@@ -189,4 +189,4 @@ filtered textures half a texel off, so the test moves them back.
 
 Set `ORACLE_PNG=<dir>` to also save the original's full-size pictures. The viewer tests render offscreen and are
 skipped without a GPU adapter or ROM. `WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1` runs them on the CPU renderer.
-This is the last golden file that needs the original C# sources (in `orig/`) to regenerate.
+The original C# sources are no longer in the project, so this file cannot be regenerated without them.
