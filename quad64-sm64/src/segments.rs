@@ -14,6 +14,7 @@ use crate::render_mode::LayerModes;
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::unpacked::UnpackedBlocks;
 use quad64_core::{Quad64CoreError, Result};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -385,9 +386,9 @@ impl SegmentBanks {
             match headerless {
                 Some(Headerless::Deflate) => {
                     let block = &rom[from..to];
-                    let unpacked = self.unpacked.get((start, end), block).or_else(|| {
+                    let unpacked = self.unpacked.get((start, end)).or_else(|| {
                         let data = Arc::new(inflate_headerless(block)?.0);
-                        self.unpacked.keep((start, end), block, data.clone());
+                        self.unpacked.keep((start, end), data.clone());
                         Some(data)
                     });
                     if let Some(data) = unpacked {
@@ -408,15 +409,20 @@ impl SegmentBanks {
             return self.dialect().unknown_compression(segment, start);
         };
         let block = &rom[from..to];
-        let data = match self.unpacked.get((start, end), block) {
-            Some(data) => data,
-            None => {
-                let data = Arc::new(compressor.decode(block)?);
-                self.unpacked.keep((start, end), block, data.clone());
-                data
-            }
-        };
         let stored = compressor.stored_payload(block);
+        let data = if stored.is_some() {
+            let data = match compressor.stored_data(block) {
+                Some(data) => Cow::Borrowed(data),
+                None => Cow::Owned(compressor.decode(block)?),
+            };
+            self.unpacked.stored((start, end), &data)
+        } else if let Some(data) = self.unpacked.get((start, end)) {
+            data
+        } else {
+            let data = Arc::new(compressor.decode(block)?);
+            self.unpacked.keep((start, end), data.clone());
+            data
+        };
         self.insert(
             segment,
             SegmentBank {
@@ -638,6 +644,10 @@ mod tests {
         b.load_compressed(&fake, 0x08, 0x20, 0x40).unwrap();
         assert!(!b.is_compressed(0x08, None));
         assert_eq!(b.resolve(0x0800_0000, None).unwrap(), 0x34);
+        assert_eq!(**b.data(0x08, None).unwrap(), [0xAA, 0xBB, 0xCC, 0xDD]);
+        fake[0x35] = 0x11;
+        b.load_compressed(&fake, 0x08, 0x20, 0x40).unwrap();
+        assert_eq!(**b.data(0x08, None).unwrap(), [0xAA, 0x11, 0xCC, 0xDD]);
     }
 
     #[test]

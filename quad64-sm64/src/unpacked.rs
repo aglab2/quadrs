@@ -5,15 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 const MAX_KEPT_BYTES: usize = 24 * 1024 * 1024;
 
 struct Block {
-    packed: Box<[u8]>,
     data: Arc<Vec<u8>>,
     last_use: u64,
-}
-
-impl Block {
-    fn len(&self) -> usize {
-        self.packed.len() + self.data.len()
-    }
 }
 
 #[derive(Default)]
@@ -37,7 +30,7 @@ impl Blocks {
 
     fn remove(&mut self, range: (u32, u32)) {
         if let Some(block) = self.by_range.remove(&range) {
-            self.bytes -= block.len();
+            self.bytes -= block.data.len();
         }
     }
 
@@ -47,18 +40,18 @@ impl Blocks {
     }
 }
 
-/// Unpacked blocks of the ROM, shared by all copies of the banks. A block is only used while its packed bytes are
-/// the same, so edits of the ROM need no other care.
+/// Unpacked blocks of one ROM, shared by all copies of the banks. Packed blocks are read-only, so they stay valid.
+/// Whatever can be edited has to go through `stored`.
 #[derive(Clone, Default)]
 pub(crate) struct UnpackedBlocks(Arc<Mutex<Blocks>>);
 
 impl UnpackedBlocks {
-    pub fn get(&self, range: (u32, u32), packed: &[u8]) -> Option<Arc<Vec<u8>>> {
+    pub fn get(&self, range: (u32, u32)) -> Option<Arc<Vec<u8>>> {
         let mut blocks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let last_use = blocks.next_use();
         let block = blocks.by_range.get_mut(&range)?;
         block.last_use = last_use;
-        (*block.packed == *packed).then(|| block.data.clone())
+        Some(block.data.clone())
     }
 
     /// Data that is not packed. It is the same for all levels that load it while one of them is in use.
@@ -75,17 +68,13 @@ impl UnpackedBlocks {
         data
     }
 
-    pub fn keep(&self, range: (u32, u32), packed: &[u8], data: Arc<Vec<u8>>) {
+    pub fn keep(&self, range: (u32, u32), data: Arc<Vec<u8>>) {
         let mut blocks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         blocks.remove(range);
-        let block = Block {
-            packed: packed.into(),
-            data,
-            last_use: blocks.next_use(),
-        };
-        blocks.make_room(block.len());
-        blocks.bytes += block.len();
-        blocks.by_range.insert(range, block);
+        blocks.make_room(data.len());
+        blocks.bytes += data.len();
+        let last_use = blocks.next_use();
+        blocks.by_range.insert(range, Block { data, last_use });
     }
 }
 
@@ -108,13 +97,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changed_blocks_are_not_reused() {
+    fn blocks_are_reused_and_changed_data_is_not() {
         let blocks = UnpackedBlocks::default();
         let data = Arc::new(vec![1, 2, 3]);
-        blocks.clone().keep((0, 2), &[7, 8], data.clone());
-        assert_eq!(blocks.get((0, 2), &[7, 8]), Some(data));
-        assert_eq!(blocks.get((0, 2), &[7, 9]), None);
-        assert_eq!(blocks.get((0, 3), &[7, 8]), None);
+        blocks.clone().keep((0, 2), data.clone());
+        assert_eq!(blocks.get((0, 2)), Some(data));
+        assert_eq!(blocks.get((0, 3)), None);
         let stored = blocks.stored((4, 6), &[7, 8]);
         assert!(Arc::ptr_eq(&stored, &blocks.stored((4, 6), &[7, 8])));
         assert_eq!(*blocks.stored((4, 6), &[7, 9]), [7, 9]);
@@ -125,11 +113,11 @@ mod tests {
         let blocks = UnpackedBlocks::default();
         let data = Arc::new(vec![0; MAX_KEPT_BYTES * 2 / 5]);
         for start in 0..2 {
-            blocks.keep((start, 9), &[1], data.clone());
+            blocks.keep((start, 9), data.clone());
         }
-        assert!(blocks.get((0, 9), &[1]).is_some());
-        blocks.keep((2, 9), &[1], data.clone());
-        let is_kept = [0, 1, 2].map(|start| blocks.get((start, 9), &[1]).is_some());
+        assert!(blocks.get((0, 9)).is_some());
+        blocks.keep((2, 9), data.clone());
+        let is_kept = [0, 1, 2].map(|start| blocks.get((start, 9)).is_some());
         assert_eq!(is_kept, [true, false, true]);
     }
 }

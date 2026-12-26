@@ -389,6 +389,23 @@ fn fake_mio0_makes_compressed_objects_editable() {
 }
 
 #[test]
+fn edits_inside_fake_mio0_show_after_the_level_is_loaded_again() {
+    let Some(us) = us_rom() else { return };
+    let mut s = RomSession::from_bytes(variant(&us, "fake").unwrap()).unwrap();
+    s.load_level(BOB).unwrap();
+    let objects = s.list_objects(1).unwrap();
+    let is_macro = |kind| kind == ObjectKind::Macro;
+    let entry = objects.iter().find(|e| is_macro(e.id.kind)).unwrap();
+    let mut object = entry.object;
+    object.data_mut().position[0] += 100;
+    s.edit_object(entry.id, object).unwrap();
+    for level in [BOB, 0x10, BOB] {
+        s.load_level(level).unwrap();
+    }
+    assert_eq!(s.object(entry.id).unwrap().data(), object.data());
+}
+
+#[test]
 fn segments_02_and_15_keep_their_startup_banks_across_levels() {
     let Some(us) = us_rom() else { return };
     let mut s = RomSession::from_bytes(us).unwrap();

@@ -26,6 +26,10 @@ pub trait Compressor: Debug + Sync {
     fn stored_payload(&self, _block: &[u8]) -> Option<u32> {
         None
     }
+
+    fn stored_data<'a>(&self, _block: &'a [u8]) -> Option<&'a [u8]> {
+        None
+    }
 }
 
 pub static COMPRESSORS: &[&dyn Compressor] = &[&Mio0, &Lz4t, &Yay0, &Deflate, &Rnc1, &Rnc2];

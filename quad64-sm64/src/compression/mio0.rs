@@ -24,6 +24,16 @@ impl Compressor for Mio0 {
         is_fake_mio0(block, header.comp_offset, header.uncomp_offset)
             .then_some(header.uncomp_offset as u32)
     }
+
+    fn stored_data<'a>(&self, block: &'a [u8]) -> Option<&'a [u8]> {
+        let start = self.stored_payload(block)? as usize;
+        let size = decode_header(block).ok()?.dest_size;
+        let flags = block.get(MIO0_HEADER_SIZE..)?.get(..size.div_ceil(8))?;
+        let (whole, rest) = flags.split_at(size / 8);
+        let is_stored = whole.iter().all(|f| *f == 0xFF)
+            && rest.iter().all(|f| f.leading_ones() as usize >= size % 8);
+        block.get(start..)?.get(..size).filter(|_| is_stored)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +273,26 @@ fn best_match(data: &[u8], pos: usize) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_data_is_what_decoding_gives() {
+        let block = |flags: u8| {
+            let mut block = b"MIO0".to_vec();
+            for word in [12u32, 0x12, 0x14] {
+                block.extend(word.to_be_bytes());
+            }
+            block.extend([0xFF, flags, 0, 0]);
+            block.extend(1..=12);
+            block
+        };
+        let stored = block(0xF0);
+        assert_eq!(Mio0.stored_data(&stored), Some(&stored[0x14..]));
+        assert_eq!(decode_mio0(&stored).unwrap(), stored[0x14..]);
+        assert_eq!(Mio0.stored_data(&stored[..0x1F]), None);
+        let packed = block(0x70);
+        assert_eq!(Mio0.stored_data(&packed), None);
+        assert_ne!(decode_mio0(&packed).unwrap(), packed[0x14..]);
+    }
 
     #[test]
     fn decode_header_recognizes_mio0_and_fake_variants() {
