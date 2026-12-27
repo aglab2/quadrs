@@ -11,7 +11,7 @@ use quad64_app::panels::viewport::{floor_text, surface_rows};
 use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color};
 use quad64_app::viewer::formations::FormationCoins;
 use quad64_app::viewer::gizmo::Projector;
-use quad64_app::viewer::gpu::Draw;
+use quad64_app::viewer::gpu::{Draw, LineVertex};
 use quad64_app::viewer::scene::{
     Bounds, SceneMaterial, SceneMesh, SceneModel, SceneObject, ScenePart, Vertex,
 };
@@ -1509,6 +1509,42 @@ fn formations_are_drawn_and_picked_as_their_coins() {
         let hit = pick(session, &scene, &coins, &nothing, &settings, &view, center);
         assert_eq!(hit, Some(id));
     }
+    let origin = session.object(id).unwrap().data().position;
+    let origin = Vec3::from(origin.map(f32::from));
+    let view = Projector {
+        view: look_at_mat4(origin + Vec3::new(1.0, 500.0, 0.0), origin, Vec3::Y),
+        ..projector(&Camera::default(), &settings, size)
+    };
+    let center = size / 2.0;
+    let hit = pick(session, &scene, &coins, &nothing, &settings, &view, center);
+    assert_eq!(hit, Some(id));
+    let lines = |coins: &FormationCoins, selection: &Selection| {
+        let scene = scene.clone();
+        frame_for(
+            Some(session),
+            scene,
+            coins,
+            selection,
+            None,
+            &settings,
+            &view,
+        )
+        .lines
+    };
+    let of_color = |lines: &[LineVertex], color| lines.iter().filter(|l| l.color == color).count();
+    let mut selected = Selection::default();
+    selected.select(ItemRef::Object(id));
+    let boxes = lines(&coins, &nothing);
+    let bare = lines(&FormationCoins::default(), &nothing);
+    let (orange, yellow) = ([1.0, 0.5, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0]);
+    assert!(bare.iter().all(|line| boxes.contains(line)));
+    assert_eq!(boxes.len() - bare.len(), of_color(&boxes, orange));
+    let boxes_selected = lines(&coins, &selected);
+    assert_eq!(of_color(&boxes_selected, yellow), 48);
+    assert_eq!(
+        of_color(&boxes_selected, orange),
+        of_color(&boxes, orange) - 24
+    );
     let edited = regular(0);
     let mut object = service.session().unwrap().object(edited).unwrap();
     let mut places = |change: &dyn Fn(&mut ObjectData)| {

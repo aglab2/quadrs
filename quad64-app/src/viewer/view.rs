@@ -18,6 +18,7 @@ const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const LIME: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+const ORANGE: [f32; 4] = [1.0, 0.5, 0.0, 1.0];
 const GRAY: [f32; 4] = [0.4, 0.4, 0.4, 1.0];
 const FLOOR: [f32; 4] = [0.35, 0.35, 0.4, 1.0];
 const FLOOR_EXTENT: i32 = 10_000;
@@ -330,18 +331,22 @@ pub fn frame_for(
                 }));
             }
         }
-        let color = match entry.id.kind {
+        let color_or = |usual| match () {
             _ if selected => YELLOW,
             _ if absent => GRAY,
+            _ => usual,
+        };
+        let color = color_or(match entry.id.kind {
             ObjectKind::Regular => RED,
             ObjectKind::Macro => BLUE,
             ObjectKind::Special => LIME,
-        };
-        let (transform, bounds) = match coins.bounds(entry.id, &scene.coin) {
-            Some(bounds) => (Mat4::IDENTITY, bounds),
-            None => placement.of_box(object),
-        };
+        });
+        let (transform, bounds) = placement.of_box(object);
         push_box(&mut frame.lines, transform * enlarged, bounds, color);
+        if let Some(bounds) = coins.bounds(entry.id, &scene.coin) {
+            let color = color_or(ORANGE);
+            push_box(&mut frame.lines, Mat4::IDENTITY, bounds, color);
+        }
     }
     frame
 }
@@ -361,16 +366,13 @@ pub fn pick(
         .iter()
         .filter(|e| !is_hidden(e, selection, settings));
     let boxes = shown.flat_map(|entry| {
-        let places = coins.of(entry.id);
-        if places.is_empty() {
-            let data = entry.object.data();
-            let object = scene.object(data);
-            let (transform, bounds) = Placement::new(data, object, projector.view).of_box(object);
-            return vec![(entry.id, transform, bounds)];
-        }
+        let data = entry.object.data();
+        let object = scene.object(data);
+        let (transform, bounds) = Placement::new(data, object, projector.view).of_box(object);
         let coin = scene.coin.bounds_any_way();
-        let around = |place: &Vec3| (entry.id, Mat4::from_translation(*place), coin);
-        places.iter().map(around).collect()
+        let around = move |place: &Vec3| (entry.id, Mat4::from_translation(*place), coin);
+        let places = coins.of(entry.id).iter().map(around);
+        std::iter::once((entry.id, transform, bounds)).chain(places)
     });
     let collision = &session.level().ok()?.area(area)?.collision;
     nearest(

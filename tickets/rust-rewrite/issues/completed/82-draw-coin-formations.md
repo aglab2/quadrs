@@ -25,5 +25,5 @@ Not part of this: other objects that create objects, such as groups of Goombas.
 - `RomSession::formation_coins` gives the places of the coins. The arrow table is byte for byte in the retail ROM, and the coins of the arrow in Whomp's Fortress lie on the arrow of the terrain.
 - The ground is found by the same code as for invisible walls, with the rules that the ROM has. Solid objects of the selected act count as ground; without a selected act these are the ones of act 1.
 - All 155 formations of retail keep all of their coins. HackerSM64 has the same numbers.
-- The box around the coins is aligned with the axes of the world. Clicks are tested against the single coins, so objects inside a ring can still be selected.
+- The object keeps its usual box at its own position, where the gizmo is. The box around the coins is a separate orange one, aligned with the axes of the world; both are yellow when selected. Clicks are tested against the single coins, so objects inside a ring can still be selected.
 - Coins move as soon as anything in the level is edited, also when the ground below them moves. Finding them takes 4 ms at most.
