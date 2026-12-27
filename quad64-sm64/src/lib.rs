@@ -111,7 +111,7 @@ pub use mutation::{
 };
 pub use object_model::{Billboard, ObjectModel};
 pub use object_table::{KnownObject, ObjectCategory};
-pub use parameters::ParameterMeaning;
+pub use parameters::{ParameterControl, ParameterField, ParameterMeaning, UNKNOWN_VALUE};
 pub use render_mode::{AlphaMode, LayerModes, RenderMode};
 pub use rom::{RomDescriptor, RomFormat, RomKind, RomRegion};
 pub use segments::{

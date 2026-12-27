@@ -51,17 +51,52 @@ fn parameters_show_what_they_mean() {
     };
     place(&mut h, 0x1300_08EC, 0, [0; 4]);
     for text in [
+        "Interpretation",
         "Shape",
         "Horizontal line",
         "Collected",
         "None collected",
+        "B.Param 2",
         "B.Param 4",
     ] {
         assert!(h.shows(text), "{text}");
     }
-    h.enter("Shape", "19");
-    assert!(h.shows("Vertical ring, flying"));
-    assert_eq!(object(&h, regular(1)).data().behavior_params[1], 19);
+    assert!(h.position("Interpretation").y > h.position("All Acts").y);
+    let params = |h: &Harness| object(h, regular(1)).data().behavior_params;
+    h.enter("B.Param 2", "19");
+    assert!(h.shows("Vertical ring"));
+    assert_eq!(params(&h), [0, 19, 0, 0]);
+    h.click("Vertical ring");
+    h.click("Arrow");
+    assert_eq!(params(&h), [0, 20, 0, 0]);
+    let toggle_flying = |h: &mut Harness| {
+        let at = egui::pos2(h.right_of("Collected").x, h.position("Flying").y);
+        h.click_at(at);
+    };
+    toggle_flying(&mut h);
+    assert_eq!(params(&h), [0, 4, 0, 0]);
+    h.enter("Collected", "3");
+    assert_eq!(params(&h), [0, 4, 3, 0]);
+    assert!(h.shows("Coins 1, 2 collected"));
+
+    let mut other = object(&h, regular(2));
+    other.data_mut().behavior = 0x1300_08EC;
+    other.data_mut().behavior_params = [0, 0x11, 0, 0];
+    let third = object(&h, regular(3));
+    let session = h.state.service.session_mut().unwrap();
+    session.edit_object(regular(2), other).unwrap();
+    for index in [1, 2, 3] {
+        h.state
+            .select_item(ItemRef::Object(regular(index)), index != 1);
+    }
+    let both = |h: &Harness| [1, 2].map(|i| object(h, regular(i)).data().behavior_params);
+    h.click("Arrow");
+    h.click("Horizontal ring");
+    assert_eq!(both(&h), [[0, 0x02, 3, 0], [0, 0x12, 0, 0]]);
+    toggle_flying(&mut h);
+    assert_eq!(both(&h), [[0, 0x12, 3, 0], [0, 0x12, 0, 0]]);
+    assert_eq!(object(&h, regular(3)), third);
+    h.state.select_item(ItemRef::Object(regular(1)), false);
 
     place(&mut h, 0x1300_2250, 0x89, [0, 5, 0, 0]);
     assert!(h.shows("Content") && h.shows("3 coins"));

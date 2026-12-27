@@ -4,7 +4,7 @@ use crate::state::AppState;
 use crate::viewer::CameraMode;
 use quad64_sm64::{
     BehaviorNames, EditPlace, LevelObject, LevelWarp, ObjectData, ObjectFlags, ObjectKind,
-    ObjectRef, PresetChoice, RomSession, ServiceError, ServiceResult,
+    ObjectRef, ParameterField, PresetChoice, RomSession, ServiceError, ServiceResult,
 };
 
 pub const PARAM_FLAGS: [ObjectFlags; 4] = [
@@ -237,6 +237,22 @@ impl AppState {
             let hidden = object.hidden_flags();
             merge_object(before, &after, object.data_mut(), hidden);
             true
+        })
+    }
+
+    /// Other selected objects change only if the parameter means the same for them.
+    pub fn commit_parameter(&mut self, behavior: u32, field: &ParameterField, value: u16) -> bool {
+        self.update_objects(|_, object| {
+            let hidden = object.hidden_flags();
+            let data = object.data_mut();
+            let is_same = data.behavior == behavior
+                && field
+                    .parameters()
+                    .all(|p| !hidden.contains(PARAM_FLAGS[p - 1]));
+            if is_same {
+                field.set(&mut data.behavior_params, value);
+            }
+            is_same
         })
     }
 

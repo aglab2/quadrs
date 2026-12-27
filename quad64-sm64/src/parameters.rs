@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 const PARAMETERS_JSON: &str = include_str!("../data/ParameterMeanings.json");
+pub const UNKNOWN_VALUE: &str = "Unknown value";
 const SPECIAL_WITHOUT_PARAMETERS: u8 = 1;
 
 static TABLE: LazyLock<HashMap<String, Vec<&'static Entry>>> = LazyLock::new(|| {
@@ -42,6 +43,8 @@ struct Entry {
 struct Field {
     #[serde(default = "whole_byte")]
     mask: u8,
+    /// When it differs from the name of the parameter.
+    name: Option<String>,
     when: Option<Condition>,
     #[serde(flatten)]
     meaning: FieldMeaning,
@@ -155,6 +158,19 @@ impl Field {
             _ => None,
         }
     }
+
+    /// The first value after the list stands for all others.
+    fn choices(&self) -> Vec<(u16, &str)> {
+        let FieldMeaning::Values { list, others } = &self.meaning else {
+            return Vec::new();
+        };
+        let limit = u16::from(self.mask >> self.mask.trailing_zeros());
+        let others = others
+            .iter()
+            .filter(|others| list.iter().all(|c| c.text() != others.text()));
+        let texts = list.iter().chain(others).map(Choice::text);
+        (0..=limit).zip(texts).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +178,63 @@ pub struct ParameterMeaning {
     pub name: &'static str,
     pub text: String,
     pub is_known: bool,
+    pub fields: Vec<ParameterField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParameterControl {
+    Choice(Vec<(u16, &'static str)>),
+    Flag,
+    Number,
+}
+
+/// A part of a parameter that can be edited by its meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterField {
+    pub name: &'static str,
+    pub text: Option<String>,
+    pub control: ParameterControl,
+    parameter: usize,
+    mask: u8,
+    upper: Option<usize>,
+}
+
+impl ParameterField {
+    /// A parameter, counted from 1, whose values are not known.
+    pub fn plain(parameter: usize) -> Self {
+        Self {
+            name: "",
+            text: None,
+            control: ParameterControl::Number,
+            parameter,
+            mask: whole_byte(),
+            upper: None,
+        }
+    }
+
+    pub fn limit(&self) -> u16 {
+        let lower = self.mask >> self.mask.trailing_zeros();
+        u16::from_be_bytes([self.upper.map_or(0, |_| 0xFF), lower])
+    }
+
+    pub fn value(&self, params: [u8; 4]) -> u16 {
+        let lower = (params[self.parameter - 1] & self.mask) >> self.mask.trailing_zeros();
+        u16::from_be_bytes([self.upper.map_or(0, |p| params[p - 1]), lower])
+    }
+
+    /// Keeps the bits of the parameter that belong to other fields.
+    pub fn set(&self, params: &mut [u8; 4], value: u16) {
+        let [upper, lower] = value.min(self.limit()).to_be_bytes();
+        let stored = &mut params[self.parameter - 1];
+        *stored = *stored & !self.mask | lower << self.mask.trailing_zeros();
+        if let Some(parameter) = self.upper {
+            params[parameter - 1] = upper;
+        }
+    }
+
+    pub fn parameters(&self) -> impl Iterator<Item = usize> {
+        [Some(self.parameter), self.upper].into_iter().flatten()
+    }
 }
 
 impl RomSession {
@@ -199,36 +272,66 @@ impl RomSession {
         params: [u8; 4],
         area_id: u8,
     ) -> Option<ParameterMeaning> {
-        let mut texts = Vec::new();
-        let mut is_known = true;
-        let fields = entry.fields.iter().filter(|f| f.applies(params));
-        for field in fields {
-            let value = field.value(params, entry.parameter);
-            let text = match &field.meaning {
-                FieldMeaning::Values { .. } => field.choice(value).map(|c| c.text().to_string()),
-                FieldMeaning::Flag(_) if value == 0 => continue,
-                FieldMeaning::Flag(text) => Some(text.clone()),
-                FieldMeaning::Number(number) => Some(number.text(value, params)),
-                FieldMeaning::Bits { none, .. } if value == 0 => Some(none.clone()),
-                FieldMeaning::Bits { text, .. } => {
-                    let bits = (0..8).filter(|bit| value >> bit & 1 != 0);
-                    let bits: Vec<_> = bits.map(|bit| (bit + 1).to_string()).collect();
-                    Some(text.replace("{}", &bits.join(", ")))
-                }
-                FieldMeaning::Goombas => Some(format!("{} Goombas", goombas_left(value << 2, 0))),
-                FieldMeaning::WarpTo | FieldMeaning::WarpHere => {
-                    let leaves = matches!(field.meaning, FieldMeaning::WarpTo);
-                    self.warp_text(value, area_id, leaves)
-                }
-            };
-            is_known &= text.is_some();
-            texts.push(text.unwrap_or_else(|| "Unknown value".into()));
-        }
-        (!texts.is_empty()).then(|| ParameterMeaning {
+        let fields: Vec<_> = entry
+            .fields
+            .iter()
+            .filter(|f| f.applies(params))
+            .map(|f| self.parameter_field(entry, f, params, area_id))
+            .collect();
+        let texts: Vec<_> = fields
+            .iter()
+            .filter(|f| f.control != ParameterControl::Flag || f.value(params) != 0)
+            .map(|f| f.text.as_deref().unwrap_or(UNKNOWN_VALUE))
+            .collect();
+        let text = texts.join(", ");
+        (!text.is_empty()).then(|| ParameterMeaning {
             name: &entry.name,
-            text: texts.join(", "),
-            is_known,
+            text,
+            is_known: fields.iter().all(|f| f.text.is_some()),
+            fields,
         })
+    }
+
+    fn parameter_field(
+        &self,
+        entry: &'static Entry,
+        field: &'static Field,
+        params: [u8; 4],
+        area_id: u8,
+    ) -> ParameterField {
+        let value = field.value(params, entry.parameter);
+        let text = match &field.meaning {
+            FieldMeaning::Values { .. } => field.choice(value).map(|c| c.text().to_string()),
+            FieldMeaning::Flag(text) => Some(text.clone()),
+            FieldMeaning::Number(number) => Some(number.text(value, params)),
+            FieldMeaning::Bits { none, .. } if value == 0 => Some(none.clone()),
+            FieldMeaning::Bits { text, .. } => {
+                let bits = (0..8).filter(|bit| value >> bit & 1 != 0);
+                let bits: Vec<_> = bits.map(|bit| (bit + 1).to_string()).collect();
+                Some(text.replace("{}", &bits.join(", ")))
+            }
+            FieldMeaning::Goombas => Some(format!("{} Goombas", goombas_left(value << 2, 0))),
+            FieldMeaning::WarpTo | FieldMeaning::WarpHere => {
+                let leaves = matches!(field.meaning, FieldMeaning::WarpTo);
+                self.warp_text(value, area_id, leaves)
+            }
+        };
+        let control = match &field.meaning {
+            FieldMeaning::Values { .. } => ParameterControl::Choice(field.choices()),
+            FieldMeaning::Flag(_) => ParameterControl::Flag,
+            _ => ParameterControl::Number,
+        };
+        ParameterField {
+            name: field.name.as_ref().unwrap_or(&entry.name),
+            text,
+            control,
+            parameter: entry.parameter,
+            mask: field.mask,
+            upper: match &field.meaning {
+                FieldMeaning::Number(number) => number.upper,
+                _ => None,
+            },
+        }
     }
 
     fn warp_text(&self, id: u8, area_id: u8, leaves: bool) -> Option<String> {
@@ -289,6 +392,39 @@ mod tests {
                 let limit = field.mask >> field.mask.trailing_zeros();
                 if let FieldMeaning::Values { list, .. } = &field.meaning {
                     assert!(list.len() <= usize::from(limit) + 1, "{known:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fields_change_only_their_own_bits() {
+        let field = |mask, upper| ParameterField {
+            mask,
+            upper,
+            ..ParameterField::plain(2)
+        };
+        let mut params = [1, 0x13, 3, 4];
+        let shape = field(0x07, None);
+        assert_eq!((shape.value(params), shape.limit()), (3, 7));
+        shape.set(&mut params, 4);
+        assert_eq!(params, [1, 0x14, 3, 4]);
+        let flying = field(0x10, None);
+        flying.set(&mut params, 0);
+        assert_eq!((params, flying.limit()), ([1, 0x04, 3, 4], 1));
+        let height = field(0xFF, Some(1));
+        assert_eq!((height.value(params), height.limit()), (0x104, 0xFFFF));
+        height.set(&mut params, 0x0234);
+        assert_eq!(params, [2, 0x34, 3, 4]);
+    }
+
+    #[test]
+    fn every_choice_selects_its_own_text() {
+        for (known, entry) in entries() {
+            for field in &entry.fields {
+                for (value, text) in field.choices() {
+                    let choice = field.choice(value as u8).map(Choice::text);
+                    assert_eq!(choice, Some(text), "{known:?}");
                 }
             }
         }
