@@ -3,6 +3,7 @@ use crate::service::RomService;
 use crate::settings::Settings;
 use crate::viewer::camera::{Camera, CameraMode, OrbitTarget};
 use crate::viewer::floors::FloorOverlay;
+use crate::viewer::formations::FormationCoins;
 use crate::viewer::gizmo::{GizmoMode, Projector};
 use crate::viewer::gpu::{CORNFLOWER_BLUE, Draw, Frame, LineVertex};
 use crate::viewer::picking::{is_parallel, nearest};
@@ -56,6 +57,18 @@ pub struct ViewportState {
     pub walls: WallOverlay,
     pub floors: FloorOverlay,
     scene: Option<([u64; 2], Arc<Scene>)>,
+    coins: Option<(CoinsKey, Arc<FormationCoins>)>,
+}
+
+type CoinsKey = ([u64; 2], u8, u8);
+
+fn revision(service: &RomService) -> [u64; 2] {
+    let session = service.session();
+    let level = session.and_then(|s| s.level().ok());
+    [
+        level.map_or(0, |l| l.revision),
+        session.map_or(0, RomSession::revision),
+    ]
 }
 
 impl Default for ViewportState {
@@ -73,6 +86,7 @@ impl Default for ViewportState {
             walls: WallOverlay::default(),
             floors: FloorOverlay::default(),
             scene: None,
+            coins: None,
         }
     }
 }
@@ -86,11 +100,7 @@ impl ViewportState {
 
     pub fn scene(&mut self, service: &RomService) -> Arc<Scene> {
         let session = service.session();
-        let level = session.and_then(|s| s.level().ok());
-        let revision = [
-            level.map_or(0, |l| l.revision),
-            session.map_or(0, RomSession::revision),
-        ];
+        let revision = revision(service);
         if let Some((known, scene)) = &mut self.scene
             && known[0] == revision[0]
             && (known[1] == revision[1] || session.is_none_or(|s| scene.has_all_objects(s)))
@@ -101,6 +111,21 @@ impl ViewportState {
         let scene = Arc::new(session.map_or_else(Scene::empty, Scene::from_session));
         self.scene = Some((revision, scene.clone()));
         scene
+    }
+
+    pub fn coins(&mut self, service: &RomService, act: Option<u8>) -> Arc<FormationCoins> {
+        let Some((session, area)) = service.session().zip(service.current_area_id()) else {
+            return Arc::default();
+        };
+        let key = (revision(service), area, service.game_act(act));
+        if let Some((known, coins)) = &self.coins
+            && *known == key
+        {
+            return coins.clone();
+        }
+        let coins = Arc::new(FormationCoins::new(session, area, key.2));
+        self.coins = Some((key, coins.clone()));
+        coins
     }
 }
 
@@ -118,6 +143,14 @@ struct Placement {
 }
 
 impl Placement {
+    fn of_coin(place: Vec3, view: Mat4) -> Self {
+        let facing = Mat4::from_quat(view.to_scale_rotation_translation().1.inverse());
+        Self {
+            transform: Mat4::from_translation(place) * facing,
+            facing,
+        }
+    }
+
     fn new(data: &ObjectData, object: Option<&SceneObject>, view: Mat4) -> Self {
         let scale = Mat4::from_scale(object.map_or(Vec3::ONE, |o| o.scale));
         let facing = Mat4::from_quat(view.to_scale_rotation_translation().1.inverse());
@@ -210,6 +243,7 @@ fn is_hidden(entry: &ObjectEntry, selection: &Selection, settings: &Settings) ->
 pub fn frame_for(
     session: Option<&RomSession>,
     scene: Arc<Scene>,
+    coins: &FormationCoins,
     selection: &Selection,
     act: Option<u8>,
     settings: &Settings,
@@ -287,6 +321,14 @@ pub fn frame_for(
                 transform: placement.of_part(part.pivot) * enlarged,
                 absent,
             }));
+            for place in coins.of(entry.id) {
+                let placement = Placement::of_coin(*place, projector.view);
+                frame.draws.extend(scene.coin.parts.iter().map(|part| Draw {
+                    model: part.model,
+                    transform: placement.of_part(part.pivot) * enlarged,
+                    absent,
+                }));
+            }
         }
         let color = match entry.id.kind {
             _ if selected => YELLOW,
@@ -295,7 +337,10 @@ pub fn frame_for(
             ObjectKind::Macro => BLUE,
             ObjectKind::Special => LIME,
         };
-        let (transform, bounds) = placement.of_box(object);
+        let (transform, bounds) = match coins.bounds(entry.id, &scene.coin) {
+            Some(bounds) => (Mat4::IDENTITY, bounds),
+            None => placement.of_box(object),
+        };
         push_box(&mut frame.lines, transform * enlarged, bounds, color);
     }
     frame
@@ -304,6 +349,7 @@ pub fn frame_for(
 pub fn pick(
     session: &RomSession,
     scene: &Scene,
+    coins: &FormationCoins,
     selection: &Selection,
     settings: &Settings,
     projector: &Projector,
@@ -314,11 +360,17 @@ pub fn pick(
     let shown = objects
         .iter()
         .filter(|e| !is_hidden(e, selection, settings));
-    let boxes = shown.map(|entry| {
-        let data = entry.object.data();
-        let object = scene.object(data);
-        let (transform, bounds) = Placement::new(data, object, projector.view).of_box(object);
-        (entry.id, transform, bounds)
+    let boxes = shown.flat_map(|entry| {
+        let places = coins.of(entry.id);
+        if places.is_empty() {
+            let data = entry.object.data();
+            let object = scene.object(data);
+            let (transform, bounds) = Placement::new(data, object, projector.view).of_box(object);
+            return vec![(entry.id, transform, bounds)];
+        }
+        let coin = scene.coin.bounds_any_way();
+        let around = |place: &Vec3| (entry.id, Mat4::from_translation(*place), coin);
+        places.iter().map(around).collect()
     });
     let collision = &session.level().ok()?.area(area)?.collision;
     nearest(

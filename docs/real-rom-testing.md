@@ -27,7 +27,7 @@ unique in its section. Levels, areas and models are in hex: `09:01:macro:007` is
 | `object_looks`, `object_models` | `looks.rs` |
 | `invisible_walls` | `walls.rs` |
 | `floors` | `floors.rs` |
-| `coins` | `coins.rs` |
+| `coins`, `formation_coins` | `coins.rs` |
 
 The files are in `quad64-sm64/tests/golden/`. `round_trips.rs` holds the tests that need no expected values.
 

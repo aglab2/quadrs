@@ -2,6 +2,7 @@ use eframe::wgpu;
 use glam::camera::rh::view::look_at_mat4;
 use glam::{Vec2, Vec3};
 use quad64_app::viewer::camera::Camera;
+use quad64_app::viewer::formations::FormationCoins;
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::{Frame, Renderer};
 use quad64_app::viewer::scene::Scene;
@@ -206,6 +207,7 @@ fn main() {
         let frame = frame_for(
             Some(&session),
             scene.clone(),
+            &FormationCoins::default(),
             &selection,
             None,
             &settings,

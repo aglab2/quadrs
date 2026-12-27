@@ -15,6 +15,7 @@ pub mod editing;
 pub mod export;
 pub mod fast3d;
 mod floor_effect;
+mod formations;
 pub mod geolayout;
 mod handlers;
 mod history;

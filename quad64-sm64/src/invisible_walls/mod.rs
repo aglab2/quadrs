@@ -11,9 +11,11 @@ pub use engine::{CollisionEngine, GameCode, SurfaceChoice, WallRoutine};
 use crate::floor_effect::{Floor, FloorRules};
 use crate::level::Area;
 use crate::segments::SegmentBanks;
+use engine::world_to_collision;
 use merge::splice;
 use objects::{ObjectGroup, object_groups, solid_objects};
-use probe::{Probe, Region, level_boundary, reach, sky_cap};
+use partition::Partition;
+use probe::{Probe, Region, level_boundary, reach, rules, sky_cap};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -150,6 +152,20 @@ impl WallScene {
             level,
             objects,
         }
+    }
+
+    /// The height of the floor that the game finds for each point.
+    pub(crate) fn ground_below(&self, points: &[[f64; 3]]) -> Vec<Option<f64>> {
+        let surfaces: Vec<_> = self.level.iter().chain(&self.objects).collect();
+        let boundary = level_boundary(&self.level, &self.engine);
+        let partition = Partition::new(&surfaces, rules(&self.engine, boundary));
+        let scale = self.engine.scale();
+        let ground = |point: &[f64; 3]| {
+            let [x, y, z] = point.map(|c| world_to_collision(c, scale));
+            let hit = partition.floor(x, y, z);
+            hit.surface.map(|_| hit.height * scale)
+        };
+        points.iter().map(ground).collect()
     }
 
     pub fn floors(&self) -> impl Iterator<Item = Floor> + '_ {

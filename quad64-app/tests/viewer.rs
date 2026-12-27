@@ -9,12 +9,13 @@ use glam::camera::rh::view::look_at_mat4;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use quad64_app::panels::viewport::{floor_text, surface_rows};
 use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color};
+use quad64_app::viewer::formations::FormationCoins;
 use quad64_app::viewer::gizmo::Projector;
 use quad64_app::viewer::gpu::Draw;
 use quad64_app::viewer::scene::{
     Bounds, SceneMaterial, SceneMesh, SceneModel, SceneObject, ScenePart, Vertex,
 };
-use quad64_app::viewer::view::{Drag, pick, projector};
+use quad64_app::viewer::view::{Drag, ViewportState, pick, projector};
 use quad64_app::viewer::walls::{ShownWalls, WALL_KINDS, WallMesh, wall_color};
 use quad64_app::viewer::{
     Camera, CameraMode, Frame, LookDirection, OrbitTarget, Renderer, Scene, frame_for,
@@ -22,8 +23,8 @@ use quad64_app::viewer::{
 use quad64_app::{ItemRef, MenuAction, RomService, Selection, Settings};
 use quad64_sm64::{
     AlphaMode, CombinedMaterial, Combiner, CulledFace, Fast3DState, FloorEffect, GeoSource, Light,
-    LightSet, ObjectKind, ObjectRef, RomSession, Steepness, TextureFilter, Translucency,
-    WallFinder, WallKind, build_geo_model,
+    LightSet, ObjectData, ObjectKind, ObjectRef, RomSession, Steepness, TextureFilter,
+    Translucency, WallFinder, WallKind, build_geo_model,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -607,6 +608,7 @@ fn compare_renders(rom: PathBuf) {
             let frame = frame_for(
                 Some(&session),
                 scene.clone(),
+                &FormationCoins::default(),
                 &shot.selection,
                 None,
                 &settings,
@@ -712,6 +714,7 @@ fn picking_matches_the_original_color_picking() {
                 let got = pick(
                     &session,
                     &scene,
+                    &FormationCoins::default(),
                     &Selection::default(),
                     &settings,
                     &view,
@@ -751,7 +754,15 @@ fn the_placeholder_floor_and_every_render_option_draw() {
     );
     let selection = Selection::default();
     let empty = Arc::new(Scene::empty());
-    let frame = frame_for(None, empty, &selection, None, &settings, &view);
+    let frame = frame_for(
+        None,
+        empty,
+        &FormationCoins::default(),
+        &selection,
+        None,
+        &settings,
+        &view,
+    );
     let floor = gpu.image(&frame);
     let lit = floor
         .as_chunks::<4>()
@@ -769,6 +780,7 @@ fn the_placeholder_floor_and_every_render_option_draw() {
         let frame = frame_for(
             Some(&session),
             scene.clone(),
+            &FormationCoins::default(),
             &selection,
             None,
             settings,
@@ -796,6 +808,7 @@ fn the_placeholder_floor_and_every_render_option_draw() {
     let frame = frame_for(
         Some(&session),
         scene.clone(),
+        &FormationCoins::default(),
         &selection,
         None,
         &settings,
@@ -810,6 +823,7 @@ fn the_placeholder_floor_and_every_render_option_draw() {
         let frame = frame_for(
             Some(&session),
             scene.clone(),
+            &FormationCoins::default(),
             &selection,
             None,
             &settings,
@@ -855,6 +869,7 @@ fn objects_outside_the_selected_act_are_gray() {
         let frame = frame_for(
             Some(&session),
             scene.clone(),
+            &FormationCoins::default(),
             &selection,
             act,
             &settings,
@@ -929,6 +944,7 @@ fn invisible_walls_are_drawn_over_the_level() {
                 let mut frame = frame_for(
                     Some(&session),
                     scene.clone(),
+                    &FormationCoins::default(),
                     &selection,
                     None,
                     &settings,
@@ -1267,7 +1283,15 @@ fn floor_effects_color_walkable_floors_only() {
     view.view = glam::camera::rh::view::look_at_mat4(eye, target * 0.1, Vec3::Y);
     let scene = Arc::new(Scene::from_session(&session));
     let selection = Selection::default();
-    let mut frame = frame_for(Some(&session), scene, &selection, None, &settings, &view);
+    let mut frame = frame_for(
+        Some(&session),
+        scene,
+        &FormationCoins::default(),
+        &selection,
+        None,
+        &settings,
+        &view,
+    );
     let close_to = |image: &[u8], kind, steepness| {
         let want = floor_color(kind, steepness);
         let pixels = image.as_chunks::<4>().0.iter();
@@ -1326,7 +1350,15 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
         let mut selection = Selection::default();
         let draw = |selection: &Selection| {
             let scene = scene.clone();
-            let mut frame = frame_for(Some(session), scene, selection, None, &settings, &view);
+            let mut frame = frame_for(
+                Some(session),
+                scene,
+                &FormationCoins::default(),
+                selection,
+                None,
+                &settings,
+                &view,
+            );
             frame.show_floors(1, floors.shown().unwrap().clone());
             frame
         };
@@ -1357,7 +1389,18 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
         assert!(hits.len() > 1000 && right * 100 > hits.len() * 95);
 
         let picked = samples.iter().find_map(|(_, p)| {
-            Some((*p, pick(session, &scene, &selection, &settings, &view, *p)?))
+            Some((
+                *p,
+                pick(
+                    session,
+                    &scene,
+                    &FormationCoins::default(),
+                    &selection,
+                    &settings,
+                    &view,
+                    *p,
+                )?,
+            ))
         });
         let (at, id) = picked.expect("an object is on the screen");
         selection.select(ItemRef::Object(id));
@@ -1392,7 +1435,15 @@ fn water_and_mist_can_be_turned_off_and_follow_the_act() {
         let scene = Arc::new(Scene::from_session(&session));
         let view = projector(&Camera::default(), &settings, Vec2::new(640.0, 480.0));
         let selection = Selection::default();
-        let frame = frame_for(Some(&session), scene, &selection, act, &settings, &view);
+        let frame = frame_for(
+            Some(&session),
+            scene,
+            &FormationCoins::default(),
+            &selection,
+            act,
+            &settings,
+            &view,
+        );
         frame.draws.len() - 1
     };
     let (jolly_roger_bay, volcano, moat) = ((0x0C, 1), (0x16, 2), (0x10, 1));
@@ -1405,6 +1456,80 @@ fn water_and_mist_can_be_turned_off_and_follow_the_act() {
     assert_eq!(drawn(0x0C, 1, Some(1), false, true), 1);
     assert_eq!(drawn(0x0C, 1, None, false, false), 0);
     assert_eq!(drawn(volcano.0, volcano.1, None, false, false), 1);
+}
+
+#[test]
+fn formations_are_drawn_and_picked_as_their_coins() {
+    let Some(rom) = fixture() else { return };
+    let mut service = RomService::default();
+    service.open(&rom).unwrap();
+    service.load_level(0x09).unwrap();
+    let mut viewport = ViewportState::default();
+    let session = service.session().unwrap();
+    let id = ObjectRef {
+        area_id: 1,
+        kind: ObjectKind::Macro,
+        index: 28,
+    };
+    let settings = Settings::default();
+    let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
+    let nothing = Selection::default();
+    let coins = viewport.coins(&service, None);
+    let places = coins.of(id).to_vec();
+    assert_eq!(places.len(), 5);
+    let scene = viewport.scene(&service);
+    let draws = |coins: &FormationCoins, act, settings: &Settings| {
+        let view = projector(&Camera::default(), settings, size);
+        let scene = scene.clone();
+        frame_for(Some(session), scene, coins, &nothing, act, settings, &view).draws
+    };
+    let without = draws(&FormationCoins::default(), None, &settings).len();
+    let with = draws(&coins, None, &settings);
+    assert!(with.len() >= without + places.len());
+    let hidden = Settings {
+        draw_object_models: false,
+        ..Settings::default()
+    };
+    assert_eq!(
+        draws(&coins, None, &hidden),
+        draws(&FormationCoins::default(), None, &hidden)
+    );
+    let coin_model = scene.coin.parts[0].model;
+    let grays = |act| {
+        let coins = draws(&coins, act, &settings);
+        coins.iter().any(|d| d.model == coin_model && d.absent)
+    };
+    assert!(!grays(None));
+    for place in &places {
+        let view = Projector {
+            view: look_at_mat4(*place + Vec3::new(1.0, 500.0, 0.0), *place, Vec3::Y),
+            ..projector(&Camera::default(), &settings, size)
+        };
+        let center = size / 2.0;
+        let hit = pick(session, &scene, &coins, &nothing, &settings, &view, center);
+        assert_eq!(hit, Some(id));
+    }
+    let edited = regular(0);
+    let mut object = service.session().unwrap().object(edited).unwrap();
+    let mut places = |change: &dyn Fn(&mut ObjectData)| {
+        change(object.data_mut());
+        let session = service.session_mut().unwrap();
+        session.edit_object(edited, object).unwrap();
+        viewport.coins(&service, None).of(edited).to_vec()
+    };
+    let before = places(&|data| {
+        data.behavior = 0x1300_08EC;
+        data.behavior_params = [0, 0x10, 0, 0];
+    });
+    assert_eq!(before.len(), 5);
+    let moved = places(&|data| data.position[0] += 100);
+    assert!(
+        before
+            .iter()
+            .zip(&moved)
+            .all(|(a, b)| *a + Vec3::X * 100.0 == *b)
+    );
+    assert_eq!(places(&|data| data.behavior_params[2] = 1), moved[1..]);
 }
 
 #[test]
@@ -1425,8 +1550,24 @@ fn objects_that_never_appear_can_be_hidden() {
     };
     let shown = |session: &RomSession, selection: &Selection, settings: &Settings| {
         let scene = Arc::new(Scene::from_session(session));
-        let hit = pick(session, &scene, selection, settings, &view, size / 2.0);
-        let frame = frame_for(Some(session), scene, selection, None, settings, &view);
+        let hit = pick(
+            session,
+            &scene,
+            &FormationCoins::default(),
+            selection,
+            settings,
+            &view,
+            size / 2.0,
+        );
+        let frame = frame_for(
+            Some(session),
+            scene,
+            &FormationCoins::default(),
+            selection,
+            None,
+            settings,
+            &view,
+        );
         (frame.draws.len(), frame.lines.len(), hit)
     };
     let nothing = Selection::default();
@@ -1592,6 +1733,7 @@ fn objects_have_the_size_of_the_game_and_billboards_face_the_camera() {
         let frame = frame_for(
             Some(session),
             scene.clone(),
+            &FormationCoins::default(),
             &Selection::default(),
             None,
             &settings,

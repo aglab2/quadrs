@@ -62,9 +62,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .viewport
         .floors
         .update(&state.service, &state.settings, objects);
+    let coins = state.viewport.coins(&state.service, state.browser.act);
     let mut frame = frame_for(
         state.service.session(),
         scene,
+        &coins,
         &state.selection,
         act,
         &state.settings,
@@ -304,9 +306,10 @@ fn draw_gizmo(
 
 fn select(state: &mut AppState, view: &Projector, pointer: Vec2, extend: bool) {
     let scene = state.viewport.scene(&state.service);
+    let coins = state.viewport.coins(&state.service, state.browser.act);
     let hit = state.service.session().and_then(|session| {
         let (selection, settings) = (&state.selection, &state.settings);
-        pick(session, &scene, selection, settings, view, pointer)
+        pick(session, &scene, &coins, selection, settings, view, pointer)
     });
     if let Some(id) = hit {
         state.select_item(ItemRef::Object(id), extend);

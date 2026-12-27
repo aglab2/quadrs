@@ -1,11 +1,12 @@
 use crate::format::{Failure, Rows, Sections, row};
 use crate::levels::RETAIL_LEVELS;
 use crate::rom;
+use quad64_sm64::export::object_kind;
 use quad64_sm64::{ACT_COUNT, CoinReport, CoinTotal, RomSession};
 
 pub fn coins(rom: &[u8]) -> Sections {
     let mut session = RomSession::from_bytes(rom.to_vec())?;
-    let mut rows = Rows::new();
+    let (mut rows, mut formations) = (Rows::new(), Rows::new());
     for level in RETAIL_LEVELS {
         session.load_level(level)?;
         let report = session.coin_report()?;
@@ -18,9 +19,24 @@ pub fn coins(rom: &[u8]) -> Sections {
                 "acts": acts.iter().map(|t| t.value).collect::<Vec<_>>(),
                 "not_counted": acts.iter().map(|t| t.not_counted).collect::<Vec<_>>(),
             });
+            let places = session.formation_coins(area, Some(1))?;
+            for entry in session.list_objects(area)? {
+                let Some(coins) = places.get(&entry.id) else {
+                    continue;
+                };
+                let kind = object_kind(entry.id.kind);
+                let data = entry.object.data();
+                formations.push(row! {
+                    "id": format!("{level:02X}:{area:02X}:{kind}:{:03}", entry.id.index),
+                    "position": data.position,
+                    "rotation": data.rotation,
+                    "shape": data.behavior_params[1],
+                    "coins": coins.iter().map(|c| c.map(f32::round)).collect::<Vec<_>>(),
+                });
+            }
         }
     }
-    Ok(vec![("coins", rows)])
+    Ok(vec![("coins", rows), ("formation_coins", formations)])
 }
 
 #[test]

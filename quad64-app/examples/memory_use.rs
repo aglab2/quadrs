@@ -1,6 +1,7 @@
 use eframe::wgpu;
 use glam::Vec2;
 use quad64_app::viewer::camera::Camera;
+use quad64_app::viewer::formations::FormationCoins;
 use quad64_app::viewer::gpu::Renderer;
 use quad64_app::viewer::scene::Scene;
 use quad64_app::viewer::view::{frame_for, projector};
@@ -72,7 +73,15 @@ fn main() {
             let settings = Settings::default();
             let view = projector(&Camera::default(), &settings, Vec2::splat(SIZE as f32));
             let selection = Selection::default();
-            let frame = frame_for(Some(&session), scene, &selection, None, &settings, &view);
+            let frame = frame_for(
+                Some(&session),
+                scene,
+                &FormationCoins::default(),
+                &selection,
+                None,
+                &settings,
+                &view,
+            );
             let mut encoder = device.create_command_encoder(&Default::default());
             renderer.render(&device, &queue, &mut encoder, &frame, [SIZE; 2]);
             queue.submit([encoder.finish()]);

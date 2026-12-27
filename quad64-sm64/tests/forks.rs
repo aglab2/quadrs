@@ -1093,6 +1093,42 @@ fn water_is_found_in_forks_and_hacks() {
     }
 }
 
+#[test]
+fn coins_of_formations_are_found_in_forks_and_hacks() {
+    let roms = [
+        ("../ROMs/baserom.us.z64", 155, 0),
+        ("HackerSM64/build/us_n64/sm64.z64", 155, 0),
+        ("li.z64", 220, 0),
+        ("za.z64", 285, 5),
+        ("SM74/build/us_n64/sm64.z64", 174, 0),
+    ];
+    let mut wrong = Vec::new();
+    for (rom, formations, without_ground) in roms {
+        let Some(path) = rom_path(rom) else { continue };
+        let mut session = RomSession::open(path).unwrap();
+        let levels: Vec<_> = session.list_levels().iter().map(|l| l.level_id).collect();
+        let (mut count, mut lost) = (0, 0);
+        for id in levels {
+            let Ok(level) = session.load_level(id) else {
+                continue;
+            };
+            for area in level.area_ids() {
+                for (id, coins) in session.formation_coins(area, Some(1)).unwrap() {
+                    let object = session.object(id).unwrap();
+                    let level = session.level().unwrap();
+                    let expected = session.coin_value(level, object.data()).unwrap() as usize;
+                    count += 1;
+                    lost += expected - coins.len();
+                }
+            }
+        }
+        if (count, lost) != (formations, without_ground) {
+            wrong.push((rom, count, lost));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 const POSED_ROMS: [&str; 15] = [
     "EFTJDE.z64",
     "li.z64",

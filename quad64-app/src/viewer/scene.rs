@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use quad64_sm64::{
     AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, LightSet, MAX_LIGHTS, Mesh,
-    ModelTexture, ObjectData, ObjectModel, RomSession, TextureFilter, TextureWrap, Translucency,
-    WaterKind, WaterSurface,
+    ModelTexture, ObjectData, ObjectModel, Pose, RomSession, TextureFilter, TextureWrap,
+    Translucency, WaterKind, WaterSurface,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -19,6 +19,7 @@ pub const DEFAULT_BOX: Bounds = Bounds {
     lower: Vec3::splat(-50.0),
     upper: Vec3::splat(50.0),
 };
+const YELLOW_COIN_MODEL: u16 = 0x74;
 const COLLISION_OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 #[repr(C)]
@@ -229,6 +230,7 @@ pub struct Scene {
     pub id: u64,
     pub models: Vec<SceneModel>,
     pub objects: BTreeMap<ObjectKey, SceneObject>,
+    pub coin: SceneObject,
     pub areas: BTreeMap<u8, AreaModels>,
 }
 
@@ -458,6 +460,17 @@ impl SceneObject {
             bounds_pivot,
         }
     }
+
+    /// Around the object however it is turned about the vertical axis.
+    pub fn bounds_any_way(&self) -> Bounds {
+        let Bounds { lower, upper } = self.bounds;
+        let reach = lower.abs().max(upper.abs());
+        let reach = reach.x.max(reach.z);
+        Bounds {
+            lower: Vec3::new(-reach, lower.y, -reach),
+            upper: Vec3::new(reach, upper.y, reach),
+        }
+    }
 }
 
 type FloorColors = HashMap<(u16, [[i16; 3]; 3]), [u8; 3]>;
@@ -593,6 +606,11 @@ impl Scene {
             };
             scene.objects.insert(key, object);
         }
+        let coin = session.object_model(YELLOW_COIN_MODEL, Pose::default());
+        scene.coin = SceneObject {
+            faces_camera: true,
+            ..SceneObject::unscaled(coin, &mut scene.models)
+        };
         scene
     }
 
@@ -614,6 +632,7 @@ impl Scene {
             id: next_id(),
             models: Vec::new(),
             objects: BTreeMap::new(),
+            coin: SceneObject::unscaled(None, &mut Vec::new()),
             areas: BTreeMap::new(),
         }
     }

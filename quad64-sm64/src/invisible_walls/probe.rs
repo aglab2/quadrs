@@ -139,17 +139,7 @@ impl<'a> Probe<'a> {
                 .filter(|s| first_wins && ![CAMERA_BOUNDARY, INTANGIBLE].contains(&s.material))
                 .collect(),
             solids: solids(&surfaces),
-            partition: Partition::new(
-                &surfaces,
-                Rules {
-                    boundary,
-                    walls: engine.walls,
-                    floors: engine.floors,
-                    ceilings: engine.ceilings,
-                    wall_reach: radius,
-                    edge_margin: 1.0 / scale,
-                },
-            ),
+            partition: Partition::new(&surfaces, rules(&engine, boundary)),
             surfaces,
             region,
             engine,
@@ -655,6 +645,17 @@ impl<'a> Probe<'a> {
                 }
                 (above, below) == (Some(SurfaceKind::Floor), Some(SurfaceKind::Ceiling))
             })
+    }
+}
+
+pub(super) fn rules(engine: &CollisionEngine, boundary: f64) -> Rules {
+    Rules {
+        boundary,
+        walls: engine.walls,
+        floors: engine.floors,
+        ceilings: engine.ceilings,
+        wall_reach: wall_radius(engine),
+        edge_margin: 1.0 / engine.scale(),
     }
 }
 
