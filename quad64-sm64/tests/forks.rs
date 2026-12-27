@@ -448,6 +448,7 @@ fn source_levels(fork: &str) -> Vec<LevelInfo> {
                 level_id: i as u16 + 1,
                 course: Some(course),
                 name: name.filter(|n| !n.is_empty()).cloned(),
+                bowser_part: None,
             }
         })
         .collect();
@@ -488,8 +489,9 @@ fn check(fork: &Fork) {
     );
     let levels = session.list_levels().to_vec();
     let capitals = |mut levels: Vec<LevelInfo>| {
-        for name in levels.iter_mut().filter_map(|l| l.name.as_mut()) {
-            *name = name.to_uppercase();
+        for level in &mut levels {
+            level.name = level.name.as_ref().map(|name| name.to_uppercase());
+            level.bowser_part = None;
         }
         levels
     };
@@ -1017,7 +1019,7 @@ fn courses_are_read_from_code_loaded_by_the_console() {
     };
     assert_eq!(level(0x09), (Some(1), "1 Bob-omb Battlefield".into()));
     assert_eq!(level(0x24), (Some(12), "12 Tall, Tall Mountain".into()));
-    assert_eq!(level(0x22), (Some(18), "Bowser in the Sky".into()));
+    assert_eq!(level(0x22), (Some(18), "Bowser in the Sky (Fight)".into()));
     assert_eq!(level(0x19), (Some(25), "Course 25".into()));
     assert_eq!(level(0x06), (Some(0), "Overworld 1".into()));
 }

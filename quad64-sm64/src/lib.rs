@@ -63,7 +63,7 @@ pub use compression::mio0::{
 pub use compression::rnc::{Rnc1, Rnc2, decode_rnc1, decode_rnc2};
 pub use compression::yay0::{Yay0, decode_yay0};
 pub use compression::{COMPRESSORS, Compressor, compressor_names, find_compressor};
-pub use courses::{LevelInfo, level_ids};
+pub use courses::{BowserPart, LevelInfo, level_ids};
 pub use decomp::{DecompLayout, EngineSegment, ForkFormat};
 pub use descriptions::{LevelScriptDescriber, describe_fast3d_command};
 pub use dialect::{Dialect, HackerSm64, Vanilla};

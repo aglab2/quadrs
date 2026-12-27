@@ -40,6 +40,7 @@ const VANILLA_LEVELS: [&[u16]; 26] = [
     &[0x14],
     &[0x19],
 ];
+const BOWSER_LEVELS: [[u16; 2]; 3] = [[0x11, 0x1E], [0x13, 0x21], [0x15, 0x22]];
 const OVERWORLD_NAMES: [(u16, &str); 3] = [
     (0x06, "Overworld 1"),
     (0x10, "Overworld 2"),
@@ -72,15 +73,31 @@ const VANILLA_NAMES: [&str; 24] = [
     "The Secret Aquarium",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BowserPart {
+    Course,
+    Fight,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelInfo {
     pub level_id: u16,
     pub course: Option<u8>,
     pub name: Option<String>,
+    pub bowser_part: Option<BowserPart>,
 }
 
 impl LevelInfo {
     pub fn title(&self) -> String {
+        let ending = match self.bowser_part {
+            Some(BowserPart::Course) => " (Course)",
+            Some(BowserPart::Fight) => " (Fight)",
+            None => "",
+        };
+        format!("{}{ending}", self.course_title())
+    }
+
+    fn course_title(&self) -> String {
         match (&self.name, self.course) {
             (Some(name), _) => name.clone(),
             (None, Some(0)) => OVERWORLD_NAMES
@@ -237,6 +254,19 @@ fn course_names(rom: &[u8], region: RomRegion, banks: &SegmentBanks) -> Vec<Stri
         .unwrap_or_else(|| VANILLA_NAMES.map(Into::into).to_vec())
 }
 
+fn mark_bowser_levels(levels: &mut [LevelInfo]) {
+    for pair in BOWSER_LEVELS {
+        let found = pair.map(|id| levels.iter().position(|l| l.level_id == id));
+        if let [Some(course), Some(fight)] = found
+            && levels[course].course == levels[fight].course
+            && levels[course].course.is_some_and(|c| c != 0)
+        {
+            levels[course].bowser_part = Some(BowserPart::Course);
+            levels[fight].bowser_part = Some(BowserPart::Fight);
+        }
+    }
+}
+
 pub(crate) fn find_levels(
     rom: &[u8],
     region: RomRegion,
@@ -262,9 +292,11 @@ pub(crate) fn find_levels(
                 level_id,
                 course,
                 name,
+                bowser_part: None,
             }
         })
         .collect();
+    mark_bowser_levels(&mut levels);
     levels.sort_by_key(|l| (matches!(l.course, None | Some(0)), l.course, l.level_id));
     levels
 }
@@ -278,6 +310,7 @@ mod tests {
             level_id: 0x27,
             course,
             name: name.map(Into::into),
+            bowser_part: None,
         }
     }
 
@@ -307,6 +340,29 @@ mod tests {
         assert_eq!(title(0x10, Some(0)), "Overworld 2");
         assert_eq!(title(0x1A, Some(0)), "Overworld 3");
         assert_eq!(title(0x10, Some(26)), "Course 26");
+    }
+
+    #[test]
+    fn bowser_levels_that_share_a_course_are_told_apart() {
+        let titles = |levels: [(u16, u8); 2]| {
+            let mut levels = levels.map(|(level_id, course)| LevelInfo {
+                level_id,
+                ..info(Some(course), Some("Bowser"))
+            });
+            mark_bowser_levels(&mut levels);
+            levels.map(|l| l.title())
+        };
+        assert_eq!(
+            titles([(0x11, 16), (0x1E, 16)]),
+            ["Bowser (Course)", "Bowser (Fight)"]
+        );
+        for apart in [
+            [(0x11, 16), (0x1E, 17)],
+            [(0x11, 16), (0x21, 16)],
+            [(0x11, 0), (0x1E, 0)],
+        ] {
+            assert_eq!(titles(apart), ["Bowser"; 2]);
+        }
     }
 
     #[test]

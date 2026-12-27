@@ -204,7 +204,7 @@ fn inspect(s: &mut RomSession, areas: bool, out: &mut dyn Write) -> CliResult<()
         };
         writeln!(
             out,
-            "  {:02X}  {:<32} {detail}",
+            "  {:02X}  {:<36} {detail}",
             info.level_id,
             info.title()
         )?;
