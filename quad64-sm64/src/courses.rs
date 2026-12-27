@@ -90,7 +90,7 @@ pub struct LevelInfo {
 impl LevelInfo {
     pub fn title(&self) -> String {
         let ending = match self.bowser_part {
-            Some(BowserPart::Course) => " (Course)",
+            Some(BowserPart::Course) => "",
             Some(BowserPart::Fight) => " (Fight)",
             None => "",
         };
