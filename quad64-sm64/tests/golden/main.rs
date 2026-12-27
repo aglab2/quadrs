@@ -13,6 +13,7 @@ mod format;
 mod levels;
 mod looks;
 mod models;
+mod parameters;
 mod placement;
 mod round_trips;
 mod scripts;
@@ -172,4 +173,5 @@ groups!(
     walls::invisible_walls,
     floors::floors,
     coins::coins,
+    parameters::parameters,
 );

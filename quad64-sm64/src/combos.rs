@@ -408,7 +408,7 @@ mod tests {
             assert_eq!(box_combo.name, "[!] Box", "{region:?}");
             assert_eq!(box_combo.model_id, 0x89);
             assert_eq!(box_combo.behavior_name, "[!] Box");
-            assert_eq!(box_combo.bp_names[0].as_deref(), Some("Star #"));
+            assert_eq!(box_combo.bp_names[0].as_deref(), Some("Star / Switch"));
             assert_eq!(box_combo.bp_names[2], None);
             assert_eq!(
                 combos

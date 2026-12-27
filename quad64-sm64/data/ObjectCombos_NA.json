@@ -5,10 +5,10 @@
       "ModelID": "0x89",
       "ModelAddress": "0x0F000694",
       "Behavior": "0x13002250",
-      "BP1_NAME": "Star #",
+      "BP1_NAME": "Star / Switch",
       "BP2_NAME": "Content",
-      "BP1_DESCRIPTION": "The star number when 'Content' is equal to 8 (Star)",
-      "BP2_DESCRIPTION": "The item inside the [!] Box.\n0 = Wing Cap, 1 = Metal Cap\n2 = Vanish Cap, 3 = Koopa Shell\n4 = One Coin, 5 = Five Coins\n6 = Ten Coins, 7 = 1-Up Mushroom\n8 = Star, 9 = 1-Up (Running away)\n10 = Star 1, 11 = Star 2\n12 = Star 3, 13 = Star 4\n14 = Star 5, 15 = Empty"
+      "BP1_DESCRIPTION": "The star number from 0 when 'Content' is 8 (Star)\nCap boxes: 0 = Needs the cap switch, others = Always solid",
+      "BP2_DESCRIPTION": "The item inside the [!] Box.\n0 = Wing Cap, 1 = Metal Cap\n2 = Vanish Cap, 3 = Koopa Shell\n4 = One Coin, 5 = Three Coins\n6 = Ten Coins, 7 = 1-Up (Walking)\n8 = Star of 'Star / Switch', 9 = 1-Up (Running away)\n10 = Star 2, 11 = Star 3\n12 = Star 4, 13 = Star 5\n14 = Star 6, others = Empty"
     },
     {
       "Name": "1-up Mushroom",
@@ -627,7 +627,7 @@
       "ModelID": "0x00",
       "ModelAddress": "0x00000000",
       "Behavior": "0x130008EC",
-      "BP2_NAME": "Content",
+      "BP2_NAME": "Shape",
       "BP2_DESCRIPTION": "0: Five coins horizontal\n2: Coin ring horizontal\n4: Coin arrow\n16: Five coins horizontal flying\n17: Five coins vertical\n18: Coin ring horizontal flying\n19: Coin ring vertical"
     
     },

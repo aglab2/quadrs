@@ -71,6 +71,11 @@ impl KnownObject {
         BY_ADDRESS.get(&address).copied()
     }
 
+    #[cfg(test)]
+    pub(crate) fn all() -> impl Iterator<Item = &'static Self> {
+        TABLE.iter()
+    }
+
     pub fn named(name: &str) -> Option<&'static Self> {
         BY_NAME.get(name).copied()
     }

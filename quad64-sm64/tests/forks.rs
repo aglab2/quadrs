@@ -1129,6 +1129,57 @@ fn coins_of_formations_are_found_in_forks_and_hacks() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+#[test]
+fn parameters_mean_the_same_in_the_decomp() {
+    let meanings = |rom| {
+        let mut session = RomSession::open(rom_path(rom)?).unwrap();
+        let levels: Vec<_> = session.list_levels().iter().map(|l| l.level_id).collect();
+        let mut found = BTreeMap::new();
+        for id in levels {
+            let Ok(level) = session.load_level(id) else {
+                continue;
+            };
+            for area in level.area_ids() {
+                for entry in session.list_objects(area).unwrap() {
+                    let known = session.known_object(entry.object.data().behavior);
+                    let Some(name) = known.and_then(|k| k.name.as_deref()) else {
+                        continue;
+                    };
+                    let meanings = session.parameter_meanings(&entry.object, area);
+                    let is_in_both = |name| !["Red coins", "Coin"].contains(&name);
+                    for meaning in meanings
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| is_in_both(m.name))
+                    {
+                        let place = (id, area, name, meaning.name, meaning.text);
+                        *found.entry(place).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        Some(found)
+    };
+    let retail = meanings("../ROMs/baserom.us.z64");
+    let decomp = meanings("HackerSM64/build/us_n64/sm64.z64");
+    let (Some(retail), Some(decomp)) = (retail, decomp) else {
+        return;
+    };
+    let only = |a: &BTreeMap<_, i32>, b: &BTreeMap<_, i32>| -> Vec<_> {
+        a.iter()
+            .filter(|(k, n)| b.get(*k) != Some(*n))
+            .map(|((level, area, name, parameter, text), n)| {
+                format!("{level:02X}:{area} {name} {parameter}: {text} x{n}")
+            })
+            .collect()
+    };
+    let blue_fish = ["20 blue fish x1", "5 blue fish x1"];
+    let retail_fish = blue_fish.map(|text| format!("14:1 bhvFishSpawner Fish: {text}"));
+    assert_eq!(only(&retail, &decomp), retail_fish);
+    let unknown_fish = "14:1 bhvFishSpawner Fish: Unknown value x2";
+    assert_eq!(only(&decomp, &retail), [unknown_fish]);
+}
+
 const POSED_ROMS: [&str; 15] = [
     "EFTJDE.z64",
     "li.z64",

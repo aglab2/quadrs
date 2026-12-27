@@ -867,11 +867,16 @@ impl RomSession {
         &self.levels
     }
 
+    pub(crate) fn warp_target(&self, level_id: u8) -> String {
+        let level = self
+            .levels
+            .iter()
+            .find(|l| l.level_id == u16::from(level_id));
+        level.map_or_else(|| format!("Unknown (0x{level_id:02X})"), LevelInfo::label)
+    }
+
     pub fn warp_name(&self, warp: &LevelWarp) -> String {
-        let target = |id: u8| {
-            let level = self.levels.iter().find(|l| l.level_id == u16::from(id));
-            level.map_or_else(|| format!("Unknown (0x{id:02X})"), LevelInfo::label)
-        };
+        let target = |id| self.warp_target(id);
         match warp {
             LevelWarp::Normal(w) => w.describe(&target(w.to_level)),
             LevelWarp::Painting(w) => w.describe(&target(w.to_level)),

@@ -93,7 +93,7 @@ fn goomba(size: u8) -> u32 {
     }
 }
 
-fn goombas_left(count: u8, killed: u8) -> u32 {
+pub(crate) fn goombas_left(count: u8, killed: u8) -> u32 {
     let step = 0x1_0000 / (usize::from(count >> 2) + 3);
     (0..0xFFFF)
         .step_by(step)

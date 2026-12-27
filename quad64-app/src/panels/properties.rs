@@ -79,6 +79,13 @@ impl Rows<'_> {
         name
     }
 
+    fn note(&mut self, text: &str) {
+        self.ui.label("");
+        let note = egui::RichText::new(text).weak();
+        self.ui.add(egui::Label::new(note).truncate());
+        self.ui.end_row();
+    }
+
     fn check(&mut self, label: &str, value: &mut bool) {
         self.ui.label(label);
         self.ui
@@ -115,6 +122,7 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef) {
     let name_hint = session
         .is_name_guessed(&before)
         .then_some("Guessed from the behavior");
+    let meanings = session.parameter_meanings(&current, id.area_id);
     let hidden = current.hidden_flags();
     let shown = |flag| !hidden.contains(flag);
     let editable = !current.is_read_only();
@@ -194,17 +202,25 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef) {
         );
         rows.text_with_hint("Beh. Name", &behavior_name, evidence.as_deref());
         for (i, flag) in PARAM_FLAGS.into_iter().enumerate() {
+            let meaning = meanings[i].as_ref();
             if !shown(flag) {
+                if let Some(meaning) = meaning {
+                    rows.text(meaning.name, &meaning.text);
+                }
                 continue;
             }
             let named = |list: &[Option<String>; 4]| list[i].clone().filter(|s| !s.is_empty());
             let label = combo
                 .as_ref()
                 .and_then(|c| named(&c.bp_names))
+                .or(meaning.map(|m| m.name.into()))
                 .unwrap_or_else(|| format!("B.Param {}", i + 1));
             let title = rows.number(&label, &mut after.behavior_params[i]);
             if let Some(text) = combo.as_ref().and_then(|c| named(&c.bp_descriptions)) {
                 title.on_hover_text(text);
+            }
+            if let Some(meaning) = meaning {
+                rows.note(&meaning.text);
             }
         }
         if shown(ObjectFlags::ALL_ACTS) {

@@ -38,6 +38,46 @@ fn rom_bytes(h: &Harness) -> Vec<u8> {
 }
 
 #[test]
+fn parameters_show_what_they_mean() {
+    let Some(mut h) = loaded() else { return };
+    h.state.select_item(ItemRef::Object(regular(1)), false);
+    let place = |h: &mut Harness, behavior, model_id, params| {
+        let mut changed = object(h, regular(1));
+        changed.data_mut().behavior = behavior;
+        changed.data_mut().model_id = model_id;
+        changed.data_mut().behavior_params = params;
+        let session = h.state.service.session_mut().unwrap();
+        session.edit_object(regular(1), changed).unwrap();
+    };
+    place(&mut h, 0x1300_08EC, 0, [0; 4]);
+    for text in [
+        "Shape",
+        "Horizontal line",
+        "Collected",
+        "None collected",
+        "B.Param 4",
+    ] {
+        assert!(h.shows(text), "{text}");
+    }
+    h.enter("Shape", "19");
+    assert!(h.shows("Vertical ring, flying"));
+    assert_eq!(object(&h, regular(1)).data().behavior_params[1], 19);
+
+    place(&mut h, 0x1300_2250, 0x89, [0, 5, 0, 0]);
+    assert!(h.shows("Content") && h.shows("3 coins"));
+
+    h.state.apply(MenuAction::LoadLevel(0x06));
+    let door = ObjectRef {
+        area_id: 1,
+        kind: ObjectKind::Special,
+        index: 8,
+    };
+    h.state.select_item(ItemRef::Object(door), false);
+    assert!(h.shows("Needs 3 stars"));
+    assert!(!h.shows("B.Param 1"));
+}
+
+#[test]
 fn objects_are_listed_by_name_and_edited_in_the_property_panel() {
     let Some(mut h) = loaded() else { return };
     let original = rom_bytes(&h);
