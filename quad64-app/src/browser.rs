@@ -134,11 +134,16 @@ fn grouped<K: Ord>(
 }
 
 impl Browser {
-    pub fn groups(&self, session: &RomSession, act: Option<u8>) -> ServiceResult<Vec<Group>> {
+    pub fn groups(
+        &self,
+        session: &RomSession,
+        act: Option<u8>,
+        is_shown: impl Fn(&ObjectEntry) -> bool,
+    ) -> ServiceResult<Vec<Group>> {
         let level = session.level()?;
         let current = level.current_area_id();
         if !self.open {
-            return Ok(by_kind(rows(session, current, act)?));
+            return Ok(by_kind(rows(session, current, act, &is_shown)?));
         }
         let filter = self.filter.trim().to_lowercase();
         let areas = level.area_ids();
@@ -147,7 +152,7 @@ impl Browser {
             if filter.is_empty() && *area != current {
                 continue;
             }
-            let found = rows(session, *area, act)?
+            let found = rows(session, *area, act, &is_shown)?
                 .into_iter()
                 .filter_map(|(entry, row)| {
                     let matches = row.name.to_lowercase().contains(&filter);
@@ -177,10 +182,12 @@ fn rows(
     session: &RomSession,
     area_id: u8,
     act: Option<u8>,
+    is_shown: impl Fn(&ObjectEntry) -> bool,
 ) -> ServiceResult<Vec<(ObjectEntry, Row)>> {
     session
         .list_objects(area_id)?
         .into_iter()
+        .filter(is_shown)
         .map(|entry| {
             let row = Row {
                 item: ItemRef::Object(entry.id),

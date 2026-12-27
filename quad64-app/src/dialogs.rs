@@ -211,7 +211,9 @@ fn settings(ctx: &egui::Context, state: &mut AppState) {
             &mut draft.hide_objects_without_acts,
             "Hide objects that never appear",
         )
-        .on_hover_text("Objects that are turned off in every act. They stay in the object list");
+        .on_hover_text(
+            "Objects that are turned off in every act, in the 3D view and the object list",
+        );
         ui.horizontal(|ui| {
             ui.label("Render Map");
             ui.radio_value(&mut draft.render_collision_map, false, "Visual Map");

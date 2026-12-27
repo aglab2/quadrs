@@ -21,7 +21,7 @@ Regular objects with an empty act mask, over all levels:
 - [x] "Hide objects that never appear" hides regular objects with an empty act mask, with any selected act. Macro and special objects have no mask and are never hidden
 - [x] It is in Settings below "Draw Object Models", off by default and saved
 - [x] Hidden objects have no model and no box in the 3D view and cannot be clicked there
-- [x] They stay in the object list, where "Group by acts" already has them under "Never appears", so they can be turned on again
+- [x] They are hidden in the object list too, also when searching. To turn one on again, switch the setting off: "Group by acts" has them under "Never appears"
 - [x] Selected objects are always shown
 - [x] Changing the acts of an object shows or hides it at once
 - [x] Objects outside the selected act are still grayed out, not hidden. ADR 0002 gets a note on the difference

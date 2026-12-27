@@ -1,5 +1,7 @@
 use crate::numbers::NumberFormat;
+use crate::selection::{ItemRef, Selection};
 use eframe::egui;
+use quad64_sm64::ObjectEntry;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -93,6 +95,12 @@ fn clamp(value: f32, range: std::ops::RangeInclusive<f32>, default: f32) -> f32 
 }
 
 impl Settings {
+    pub fn hides(&self, entry: &ObjectEntry, selection: &Selection) -> bool {
+        self.hide_objects_without_acts
+            && entry.object.never_appears()
+            && !selection.contains(ItemRef::Object(entry.id))
+    }
+
     fn sanitized(mut self) -> Self {
         let d = Self::default();
         self.field_of_view = clamp(self.field_of_view, FOV_RANGE, d.field_of_view);

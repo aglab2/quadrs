@@ -75,7 +75,7 @@ fn listed(h: &Harness) -> Vec<(String, Vec<ObjectKey>)> {
     let session = h.state.service.session().unwrap();
     h.state
         .browser
-        .groups(session, None)
+        .groups(session, None, |_| true)
         .unwrap()
         .into_iter()
         .map(|g| (g.title, g.rows.iter().map(|r| key(r.item)).collect()))
@@ -246,7 +246,7 @@ fn the_selected_act_grays_out_objects_and_drives_the_wall_search() {
     let absent = |h: &Harness| -> usize {
         let session = h.state.service.session().unwrap();
         let act = h.state.selected_act();
-        let groups = h.state.browser.groups(session, act).unwrap();
+        let groups = h.state.browser.groups(session, act, |_| true).unwrap();
         groups
             .iter()
             .flat_map(|g| &g.rows)
@@ -405,7 +405,7 @@ fn rows_out_of_sight_are_revealed_and_clicked() {
     let Some(mut h) = loaded(THI) else { return };
     h.size.y = 800.0;
     let session = h.state.service.session().unwrap();
-    let groups = h.state.browser.groups(session, None).unwrap();
+    let groups = h.state.browser.groups(session, None, |_| true).unwrap();
     let items: Vec<ItemRef> = groups
         .iter()
         .flat_map(|g| &g.rows)
@@ -439,4 +439,33 @@ fn rows_out_of_sight_are_revealed_and_clicked() {
     assert_ne!(h.state.selection.primary(), Some(last));
     h.click_at(at);
     assert_eq!(h.state.selection.primary(), Some(last));
+}
+
+#[test]
+fn objects_that_never_appear_are_hidden_from_the_list() {
+    let Some(mut h) = loaded(0x09) else { return };
+    let session = h.state.service.session_mut().unwrap();
+    let mut objects = session.list_objects(1).unwrap();
+    objects.retain(|e| e.id.kind == ObjectKind::Regular);
+    let count = objects.len();
+    let mut entry = objects.swap_remove(0);
+    entry.object.data_mut().set_act_mask(0);
+    let name = session.object_name(entry.object.data()).unwrap();
+    session.edit_object(entry.id, entry.object).unwrap();
+    let title = |count: usize| format!("3D Objects ({count})");
+    assert!(h.shows(&title(count)));
+
+    h.state.settings.hide_objects_without_acts = true;
+    assert!(h.shows(&title(count - 1)));
+    h.state.select_item(ItemRef::Object(entry.id), false);
+    assert!(h.shows(&title(count)));
+    h.state.selection.clear();
+    assert!(h.shows(&title(count - 1)));
+
+    h.state.browser.open = true;
+    h.state.browser.group_by = GroupBy::Acts;
+    h.state.browser.filter = name;
+    assert!(!h.shows("Never appears (1)"));
+    h.state.settings.hide_objects_without_acts = false;
+    assert!(h.shows("Never appears (1)"));
 }

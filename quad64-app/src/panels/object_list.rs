@@ -4,11 +4,15 @@ use crate::panels::placeholder;
 use crate::selection::ItemRef;
 use crate::state::AppState;
 use eframe::egui;
-use quad64_sm64::WarpKind;
+use quad64_sm64::{ObjectEntry, WarpKind};
 
 fn object_groups(state: &AppState) -> Option<Vec<Group>> {
     let session = state.service.session()?;
-    state.browser.groups(session, state.selected_act()).ok()
+    let is_shown = |e: &ObjectEntry| !state.settings.hides(e, &state.selection);
+    state
+        .browser
+        .groups(session, state.selected_act(), is_shown)
+        .ok()
 }
 
 fn warp_groups(state: &AppState) -> Option<Vec<Group>> {
