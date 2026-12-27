@@ -363,7 +363,7 @@ mod tests {
         };
         assert_eq!(
             titles([(0x11, 16), (0x1E, 16)]),
-            ["Bowser (Course)", "Bowser (Fight)"]
+            ["Bowser", "Bowser (Fight)"]
         );
         for apart in [
             [(0x11, 16), (0x1E, 17)],
