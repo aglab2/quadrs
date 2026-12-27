@@ -1112,6 +1112,14 @@ geo:08:M00C7	ssl_geo_000630	5	38c53d86227c6a2eb53ef9cd57475e52763b9b35
 geo:08:A01	ssl_geo_000648	37	fba53ab880ae933a44d04403542c8a3735469341
 geo:08:A02	ssl_geo_0007CC	30	76bb5c8cec5fd02c08eb907c1d588c2f09fb2266
 geo:08:A03	ssl_geo_00088C	24	793df366ce640e3917a228e6ee9bd823b717b581
+movtex:08:M0003:0801	ssl_movtex_tris_quicksand_pit	0702303C	070231F8	8	FFFFFFFF	1
+movtex:08:M0004:0802	ssl_movtex_tris_pyramid_quicksand_pit	07022FB8	070259F8	8	FFFFFFFF	1
+movtex:08:A01:0801	ssl_movtex_tris_pyramid_quicksand	07015640	070231F8	12	FFFFFFFF	1
+movtex:08:A01:0802	ssl_movtex_tris_pyramid_corners_quicksand	07015510	070231F8	16	FFFFFFFF	1
+movtex:08:A01:0803	ssl_movtex_tris_sides_quicksand	070153F0	070231F8	15	FFFFFFFF	1
+movtex:08:A02:0801	ssl_movtex_tris_pyramid_sand_pathway_front	070000D0	070259F8	8	FFFFFFFF	7
+movtex:08:A02:0802	ssl_movtex_tris_pyramid_sand_pathway_floor	0700005C	070259F8	8	FFFFFFFF	2
+movtex:08:A02:0803	ssl_movtex_tris_pyramid_sand_pathway_side	07000018	070259F8	6	FFFFFFFF	7
 f3d:05008C80:120582126018ad51	eyerok_seg5_dl_0500B748	27
 f3d:05008A30:70b66f341744b17f	eyerok_seg5_dl_0500B9C0	27
 f3d:05008798:e31e342b07206d7d	eyerok_seg5_dl_0500BC88	29
@@ -1144,7 +1152,23 @@ f3d:0500F208:9657c714c5cd2a4c	klepto_seg5_dl_05005178	18
 f3d:05001DA0:10f11f4ce2e7be45	pokey_seg5_dl_050127D8	16
 f3d:05001D70:d0b3e4fdd0f482e7	pokey_seg5_dl_05012808	16
 f3d:05001490:f60b9ebe6fc304ed	pokey_seg5_dl_050130B0	14
+f3d:070154E8:025daad6693f8197	ssl_dl_pyramid_corners_quicksand	9
+f3d:07015618:cfd21ce359896b72	ssl_dl_pyramid_quicksand	9
+f3d:070230F8:b730f29fe59d78ec	ssl_dl_pyramid_quicksand_pit_begin	10
+f3d:070230C0:628a09dcbc1fb06f	ssl_dl_pyramid_quicksand_pit_end	3
 f3d:07022E30:5d0a73b384c92e97	ssl_dl_pyramid_quicksand_pit_static	21
+f3d:07000168:db8d5fab5488b901	ssl_dl_pyramid_sand_pathway_begin	7
+f3d:07000128:b94de8a4250bf182	ssl_dl_pyramid_sand_pathway_end	3
+f3d:07000218:db8d5fab5488b901	ssl_dl_pyramid_sand_pathway_floor_begin	7
+f3d:070001E0:b94de8a4250bf182	ssl_dl_pyramid_sand_pathway_floor_end	3
+f3d:070000B0:543a0bd15fdbb7bf	ssl_dl_pyramid_sand_pathway_front_end	7
+f3d:07000000:5a1438328d8f5a58	ssl_dl_pyramid_sand_pathway_side_end	5
+f3d:07015710:7fab5d477156f7ce	ssl_dl_quicksand_begin	9
+f3d:07015708:660060172d84b8a4	ssl_dl_quicksand_end	3
+f3d:07022F98:dab58bf329a9ca5e	ssl_dl_quicksand_pit	7
+f3d:070231A0:7fee9cb022f892d7	ssl_dl_quicksand_pit_begin	8
+f3d:07023180:2153d098a022c3b7	ssl_dl_quicksand_pit_end	2
+f3d:070153A8:6018638a279f230c	ssl_dl_sides_quicksand	17
 f3d:0701E0C0:982a3f49196cc274	ssl_seg7_dl_07009F48	627
 f3d:0701C940:9755c4fe1bddfd13	ssl_seg7_dl_0700BA78	249
 f3d:0701C7B0:eb6ffb1bcbc297a4	ssl_seg7_dl_0700BC18	22
@@ -1934,6 +1958,11 @@ geo:0E:M0042	ttc_geo_000370	5	caf5995e538f707aab7822a1809804ac2a24584c
 geo:0E:M0043	ttc_geo_000388	5	25c8a0cc7fb2f4ecbef30724bd14b407d0466615
 geo:0E:M0044	ttc_geo_0003A0	5	02bfc77ea98802b1f291f0170aa98de9353bb258
 geo:0E:A01	ttc_geo_0003B8	28	b1d18d3c37a364a7d212bae565b15b06be8814f6
+movtex:0E:M0039:1400	ttc_movtex_tris_big_surface_treadmill	070000F4	07000278	12	FFFFFFFF	1
+movtex:0E:M003A:1401	ttc_movtex_tris_small_surface_treadmill	07000030	07000278	12	FFFFFFFF	1
+f3d:07000000:8d44c5f5265c2e34	ttc_dl_surface_treadmill	11
+f3d:070001F0:2642b6076c4dc3ba	ttc_dl_surface_treadmill_begin	10
+f3d:070001B8:628a09dcbc1fb06f	ttc_dl_surface_treadmill_end	3
 f3d:0700BCA8:a1d55f74db072b9d	ttc_seg7_dl_0700AD38	1163
 f3d:0700B988:8687f8cf1a2e8d52	ttc_seg7_dl_0700B1D8	32
 f3d:07008720:c8b42ffbad9a0bfa	ttc_seg7_dl_0700E878	391
@@ -2173,10 +2202,12 @@ geo:10:M0036	castle_grounds_geo_00070C	5	50b7b0028f5da3420abc038633684c8db9bf9f5
 geo:10:M0037	castle_grounds_geo_000660	23	3cbce8241ad0d47a350aace0649309082d58e16a
 geo:10:M0038	castle_grounds_geo_000724	5	3c144e0813cec8348e8fbed4c2918cab1aae4a04
 geo:10:A01	castle_grounds_geo_00073C	36	65cca4a761a46a71b665def76dd0cac00b79c448
+movtex:10:A01:1601	castle_grounds_movtex_tris_waterfall	07000050	020036F0	15	FFFFFFB4	7
 f3d:050226D8:4cf7a2e569b442d0	birds_seg5_dl_05000528	16
 f3d:05022640:eb121f827946f9d2	birds_seg5_dl_05000598	19
 f3d:050225E8:27b4c30fc2e69157	birds_seg5_dl_05000600	16
 f3d:050224C0:88764b9dc622905a	birds_seg5_dl_05000670	52
+f3d:07000000:3de4058d7eb52de0	castle_grounds_dl_waterfall	18
 f3d:0700A880:50c0e7700577eeb5	castle_grounds_seg7_dl_07006D70	463
 f3d:070083F0:69d6e89c1a921af2	castle_grounds_seg7_dl_070095F0	423
 f3d:070078B0:e9299f1000f07e41	castle_grounds_seg7_dl_0700A290	96
@@ -2192,6 +2223,8 @@ f3d:07005788:eaf0ea78fd84b2a6	castle_grounds_seg7_dl_0700C6A8	10
 f3d:07005740:e921bb18ad104ad6	castle_grounds_seg7_dl_0700C6E8	10
 f3d:070056F8:698a8d2d32556248	castle_grounds_seg7_dl_0700C728	10
 f3d:07005680:cb7cda37a64e615c	castle_grounds_seg7_dl_0700C768	16
+f3d:02001368:c03632f83bfbba02	dl_waterbox_end	3
+f3d:020013D0:5235903ebe852076	dl_waterbox_rgba16_begin	5
 f3d:0501D1D8:a0609aa1b1e418d5	peach_seg5_dl_05005CE0	211
 f3d:0501D180:a44b6da2ede9d5b1	peach_seg5_dl_05005D38	211
 f3d:0501D128:201fa15dcd5117e8	peach_seg5_dl_05005D90	211
@@ -2542,6 +2575,11 @@ geo:13:M003F	bitfs_geo_000740	5	0a60b781cdcc38c63b6bb2dd3119fbb0ae8ba1de
 geo:13:M0040	bitfs_geo_0006D8	5	c19939acfebefaeb17c8d8a633949b19b43b0b53
 geo:13:M0041	bitfs_geo_0006F0	5	a89ed1adc869258b77f92ba2dc3d330f75c1255a
 geo:13:A01	bitfs_geo_0007A0	27	0807c0904b4b1f375d518e2498d5dbf6cdda9e94
+movtex:13:A01:1901	bitfs_movtex_tris_lava_first_section	070000C4	020016F0	4	FFFFFFFF	1
+movtex:13:A01:1902	bitfs_movtex_tris_lava_second_section	07000098	020016F0	4	FFFFFFB4	6
+movtex:13:A01:1903	bitfs_movtex_tris_lava_floor	07000038	020016F0	9	FFFFFFB4	6
+f3d:07000000:7f5e1d4d45537702	bitfs_dl_lava_floor	9
+f3d:07000028:f354201364af5f78	bitfs_dl_lava_sections	3
 f3d:07012FE8:b13ac13b59d940aa	bitfs_seg7_dl_07002118	18
 f3d:07012728:f1433adcfdaab7ea	bitfs_seg7_dl_07002A78	90
 f3d:07011C68:901ad2d60ed21b3f	bitfs_seg7_dl_07003670	90
@@ -2889,6 +2927,10 @@ geo:16:M003D	lll_geo_000B98	5	22d2daf247c7099d61c11e8baf2b3ca561202de4
 geo:16:M0053	lll_geo_000EA8	5	b1c5a9b58e1f81be989cb85e5295ca73876e0146
 geo:16:A01	lll_geo_000E00	27	5e142f9792ad6dfb04c1523c528f9eeca74649ec
 geo:16:A02	lll_geo_000EC0	30	1b5105bd6db328969c610614abed24398906af97
+movtex:16:A01:2201	lll_movtex_tris_lava_floor	07000150	020016F0	9	FFFFFFC8	6
+movtex:16:A02:2202	lll_movtex_tris_lavafall_volcano	07000050	020016F0	16	FFFFFFB4	7
+f3d:07000128:7f5e1d4d45537702	lll_dl_lava_floor	9
+f3d:07000000:507919a94858b01d	lll_dl_lavafall_volcano	19
 f3d:07014CC8:118583da767aa473	lll_seg7_dl_070134E0	426
 f3d:07014AE8:79681dedf15e4c6e	lll_seg7_dl_070137C0	26
 f3d:070149C0:94bd4327d0f9ffc0	lll_seg7_dl_070138F8	16
@@ -3446,6 +3488,10 @@ geo:1C:M00DC	flyguy_geo	26	7b23dc74b8e3f2bc84ec8f64fdabf5f636453c19
 geo:1C:M00DF	chuckya_geo	114	202f405f7806318c512bcdacb2ac3d6d5c4219ed
 geo:1C:M00E1	bowling_ball_track_geo	8	fdaaf43bff7f29e724aa1c47e2fb74d0ee22fa9e
 geo:1C:A01	cotmc_geo_0001A0	27	f8de6b8f2fe865c00c4ecea914dda130bf46829b
+movtex:1C:A01:2801	cotmc_movtex_tris_water	07000028	020036F0	14	FFFFFFB4	7
+f3d:07000000:18bfb6040dc75e54	cotmc_dl_water	9
+f3d:070000F8:db8d5fab5488b901	cotmc_dl_water_begin	7
+f3d:070000B8:b94de8a4250bf182	cotmc_dl_water_end	3
 f3d:07004280:41b7f0b618879334	cotmc_seg7_dl_07007D48	764
 f3d:07002140:bef5e6f97b10c1d2	cotmc_seg7_dl_0700A160	205
 f3d:07001E80:b3346b23bec1ee85	cotmc_seg7_dl_0700A4B8	33
@@ -3912,6 +3958,14 @@ geo:24:A01	ttm_geo_000A70	37	37606e48e5ff9a51e570331556bfcf5ce490a820
 geo:24:A02	ttm_geo_000B5C	24	2d7f7b14dd55adf44af21c4ff9930a2ed76f97dd
 geo:24:A03	ttm_geo_000BEC	25	a338a430ec30b2ccbd4fb99e51b4db6d2474696a
 geo:24:A04	ttm_geo_000C84	24	64721c375d7d03ce871afc1713aedc19abde09c0
+movtex:24:A01:3601	ttm_movtex_tris_begin_waterfall	070185E4	020036F0	6	FFFFFFB4	6
+movtex:24:A01:3602	ttm_movtex_tris_end_waterfall	07018578	020036F0	6	FFFFFFB4	6
+movtex:24:A01:3603	ttm_movtex_tris_begin_puddle_waterfall	070185B8	020036F0	4	FFFFFFB4	7
+movtex:24:A01:3604	ttm_movtex_tris_end_puddle_waterfall	0701854C	020036F0	4	FFFFFFB4	7
+movtex:24:A01:3605	ttm_movtex_tris_puddle_waterfall	070184F8	020036F0	8	FFFFFFB4	7
+f3d:070184D0:5789cdb10d350dc6	ttm_dl_bottom_waterfall	3
+f3d:070184B0:543a0bd15fdbb7bf	ttm_dl_puddle_waterfall	7
+f3d:070184E0:ed6a3a72f6d31cc3	ttm_dl_waterfall	5
 f3d:07025668:493c1c7f28e832df	ttm_seg7_dl_0700A120	543
 f3d:07025500:2be9da6b108d9236	ttm_seg7_dl_0700A2E0	22
 f3d:07024FC0:c8b3c0960724ccca	ttm_seg7_dl_0700A8C0	62

@@ -21,9 +21,9 @@ use quad64_app::viewer::{
 };
 use quad64_app::{ItemRef, MenuAction, RomService, Selection, Settings};
 use quad64_sm64::{
-    AlphaMode, CombinedMaterial, Combiner, CulledFace, FloorEffect, GeoSource, Light, LightSet,
-    ObjectKind, ObjectRef, RomSession, Steepness, TextureFilter, Translucency, WallFinder,
-    WallKind,
+    AlphaMode, CombinedMaterial, Combiner, CulledFace, Fast3DState, FloorEffect, GeoSource, Light,
+    LightSet, ObjectKind, ObjectRef, RomSession, Steepness, TextureFilter, Translucency,
+    WallFinder, WallKind, build_geo_model,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -283,9 +283,18 @@ fn decomp_levels_render_like_the_retail_rom_in_the_original_viewer() {
 }
 
 // The original shows models as they are stored, in a wide box, and a wider one where there is no model.
+// It does not know surfaces with moving textures.
 fn with_original_objects(session: &RomSession) -> Scene {
     let level = session.level().unwrap();
     let mut scene = Scene::from_session(session);
+    for (id, area) in &scene.areas {
+        let model = level.area_model(*id).unwrap();
+        let mut layout = (**model.geo_layout.as_ref().unwrap()).clone();
+        layout.display_lists.retain(|list| list.moving.is_none());
+        let mut state = Fast3DState::default();
+        let (model, ..) = build_geo_model(session.segments().unwrap(), &mut state, &layout);
+        scene.models[area.visual.unwrap()] = SceneModel::from_model(&model);
+    }
     let around = |low: Vec3, high: Vec3, margin| Bounds {
         lower: low - margin,
         upper: high + margin,

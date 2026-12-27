@@ -38,6 +38,12 @@ MACROS |= GFX_MACROS
 MACROS |= {name: len(spec[1]) for name, spec in GEO_MACROS.items()}
 OBJECT_FIELDS = 10
 ALL_ACTS = 0x3F
+MOVING_SURFACE_TABLES = {
+    "geo_movtex_draw_nocolor": "gMovtexNonColored",
+    "geo_movtex_draw_colored": "gMovtexColored",
+    "geo_movtex_draw_colored_no_update": "gMovtexColored",
+    "geo_movtex_draw_colored_2_no_update": "gMovtexColored2",
+}
 
 
 def printing_macros(macros):
@@ -167,6 +173,40 @@ class Walk:
                         [str(n[0]), u(model, 16), u(behavior, 32)] + [u(i, 16) for i in n[1:4]]))
 
 
+def moving_surfaces(tree, build):
+    text = preprocess(tree, build, [], '#include "src/game/moving_texture.c"\n')
+    source = Source(text, {})
+    tables = {}
+    for table, body in re.findall(r"struct MovtexObject (\w+)\[\] = \{(.*?)\n\};", text, re.S):
+        tables[table] = {}
+        for row in re.findall(r"\{([^{}]*)\}", body):
+            surface, texture, count, *lists, red, green, blue, alpha, layer = [f.strip() for f in row.split(",")]
+            if surface := source.value(surface):
+                color = "".join(u(source.value(c), 8) for c in (red, green, blue, alpha))
+                tables[table][surface] = (source.value(texture), source.value(count), lists, color, source.value(layer))
+    textures = re.search(r"gMovtexIdToTexture\[\] = \{(.*?)\};", text, re.S).group(1)
+    names = [name.strip() for name in textures.split(",") if name.strip()]
+    return tables, names
+
+
+def moving_surface(source, surfaces, args):
+    tables, textures = surfaces
+    table = MOVING_SURFACE_TABLES.get(args[1].strip())
+    if not table:
+        return None
+    texture, count, lists, color, layer = tables[table][source.value(args[0])]
+    return lists, [textures[texture], count, color, layer]
+
+
+def surface_calls(source, name):
+    for command, *args in source.arrays[name]:
+        letters = GEO_MACROS[command][1]
+        if "a" in letters:
+            yield from surface_calls(source, args[letters.index("a")].strip())
+        if command == "GEO_ASM" and args[1].strip() in MOVING_SURFACE_TABLES:
+            yield args
+
+
 def display_list_names(source, name):
     for command, *args in source.arrays[name]:
         letters = GEO_MACROS[command][1]
@@ -187,6 +227,7 @@ def level_rows(tree, build, linked):
         shared |= {k: v for k, v in symbols(elf).items() if k not in linked}
     actors = Source(preprocess(tree, build, [str(p.relative_to(tree)) for p in models] + ["bin/segment2.c"]), shared)
     seen = set()
+    surfaces = moving_surfaces(tree, build)
     for level, folder in levels:
         sources = ["levels/scripts.c", f"levels/{folder}/script.c"]
         if (tree / f"levels/{folder}/leveldata.c").exists():
@@ -208,6 +249,12 @@ def level_rows(tree, build, linked):
         lists = set()
         for name in walk.geo.values():
             lists |= set(display_list_names(source, name)) if name in source.arrays else {name}
+        for model, name in walk.geo.items():
+            for args in surface_calls(source, name) if name in source.arrays else ():
+                (vertices, start, end, triangles), (texture, *fields) = moving_surface(source, surfaces, args)
+                lists |= {start, end, triangles}
+                addresses = [u(source.value(n), 32) for n in (vertices, texture)]
+                yield [f"movtex:{key}:{model}:{u(source.value(args[0]), 16)}", vertices, *addresses, *fields]
         for name in sorted(lists):
             address = source.value(name)
             if not address:

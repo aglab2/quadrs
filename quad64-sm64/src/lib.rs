@@ -24,6 +24,7 @@ pub mod levelscript;
 mod listing;
 mod looks;
 pub mod materials;
+mod moving_texture;
 pub mod mutation;
 mod object_model;
 mod object_table;
@@ -100,6 +101,7 @@ pub use levelscript::{
     parse_level_script_with,
 };
 pub use looks::{ObjectLook, Pose};
+pub use moving_texture::{MovingSurface, MovingTextures};
 pub use mutation::{
     RomBuffer, RomPatch, RomWrite, decode_macro_rotation, decode_special_rotation,
     encode_macro_rotation, encode_special_rotation,

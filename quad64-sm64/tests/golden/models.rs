@@ -1,8 +1,9 @@
 use crate::format::{Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
 use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{
-    CombinerTerms, GeoLayoutNode, GeoSource, LevelModel, Mesh, ModelSource, RomDescriptor,
-    SegmentBanks, Translucency, parse_level_geo_layouts, parse_level_models,
+    CombinerTerms, Fast3DNode, GeoLayoutNode, GeoSource, LevelModel, Mesh, ModelSource,
+    RomDescriptor, SegmentBanks, Translucency, parse_display_list, parse_level_geo_layouts,
+    parse_level_models,
 };
 
 const DETAILED_LEVEL: u16 = 0x09;
@@ -211,4 +212,43 @@ pub fn models(rom: &[u8]) -> Sections {
         ("lit_meshes", lit),
         ("visible_bounds", bounds),
     ])
+}
+
+pub fn moving_surfaces(rom: &[u8]) -> Sections {
+    let rom = RomDescriptor::from_bytes(rom.to_vec())?;
+    let mut banks = SegmentBanks::for_rom(&rom)?;
+    let mut rows = Rows::new();
+    for id in RETAIL_LEVELS {
+        banks.clear_level();
+        for model in parse_level_models(&rom.data, &mut banks, id)? {
+            let source = match model.source {
+                ModelSource::Area(a) => format!("area:{a:02X}"),
+                ModelSource::GeoModel(m) | ModelSource::DisplayListModel(m) => {
+                    format!("model:{m:02X}")
+                }
+            };
+            let lists = model.geo_layout.iter().flat_map(|g| &g.display_lists);
+            for surface in lists.filter_map(|d| d.moving) {
+                let list =
+                    parse_display_list(banks.with_rom(&rom.data), surface.triangles, model.area);
+                let triangles = |n: &Fast3DNode| {
+                    let both = [
+                        n.command.triangle_indices(),
+                        n.command.second_triangle_indices(),
+                    ];
+                    both.iter().flatten().count()
+                };
+                rows.push(row! {
+                    "id": format!("{id:02X}:{source}:{:04X}", surface.id),
+                    "texture": hex8(surface.texture),
+                    "layer": surface.layer,
+                    "color": hex(&surface.color),
+                    "vertices": hex8(surface.vertices),
+                    "vertex_count": surface.vertex_count,
+                    "triangles": list.nodes.iter().map(triangles).sum::<usize>(),
+                });
+            }
+        }
+    }
+    Ok(vec![("moving_surfaces", rows)])
 }

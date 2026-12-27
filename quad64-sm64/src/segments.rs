@@ -10,6 +10,7 @@ use crate::geolayout::LevelContext;
 use crate::level::PresetTables;
 #[cfg(test)]
 use crate::materials::MaterialTables;
+use crate::moving_texture::{MovingSurface, MovingTextures};
 use crate::render_mode::LayerModes;
 use crate::rom::{RomDescriptor, RomRegion};
 use crate::unpacked::UnpackedBlocks;
@@ -103,6 +104,10 @@ impl<'a> Segments<'a> {
         out
     }
 
+    pub(crate) fn moving_surface(self, function: u32, id: u32) -> Option<MovingSurface> {
+        self.moving_textures.surface(self.rom, function, id)
+    }
+
     pub(crate) fn layer_material(self, layer: u8, list: &DisplayList) -> Option<u32> {
         self.decomp()?.materials.for_layer(self, layer, list)
     }
@@ -135,6 +140,7 @@ pub struct SegmentBanks {
     fork: Option<&'static HackerSm64>,
     level_context: LevelContext,
     layer_modes: Arc<LayerModes>,
+    moving_textures: Arc<MovingTextures>,
     ram: Arc<Vec<(u32, u32)>>,
     unpacked: UnpackedBlocks,
     reads: Reads,
@@ -224,6 +230,7 @@ impl SegmentBanks {
             banks.load_raw(rom, 0x15, layout.scripts.0, layout.scripts.1, None)?;
             banks.load_compressed(rom, 0x02, layout.segment_02.0, layout.segment_02.1)?;
             banks.load_engine(rom, &layout.engine)?;
+            banks.moving_textures = Arc::new(MovingTextures::find(rom, region, &banks));
             return Ok(banks);
         }
         let (start, end) = seg15_location(rom, region)?;
@@ -237,6 +244,7 @@ impl SegmentBanks {
         if region == RomRegion::NorthAmerica {
             banks.load_ram(rom);
         }
+        banks.moving_textures = Arc::new(MovingTextures::find(rom, region, &banks));
         Ok(banks)
     }
 
@@ -323,6 +331,10 @@ impl SegmentBanks {
 
     pub(crate) fn coin_material(&self) -> Option<u32> {
         self.decomp()?.materials.alpha.first().copied()
+    }
+
+    pub fn moving_textures(&self) -> &MovingTextures {
+        &self.moving_textures
     }
 
     pub fn layer_modes(&self) -> &LayerModes {

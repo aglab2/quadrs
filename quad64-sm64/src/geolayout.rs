@@ -2,6 +2,7 @@ use crate::descriptions::{UNKNOWN, unknown_text};
 pub use crate::handlers::CommandLengths;
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
 use crate::listing::Listing;
+use crate::moving_texture::MovingSurface;
 use crate::segments::{SegmentBank, SegmentBanks, Segments, split_segmented};
 use crate::transform::Transform;
 use quad64_core::{Quad64CoreError, Result};
@@ -430,6 +431,8 @@ pub struct GeoDisplayList {
     pub command_address: u32,
     #[serde(default)]
     pub material: Option<u32>,
+    #[serde(default)]
+    pub moving: Option<MovingSurface>,
 }
 
 impl GeoDisplayList {
@@ -625,6 +628,22 @@ impl GeoWalker<'_> {
             first_use,
             command_address,
             material,
+            moving: None,
+        });
+    }
+
+    fn record_moving(&mut self, surface: MovingSurface, command_address: u32) {
+        let first_use = self.first_use(surface.vertices);
+        self.display_lists.push(GeoDisplayList {
+            address: surface.triangles,
+            layer: surface.layer,
+            offset: self.builder_offset,
+            scale: self.scale,
+            transform: self.node_transform,
+            first_use,
+            command_address,
+            material: None,
+            moving: Some(surface),
         });
     }
 
@@ -746,6 +765,13 @@ impl GeoWalker<'_> {
                     if display_list >> 24 <= 0x20 {
                         self.builder_offset = self.total_offset();
                         self.record(*layer, *display_list, seg_address);
+                    }
+                }
+                GeoCommandKind::AsmCall { param, function } => {
+                    let id = u32::from(*param);
+                    if let Some(surface) = self.banks.moving_surface(*function, id) {
+                        self.builder_offset = self.total_offset();
+                        self.record_moving(surface, seg_address);
                     }
                 }
                 GeoCommandKind::Coin {
@@ -1008,6 +1034,7 @@ mod tests {
             first_use: true,
             command_address: 0,
             material: None,
+            moving: None,
         };
         let layout = |display_lists: &[GeoDisplayList]| GeoLayout {
             entry: 0,

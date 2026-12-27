@@ -153,6 +153,21 @@ fn set_current_level(rom: &[u8], banks: &SegmentBanks, startup: &LevelScript) ->
     })
 }
 
+/// Where the code of the game is, with the part that the console itself loads.
+pub(crate) fn engine_segments(
+    rom: &[u8],
+    region: RomRegion,
+    banks: &SegmentBanks,
+) -> Vec<EngineSegment> {
+    let retail = [EngineSegment {
+        ram: seg02_init_function(region).1 + RETAIL_ENGINE.0,
+        rom: RETAIL_ENGINE,
+    }];
+    banks.decomp().map_or(retail.to_vec(), |d| {
+        d.engine.iter().copied().chain(boot_segment(rom)).collect()
+    })
+}
+
 fn courses(
     rom: &[u8],
     region: RomRegion,
@@ -160,13 +175,7 @@ fn courses(
     startup: &LevelScript,
     ids: &[u16],
 ) -> Option<Vec<u8>> {
-    let retail = [EngineSegment {
-        ram: seg02_init_function(region).1 + RETAIL_ENGINE.0,
-        rom: RETAIL_ENGINE,
-    }];
-    let engine = banks.decomp().map_or(retail.to_vec(), |d| {
-        d.engine.iter().copied().chain(boot_segment(rom)).collect()
-    });
+    let engine = engine_segments(rom, region, banks);
     let function = set_current_level(rom, banks, startup)?;
     let table = table_of_second_argument(rom, &engine, function)?;
     let course = |id: &u16| {

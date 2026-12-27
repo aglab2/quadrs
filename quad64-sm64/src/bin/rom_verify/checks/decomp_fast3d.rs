@@ -3,7 +3,9 @@
 
 use super::decomp_service::level_ids;
 use crate::ctx::{Ctx, sha1_hex};
-use quad64_sm64::{DisplayList, Fast3DCommandKind, GeoSource, LevelModel, Microcode, RomSession};
+use quad64_sm64::{
+    DisplayList, Fast3DCommandKind, GeoSource, LevelModel, Microcode, ModelSource, RomSession,
+};
 use std::collections::BTreeMap;
 
 const LIGHT_COLOR: u8 = 0x0A;
@@ -106,6 +108,7 @@ pub fn run(r: &mut Ctx) {
         Err(e) => return r.check("open ROMs", false, || e.to_string()),
     };
     let mut got = BTreeMap::new();
+    let mut surfaces = BTreeMap::new();
     let mut errors = Vec::new();
     let mut microcodes = Vec::new();
     let mut different_areas = Vec::new();
@@ -138,6 +141,29 @@ pub fn run(r: &mut Ctx) {
                 );
             }
         }
+        for model in &level.models {
+            let source = match model.source {
+                ModelSource::Area(area) => format!("A{area:02X}"),
+                ModelSource::GeoModel(id) | ModelSource::DisplayListModel(id) => {
+                    format!("M{id:04X}")
+                }
+            };
+            let lists = model.geo_layout.iter().flat_map(|g| &g.display_lists);
+            for s in lists.filter_map(|d| d.moving) {
+                let color = u32::from_be_bytes(s.color);
+                let row = [
+                    format!("{:08X}", s.vertices),
+                    format!("{:08X}", s.texture),
+                    s.vertex_count.to_string(),
+                    format!("{color:08X}"),
+                    s.layer.to_string(),
+                ];
+                surfaces.insert(
+                    format!("movtex:{id:02X}:{source}:{:04X}", s.id),
+                    row.to_vec(),
+                );
+            }
+        }
         for area in level.area_ids() {
             let source = GeoSource::Area(area);
             let pair = (level.model(source), original.model(source));
@@ -161,6 +187,19 @@ pub fn run(r: &mut Ctx) {
         errors.join("; ")
     });
     r.eq("microcode", microcodes, vec![Microcode::F3dex2]);
+    let want_surfaces: BTreeMap<_, _> = golden
+        .iter()
+        .filter(|(k, _)| k.starts_with("movtex:"))
+        .map(|(k, row)| (k.clone(), row[1..].to_vec()))
+        .collect();
+    r.check(
+        &format!(
+            "{} surfaces with moving textures match the sources",
+            want_surfaces.len()
+        ),
+        surfaces == want_surfaces && !surfaces.is_empty(),
+        || format!("got {surfaces:?}, want {want_surfaces:?}"),
+    );
     let want: BTreeMap<String, String> = golden
         .into_iter()
         .filter(|(k, _)| k.starts_with("f3d:"))

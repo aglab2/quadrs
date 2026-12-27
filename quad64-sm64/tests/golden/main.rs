@@ -160,6 +160,7 @@ groups!(
     looks::looks,
     models::geo_layouts,
     models::models,
+    models::moving_surfaces,
     textures::texture_codecs,
     textures::texture_editor,
     dumps::dumps,

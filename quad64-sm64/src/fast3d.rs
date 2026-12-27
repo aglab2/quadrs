@@ -1,6 +1,7 @@
 use crate::combiner::{CombinedMaterial, CombinerInput, CombinerState};
 use crate::geolayout::{GeoDisplayList, GeoLayout, LevelContext, parse_geo_layout_partial};
 use crate::levelscript::{CommandKind, LevelScript, LevelScriptNode, parse_level_script_with};
+use crate::moving_texture::{MovingSurface, TileFormat, load_texture};
 use crate::segments::{SegmentBank, SegmentBanks, Segments, split_segmented};
 use crate::texture::{TextureFormat, format_to_string};
 use crate::tmem::{Image, TextureKey, Tile, Tmem};
@@ -45,7 +46,7 @@ const HACKERSM64_LIGHT: Light = Light {
     direction: [0x28; 3],
 };
 const TILES: usize = 8;
-const VERTEX_SIZE: usize = 0x10;
+pub(crate) const VERTEX_SIZE: usize = 0x10;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Microcode {
@@ -1340,6 +1341,13 @@ impl Fast3DState {
         }
     }
 
+    fn set_vertices(&mut self, vertices: &[[u8; VERTEX_SIZE]]) {
+        for (slot, bytes) in vertices.iter().enumerate() {
+            self.vertices[slot] = RawVertex::parse(*bytes);
+            self.loaded |= 1 << slot;
+        }
+    }
+
     fn keep_vertices_of(&mut self, later: &Self) {
         for (i, vertex) in later.vertices.iter().enumerate() {
             if later.loaded >> i & 1 != 0 {
@@ -1921,6 +1929,9 @@ impl ModelBuilder {
             .material
             .combiner
             .start_layer(list.layer, banks.layer_modes());
+        if let Some(surface) = &list.moving {
+            return self.add_moving_surface(banks, state, surface, area);
+        }
         let parsed = self.parsed(banks, list.address, area);
         let material = list
             .material
@@ -1936,6 +1947,29 @@ impl ModelBuilder {
                 (vec![parsed], res)
             }
         }
+    }
+
+    fn add_moving_surface(
+        &mut self,
+        banks: Segments,
+        state: &mut Fast3DState,
+        surface: &MovingSurface,
+        area: Option<u8>,
+    ) -> (Vec<Arc<DisplayList>>, Result<()>) {
+        let lists = surface.lists(banks, area);
+        let Some((lists, vertices)) = lists.zip(surface.vertex_data(banks, area)) else {
+            return (Vec::new(), Ok(()));
+        };
+        let [start, triangles, end] = &lists;
+        let texture = load_texture(banks, surface.texture, TileFormat::Rgba16);
+        let mut result = self
+            .add_display_list(banks, state, start)
+            .and_then(|()| self.add_display_list(banks, state, &texture));
+        state.set_vertices(&vertices);
+        for list in [triangles, end] {
+            result = result.and_then(|()| self.add_display_list(banks, state, list));
+        }
+        (lists.map(Arc::new).into(), result)
     }
 
     pub fn build(self) -> Fast3DModel {
@@ -1959,6 +1993,24 @@ fn image_data<'a>(banks: Segments<'a>, image: &Image, area: Option<u8>) -> &'a [
         .data(segment, area)
         .and_then(|data| data.get(offset as usize..))
         .unwrap_or_default()
+}
+
+impl RawVertex {
+    fn parse(bytes: [u8; VERTEX_SIZE]) -> Self {
+        let half = |at: usize| i16::from_be_bytes([bytes[at], bytes[at + 1]]);
+        Self {
+            x: half(0),
+            y: half(2),
+            z: half(4),
+            f: i16::from_be_bytes([bytes[9], bytes[7]]),
+            u: half(8),
+            v: half(10),
+            r: bytes[12],
+            g: bytes[13],
+            b: bytes[14],
+            a: bytes[15],
+        }
+    }
 }
 
 fn load_vertices(
@@ -1991,19 +2043,7 @@ fn load_vertices(
                 });
             }
         };
-        let half = |at: usize| i16::from_be_bytes([bytes[at], bytes[at + 1]]);
-        *vert = RawVertex {
-            x: half(0),
-            y: half(2),
-            z: half(4),
-            f: i16::from_be_bytes([bytes[9], bytes[7]]),
-            u: half(8),
-            v: half(10),
-            r: bytes[12],
-            g: bytes[13],
-            b: bytes[14],
-            a: bytes[15],
-        };
+        *vert = RawVertex::parse(bytes);
         st.loaded |= 1 << slot;
     }
     Ok(())
