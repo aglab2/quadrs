@@ -10,7 +10,7 @@ use crate::viewer::scene::{Bounds, DEFAULT_BOX, Scene, SceneObject};
 use crate::viewer::walls::WallOverlay;
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
-use quad64_sm64::{ObjectData, ObjectKind, ObjectRef, RomSession};
+use quad64_sm64::{ObjectData, ObjectEntry, ObjectKind, ObjectRef, RomSession};
 use std::sync::Arc;
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -201,6 +201,12 @@ pub fn projector(camera: &Camera, settings: &Settings, size: Vec2) -> Projector 
     }
 }
 
+fn is_hidden(entry: &ObjectEntry, selection: &Selection, settings: &Settings) -> bool {
+    settings.hide_objects_without_acts
+        && entry.object.never_appears()
+        && !selection.contains(ItemRef::Object(entry.id))
+}
+
 pub fn frame_for(
     session: Option<&RomSession>,
     scene: Arc<Scene>,
@@ -253,7 +259,10 @@ pub fn frame_for(
             absent: false,
         }));
     }
-    for entry in &objects {
+    for entry in objects
+        .iter()
+        .filter(|e| !is_hidden(e, selection, settings))
+    {
         let absent = session
             .zip(act)
             .is_some_and(|(s, act)| !s.is_in_act(&entry.object, act));
@@ -286,12 +295,17 @@ pub fn frame_for(
 pub fn pick(
     session: &RomSession,
     scene: &Scene,
+    selection: &Selection,
+    settings: &Settings,
     projector: &Projector,
     pointer: Vec2,
 ) -> Option<ObjectRef> {
     let area = session.current_area_id().ok()?;
     let objects = session.list_objects(area).ok()?;
-    let boxes = objects.iter().map(|entry| {
+    let shown = objects
+        .iter()
+        .filter(|e| !is_hidden(e, selection, settings));
+    let boxes = shown.map(|entry| {
         let data = entry.object.data();
         let object = scene.object(data);
         let (transform, bounds) = Placement::new(data, object, projector.view).of_box(object);

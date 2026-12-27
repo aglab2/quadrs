@@ -9,7 +9,7 @@ An object's category (coins, stars, containers, enemies and so on) comes only fr
 - *A separate feature per request*: rejected, "all 1-ups in act 3, by name" would need them to be combined anyway.
 - *Category by model*: rejected, hacks reuse models for unrelated objects.
 - *A table users can edit*: rejected, not worth its UI.
-- *Hiding objects outside the selected act*: rejected, they are grayed out in the list and the 3D view so their place in the level stays visible.
+- *Hiding objects outside the selected act*: rejected, they are grayed out in the list and the 3D view so their place in the level stays visible. Objects that no act has are a different case: hacks leave thousands of them in their levels, so a setting hides those in the 3D view. They stay in the list.
 - *Searching the whole ROM*: rejected, "any area" means the areas of the open level.
 
 **Consequences**

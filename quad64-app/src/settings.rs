@@ -45,6 +45,7 @@ pub struct Settings {
     pub lighting: bool,
     pub translucency: bool,
     pub draw_object_models: bool,
+    pub hide_objects_without_acts: bool,
     pub render_collision_map: bool,
     pub field_of_view: f32,
     pub near: f32,
@@ -65,6 +66,7 @@ impl Default for Settings {
             lighting: true,
             translucency: true,
             draw_object_models: true,
+            hide_objects_without_acts: false,
             render_collision_map: false,
             field_of_view: 60.0,
             near: 100.0,
@@ -128,6 +130,7 @@ mod tests {
         let s = Settings::default();
         assert!(s.draw_object_models && s.translucency);
         assert!(!s.wireframe && !s.backface_culling && !s.render_collision_map);
+        assert!(!s.hide_objects_without_acts);
         assert!(!s.auto_load_rom && !s.auto_save_on_launch);
         assert_eq!((s.field_of_view, s.near, s.far), (60.0, 100.0, 100_000.0));
         assert_eq!(s.number_format, NumberFormat::Decimal);

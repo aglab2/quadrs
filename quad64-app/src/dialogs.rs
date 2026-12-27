@@ -204,6 +204,11 @@ fn settings(ctx: &egui::Context, state: &mut AppState) {
                 "Turn off to draw see-through surfaces solid, which is faster on slow GPUs",
             );
         ui.checkbox(&mut draft.draw_object_models, "Draw Object Models");
+        ui.checkbox(
+            &mut draft.hide_objects_without_acts,
+            "Hide objects that never appear",
+        )
+        .on_hover_text("Objects that are turned off in every act. They stay in the object list");
         ui.horizontal(|ui| {
             ui.label("Render Map");
             ui.radio_value(&mut draft.render_collision_map, false, "Visual Map");

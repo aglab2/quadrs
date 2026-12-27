@@ -1036,6 +1036,34 @@ fn solid_objects_with_behaviors_in_main_memory_are_found() {
     assert_eq!(scene.object_surface_count(), 946);
 }
 
+#[test]
+fn hacks_have_objects_that_never_appear() {
+    let roms = [
+        ("../ROMs/baserom.us.z64", 0),
+        ("EFTJDE.z64", 3),
+        ("li.z64", 1857),
+        ("ma-opt.z64", 2636),
+        ("sr5.5.z64", 2612),
+        ("za.z64", 1382),
+        ("StarRoadN64/build/us_n64/sm64.z64", 1),
+    ];
+    for (rom, expected) in roms {
+        let Some(path) = rom_path(rom) else { continue };
+        let mut session = RomSession::open(path).unwrap();
+        let levels: Vec<_> = session.list_levels().iter().map(|l| l.level_id).collect();
+        let mut found = 0;
+        for id in levels {
+            let Ok(level) = session.load_level(id) else {
+                continue;
+            };
+            let areas = level.area_ids().into_iter();
+            let objects = areas.flat_map(|area| level.objects(area).unwrap());
+            found += objects.filter(|e| e.object.never_appears()).count();
+        }
+        assert_eq!(found, expected, "{rom}");
+    }
+}
+
 const POSED_ROMS: [&str; 15] = [
     "EFTJDE.z64",
     "li.z64",

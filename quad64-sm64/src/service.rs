@@ -173,6 +173,10 @@ impl LevelObject {
         }
     }
 
+    pub fn never_appears(&self) -> bool {
+        self.kind() == ObjectKind::Regular && self.data().act_mask() == 0
+    }
+
     pub fn address(&self) -> Option<u32> {
         match self {
             Self::Regular(o) => o.address,

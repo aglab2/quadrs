@@ -5,6 +5,7 @@ mod golden;
 
 use common::{Harness, decomp_fixture, fixture};
 use eframe::{egui, wgpu};
+use glam::camera::rh::view::look_at_mat4;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use quad64_app::panels::viewport::{floor_text, surface_rows};
 use quad64_app::viewer::floors::{FloorMesh, FloorOverlay, floor_color};
@@ -696,7 +697,14 @@ fn picking_matches_the_original_color_picking() {
             for (i, want) in want.iter().enumerate() {
                 let cell = Vec2::new((i % CELLS[0]) as f32, (i / CELLS[0]) as f32);
                 let pixel = cell * 8.0 + 4.5;
-                let got = pick(&session, &scene, &view, pixel);
+                let got = pick(
+                    &session,
+                    &scene,
+                    &Selection::default(),
+                    &settings,
+                    &view,
+                    pixel,
+                );
                 let code = got.map_or(0, |id| {
                     let kind = match id.kind {
                         ObjectKind::Regular => 1,
@@ -1336,9 +1344,9 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
         eprintln!("zoom {zoom}: {right} of {} floors", hits.len());
         assert!(hits.len() > 1000 && right * 100 > hits.len() * 95);
 
-        let picked = samples
-            .iter()
-            .find_map(|(_, p)| Some((*p, pick(session, &scene, &view, *p)?)));
+        let picked = samples.iter().find_map(|(_, p)| {
+            Some((*p, pick(session, &scene, &selection, &settings, &view, *p)?))
+        });
         let (at, id) = picked.expect("an object is on the screen");
         selection.select(ItemRef::Object(id));
         let selected = gpu.image(&draw(&selection));
@@ -1354,6 +1362,46 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
             "{id} at {at} is drawn in {low} to {high}"
         );
     }
+}
+
+#[test]
+fn objects_that_never_appear_can_be_hidden() {
+    let Some(rom) = fixture() else { return };
+    let mut session = RomSession::open(rom).unwrap();
+    session.load_level(0x09).unwrap();
+    let id = regular(0);
+    let position = Vec3::from(session.object(id).unwrap().data().position.map(f32::from));
+    let hiding = Settings {
+        hide_objects_without_acts: true,
+        ..Settings::default()
+    };
+    let size = Vec2::new(SIZE[0] as f32, SIZE[1] as f32);
+    let view = Projector {
+        view: look_at_mat4(position + Vec3::new(0.0, 3000.0, 1.0), position, Vec3::Y),
+        ..projector(&Camera::default(), &hiding, size)
+    };
+    let shown = |session: &RomSession, selection: &Selection, settings: &Settings| {
+        let scene = Arc::new(Scene::from_session(session));
+        let hit = pick(session, &scene, selection, settings, &view, size / 2.0);
+        let frame = frame_for(Some(session), scene, selection, None, settings, &view);
+        (frame.draws.len(), frame.lines.len(), hit)
+    };
+    let nothing = Selection::default();
+    let mut selected = Selection::default();
+    selected.select(ItemRef::Object(id));
+    let all = shown(&session, &nothing, &hiding);
+    assert_eq!(all.2, Some(id));
+    assert_eq!(all, shown(&session, &nothing, &Settings::default()));
+
+    let mut object = session.object(id).unwrap();
+    object.data_mut().set_act_mask(0);
+    session.edit_object(id, object).unwrap();
+    assert_eq!(shown(&session, &nothing, &Settings::default()), all);
+    assert_eq!(shown(&session, &selected, &hiding), all);
+    let hidden = shown(&session, &nothing, &hiding);
+    assert!(hidden.0 < all.0);
+    assert_eq!(hidden.1, all.1 - 24);
+    assert_ne!(hidden.2, Some(id));
 }
 
 #[test]

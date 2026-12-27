@@ -304,10 +304,10 @@ fn draw_gizmo(
 
 fn select(state: &mut AppState, view: &Projector, pointer: Vec2, extend: bool) {
     let scene = state.viewport.scene(&state.service);
-    let hit = state
-        .service
-        .session()
-        .and_then(|session| pick(session, &scene, view, pointer));
+    let hit = state.service.session().and_then(|session| {
+        let (selection, settings) = (&state.selection, &state.settings);
+        pick(session, &scene, selection, settings, view, pointer)
+    });
     if let Some(id) = hit {
         state.select_item(ItemRef::Object(id), extend);
     }
