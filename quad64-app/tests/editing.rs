@@ -2,6 +2,7 @@ mod common;
 
 use common::{Harness, fixture, temp_dir};
 use eframe::egui;
+use quad64_app::layout::SIDEBAR_DEFAULT_WIDTH;
 use quad64_app::panels::top_bar::UNSAVED_LABEL;
 use quad64_app::{
     FileDialog, FileRequest, ItemRef, MenuAction, NumberFormat, SAVE_FORMATS, SidebarTab,
@@ -212,6 +213,47 @@ fn combo_and_behavior_pickers_replace_the_object() {
     assert!(h.shows("Select a behavior"));
     h.click("Cancel");
     assert_eq!(object(&h, regular(1)), LevelObject::Regular(o));
+}
+
+#[test]
+fn acts_are_toggled_on_one_line() {
+    let Some(mut h) = loaded() else { return };
+    let mut hidden = object(&h, regular(1));
+    hidden.data_mut().set_act_mask(0);
+    let session = h.state.service.session_mut().unwrap();
+    session.edit_object(regular(1), hidden).unwrap();
+    h.state.select_item(ItemRef::Object(regular(1)), false);
+    let mask = |h: &Harness| object(h, regular(1)).data().act_mask();
+
+    let label = h.position("Acts 1-6");
+    let mut found: Vec<(u8, f32)> = Vec::new();
+    for step in 0..60 {
+        let at = label + egui::vec2(step as f32 * 4.0, 0.0);
+        if at.x > SIDEBAR_DEFAULT_WIDTH {
+            break;
+        }
+        h.click_at(at);
+        let toggled = mask(&h);
+        if toggled != 0 {
+            h.click_at(at);
+            assert_eq!(mask(&h), 0);
+            if found.last().is_none_or(|(bit, _)| *bit != toggled) {
+                found.push((toggled, at.x));
+            }
+        }
+    }
+    let bits: Vec<u8> = found.iter().map(|(bit, _)| *bit).collect();
+    assert_eq!(bits, [0x01, 0x02, 0x04, 0x08, 0x10, 0x20]);
+
+    let all = egui::pos2(found[0].1, h.position("All Acts").y);
+    h.click_at(all);
+    assert_eq!(mask(&h), 0x1F);
+    assert!(h.shows("Acts 1-6"));
+    h.click_at(egui::pos2(found[2].1, label.y));
+    assert_eq!(mask(&h), 0x1F);
+    h.click_at(all);
+    h.click_at(egui::pos2(found[2].1, label.y));
+    assert_eq!(mask(&h), 0x1B);
 }
 
 #[test]

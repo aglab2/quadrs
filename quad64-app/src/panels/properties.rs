@@ -94,6 +94,20 @@ impl Rows<'_> {
         self.ui.end_row();
     }
 
+    fn acts(&mut self, acts: &mut [bool; 6], enabled: bool) {
+        self.ui.label("Acts 1-6");
+        self.ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (i, act) in acts.iter_mut().enumerate() {
+                let hint = format!("Act {}", i + 1);
+                ui.add_enabled(enabled, egui::Checkbox::without_text(act))
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(&hint);
+            }
+        });
+        self.ui.end_row();
+    }
+
     fn parameter(
         &mut self,
         name: &str,
@@ -237,6 +251,7 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef) {
         .is_name_guessed(&before)
         .then_some("Guessed from the behavior");
     let meanings = session.parameter_meanings(&current, id.area_id);
+    let mut effective_acts = [1, 2, 3, 4, 5, 6].map(|act| session.is_in_act(&current, act));
     let hidden = current.hidden_flags();
     let shown = |flag| !hidden.contains(flag);
     let editable = !current.is_read_only();
@@ -326,9 +341,9 @@ fn object(ui: &mut egui::Ui, state: &mut AppState, id: ObjectRef) {
             rows.section("Acts");
             rows.check("All Acts", &mut after.all_acts);
             if shown(ObjectFlags::ACTS_1_TO_6) {
-                for (i, act) in after.acts.iter_mut().enumerate() {
-                    rows.check(&format!("Act {}", i + 1), act);
-                }
+                rows.acts(&mut after.acts, editable);
+            } else {
+                rows.acts(&mut effective_acts, false);
             }
         }
         let interpreted = interpretations(&meanings, combo.as_ref(), hidden);
