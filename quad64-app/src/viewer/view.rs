@@ -119,7 +119,7 @@ struct Placement {
 
 impl Placement {
     fn new(data: &ObjectData, object: Option<&SceneObject>, view: Mat4) -> Self {
-        let scale = Mat4::from_scale(Vec3::splat(object.map_or(1.0, |o| o.scale)));
+        let scale = Mat4::from_scale(object.map_or(Vec3::ONE, |o| o.scale));
         let facing = Mat4::from_quat(view.to_scale_rotation_translation().1.inverse());
         let unscaled = if object.is_some_and(|o| o.faces_camera) {
             Mat4::from_translation(Vec3::from(data.position.map(f32::from))) * facing

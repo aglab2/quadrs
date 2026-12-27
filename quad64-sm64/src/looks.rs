@@ -16,12 +16,28 @@ static NATIVE_LOOKS: LazyLock<HashMap<String, NativeLook>> = LazyLock::new(|| {
     looks.into_iter().map(|l| (l.name.clone(), l)).collect()
 });
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(untagged)]
+enum NativeScale {
+    Uniform(f32),
+    Axes([f32; 3]),
+}
+
+impl From<NativeScale> for [f32; 3] {
+    fn from(scale: NativeScale) -> Self {
+        match scale {
+            NativeScale::Uniform(scale) => [scale; 3],
+            NativeScale::Axes(axes) => axes,
+        }
+    }
+}
+
 /// What the native code of a behavior sets, by the second parameter of the object. The last entry is for all higher ones.
 #[derive(Debug, Deserialize)]
 struct NativeLook {
     name: String,
     #[serde(default)]
-    scale: Vec<Option<f32>>,
+    scale: Vec<Option<NativeScale>>,
     #[serde(default)]
     state: Vec<u16>,
     #[serde(default)]
@@ -44,7 +60,7 @@ pub struct Pose {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ObjectLook {
-    pub scale: f32,
+    pub scale: [f32; 3],
     pub faces_camera: bool,
     pub pose: Pose,
 }
@@ -52,7 +68,7 @@ pub struct ObjectLook {
 impl Default for ObjectLook {
     fn default() -> Self {
         Self {
-            scale: 1.0,
+            scale: [1.0; 3],
             faces_camera: false,
             pose: Pose::default(),
         }
@@ -71,7 +87,7 @@ impl ObjectLook {
             match command.kind {
                 K::BeginLoop => break,
                 K::ScaleUniform { percent } if percent != 0 => {
-                    look.scale = f32::from(percent) / 100.0;
+                    look.scale = [f32::from(percent) / 100.0; 3];
                 }
                 K::Billboard => look.faces_camera = true,
                 K::SetWord {
@@ -103,7 +119,7 @@ impl RomSession {
         if let Some(native) = native.filter(|_| !self.is_decomp()) {
             let parameter = data.behavior_params[1];
             if let Some(Some(scale)) = for_parameter(&native.scale, parameter) {
-                look.scale = scale;
+                look.scale = scale.into();
             }
             look.pose.state = for_parameter(&native.state, parameter).unwrap_or_default();
         }
@@ -127,7 +143,8 @@ mod tests {
     fn the_last_value_is_for_all_higher_parameters() {
         let scales = &NATIVE_LOOKS["bhvFirePiranhaPlant"].scale;
         let of = |parameter| for_parameter(scales, parameter).unwrap();
-        assert_eq!([0, 1, 2, 255].map(of), [0.5, 2.0, 2.0, 2.0].map(Some));
+        let want = [0.5, 2.0, 2.0, 2.0].map(|scale| Some(NativeScale::Uniform(scale)));
+        assert_eq!([0, 1, 2, 255].map(of), want);
         assert_eq!(for_parameter::<u16>(&[], 1), None);
     }
 }

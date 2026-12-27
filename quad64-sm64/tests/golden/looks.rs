@@ -1,6 +1,7 @@
 use crate::format::{Rows, Sections, hex2, hex8, row};
 use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{Pose, RomSession};
+use serde_json::json;
 use std::collections::BTreeSet;
 
 pub fn looks(rom: &[u8]) -> Sections {
@@ -15,9 +16,13 @@ pub fn looks(rom: &[u8]) -> Sections {
                 let data = entry.object.data();
                 let look = session.object_look(data);
                 poses.insert((data.model_id, look.pose));
+                let scale = match look.scale {
+                    [x, y, z] if x == y && y == z => json!(x),
+                    axes => json!(axes),
+                };
                 objects.push(row! {
                     "id": format!("{id:02X}:{area:02X}:{}:{:03}", entry.id.kind, entry.id.index),
-                    "scale": look.scale,
+                    "scale": scale,
                     "faces_camera": look.faces_camera,
                     "state": look.pose.state,
                     "animation": look.pose.animation.map(hex8),

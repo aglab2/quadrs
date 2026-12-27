@@ -200,7 +200,7 @@ pub struct ScenePart {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneObject {
     pub parts: Vec<ScenePart>,
-    pub scale: f32,
+    pub scale: Vec3,
     pub faces_camera: bool,
     pub bounds: Bounds,
     pub bounds_pivot: Option<Vec3>,
@@ -442,7 +442,7 @@ impl SceneObject {
             .map(|b| add(&b.model, Some(Vec3::from(b.pivot))));
         Self {
             parts: body.into_iter().chain(billboards).collect(),
-            scale: 1.0,
+            scale: Vec3::ONE,
             faces_camera: false,
             bounds: Bounds::around(corners),
             bounds_pivot,
@@ -542,7 +542,7 @@ impl Scene {
         }
         for (key, look) in looks {
             let object = SceneObject {
-                scale: look.scale,
+                scale: look.scale.into(),
                 faces_camera: look.faces_camera,
                 ..posed[&(key.model_id, look.pose)].clone()
             };

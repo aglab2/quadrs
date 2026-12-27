@@ -302,7 +302,7 @@ fn with_original_objects(session: &RomSession) -> Scene {
             .fold((first, first), |(l, h), p| (l.min(p), h.max(p)));
         *object = SceneObject {
             parts: Vec::new(),
-            scale: 1.0,
+            scale: Vec3::ONE,
             faces_camera: false,
             bounds: match model {
                 Some(_) => around(low, high, 25.0),

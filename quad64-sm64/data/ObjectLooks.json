@@ -31,6 +31,7 @@
 {"name": "bhvSnowmansHead", "scale": [0.7]},
 {"name": "bhvSwoop", "animation": 1},
 {"name": "bhvTuxiesMother", "scale": [4]},
+{"name": "bhvTweester", "scale": [[0.46, 0.3, 0.46]]},
 {"name": "bhvWaterMist2", "scale": [1]},
 {"name": "bhvWhompKingBoss", "scale": [2]}
 ]
