@@ -200,6 +200,17 @@ impl AppState {
         });
     }
 
+    pub fn slide_objects(&mut self, start: &[(ObjectRef, ObjectData)], [x, z]: [f32; 2]) {
+        self.place(start, |from, data, _| {
+            for (i, d) in [(0, x), (2, z)] {
+                data.position[i] = from.position[i].wrapping_add(d as i32 as i16);
+            }
+        });
+        if self.viewport.keep_on_ground {
+            self.drop_to_ground();
+        }
+    }
+
     pub fn rotate_objects(&mut self, start: &[(ObjectRef, ObjectData)], amount: [f32; 3]) {
         self.place(start, |from, data, hidden| {
             for (i, d) in amount.into_iter().enumerate() {

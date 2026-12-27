@@ -473,11 +473,9 @@ fn drag_gizmo(state: &mut AppState, view: &Projector, pointer: Vec2) {
     let mut amount = [0.0; 3];
     amount[axis] = total;
     match mode {
-        GizmoMode::Move => state.move_objects(&start, amount),
+        GizmoMode::Move if axis == 1 => state.move_objects(&start, amount),
+        GizmoMode::Move => state.slide_objects(&start, [amount[0], amount[2]]),
         GizmoMode::Rotate => state.rotate_objects(&start, amount),
-    }
-    if mode == GizmoMode::Move && axis != 1 && state.viewport.keep_on_ground {
-        state.drop_to_ground();
     }
 }
 
@@ -520,10 +518,7 @@ fn move_pad(ui: &mut egui::Ui, state: &mut AppState, enabled: bool) {
     let speed = state.viewport.object_speed;
     let yaw = state.viewport.camera.yaw();
     let [x, z] = camera_plane(yaw, offset.x, offset.y, 30.0 * speed);
-    state.move_objects(&start, [x, 0.0, z]);
-    if state.viewport.keep_on_ground {
-        state.drop_to_ground();
-    }
+    state.slide_objects(&start, [x, z]);
 }
 
 fn speed_slider(ui: &mut egui::Ui, label: &str, speed: &mut f32) {

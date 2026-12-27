@@ -21,20 +21,24 @@ fn height_at(p: [[f32; 3]; 3], x: f32, z: f32) -> f32 {
     l1 * a[1] + l2 * b[1] + l3 * c[1]
 }
 
-fn covers(p: [[f32; 3]; 3], x: f32, z: f32) -> bool {
-    let [a, b, c] = p;
-    let mut s = a[2] * c[0] - a[0] * c[2] + (c[2] - a[2]) * x + (a[0] - c[0]) * z;
-    let mut t = a[0] * b[2] - a[2] * b[0] + (a[2] - b[2]) * x + (b[0] - a[0]) * z;
-    if (s < 0.0) != (t < 0.0) {
-        return false;
-    }
-    let mut area = -b[2] * c[0] + a[2] * (c[0] - b[0]) + a[0] * (b[2] - c[2]) + b[0] * c[2];
-    if area < 0.0 {
-        s = -s;
-        t = -t;
-        area = -area;
-    }
-    s > 0.0 && t > 0.0 && s + t <= area
+fn is_floor(p: [[f32; 3]; 3]) -> bool {
+    let [a, b, c] = p.map(|v| v.map(f64::from));
+    let [u, v] = [b, c].map(|p| [p[0] - a[0], p[1] - a[1], p[2] - a[2]]);
+    let normal = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+    normal[1] > 0.01 * length
+}
+
+fn floor_covers(p: [[f32; 3]; 3], x: f32, z: f32) -> bool {
+    let [x, z] = [x, z].map(f64::from);
+    let [a, b, c] = p.map(|v| v.map(f64::from));
+    [(a, b), (b, c), (c, a)]
+        .into_iter()
+        .all(|(p, q)| (q[2] - p[2]) * (x - p[0]) - (q[0] - p[0]) * (z - p[2]) >= 0.0)
 }
 
 impl CollisionMap {
@@ -55,7 +59,7 @@ impl CollisionMap {
     pub fn drop_to_ground(&self, position: [i16; 3]) -> i16 {
         let [x, y, z] = position.map(f32::from);
         self.triangles()
-            .filter(|t| covers(*t, x, z))
+            .filter(|t| is_floor(*t) && floor_covers(*t, x, z))
             .map(|t| height_at(t, x, z))
             .fold(None, |best: Option<f32>, h| match best {
                 Some(b) if (y - b).abs() <= (y - h).abs() => Some(b),
@@ -81,7 +85,7 @@ mod tests {
             ],
             surfaces: vec![CollisionTriangles {
                 kind: 0,
-                indices: vec![[0, 1, 2], [3, 5, 4], [0, 1, 99]],
+                indices: vec![[0, 2, 1], [3, 5, 4], [0, 1, 99]],
             }],
         }
     }
@@ -92,6 +96,35 @@ mod tests {
         assert_eq!(map.drop_to_ground([0, 100, 0]), 0);
         assert_eq!(map.drop_to_ground([0, 400, 0]), 500);
         assert_eq!(map.drop_to_ground([0, -900, 0]), 0);
+    }
+
+    #[test]
+    fn ceilings_are_not_ground() {
+        let mut map = floors();
+        map.surfaces[0].indices[1] = [3, 4, 5];
+        assert_eq!(map.drop_to_ground([0, 400, 0]), 0);
+    }
+
+    #[test]
+    fn edges_shared_by_two_floors_have_no_gap() {
+        let map = CollisionMap {
+            vertices: vec![
+                [-100, 500, -100],
+                [100, 500, -100],
+                [100, 500, 100],
+                [-100, 500, 100],
+                [-1000, 0, -1000],
+                [0, 0, 1000],
+                [1000, 0, -1000],
+            ],
+            surfaces: vec![CollisionTriangles {
+                kind: 0,
+                indices: vec![[0, 2, 1], [0, 3, 2], [4, 5, 6]],
+            }],
+        };
+        for at in [-100, -50, 0, 50, 100] {
+            assert_eq!(map.drop_to_ground([at, 500, at]), 500);
+        }
     }
 
     #[test]

@@ -1134,6 +1134,12 @@ fn clicking_and_dragging_the_gizmo_edits_the_object() {
     let slid = *h.state.object(id).unwrap().data();
     assert_ne!(slid.position, dropped.position);
     assert_eq!(slid.position[1], dropped.position[1]);
+
+    h.state.move_objects(&[(id, slid)], [0.0, 300.0, 0.0]);
+    h.state.slide_objects(&[(id, slid)], [5.0, -7.0]);
+    let [x, y, z] = slid.position;
+    let followed = h.state.object(id).unwrap().data().position;
+    assert_eq!(followed, [x + 5, y + 300, z - 7]);
 }
 
 fn orbit(h: &Harness, id: ObjectRef) -> Option<OrbitTarget> {
