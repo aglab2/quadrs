@@ -28,6 +28,7 @@ struct SolidBehavior {
     drops: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 struct Placement {
     behavior: u32,
     position: [i16; 3],
@@ -204,6 +205,21 @@ fn object_surfaces(
     ))
 }
 
+/// What the surfaces of the solid objects were made from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct SolidObjects {
+    behaviors: HashMap<u32, Option<SolidBehavior>>,
+    placements: Vec<Placement>,
+}
+
+impl SolidObjects {
+    pub fn are_same_in(&self, area: &Area, act: u8, five_acts_are_all: bool) -> bool {
+        placements(area, act, five_acts_are_all)
+            .filter(|p| self.behaviors.get(&p.behavior) != Some(&None))
+            .eq(self.placements.iter().cloned())
+    }
+}
+
 pub(super) fn solid_objects(
     code: &GameCode,
     banks: Segments,
@@ -211,7 +227,7 @@ pub(super) fn solid_objects(
     act: u8,
     level: &[Surface],
     engine: &CollisionEngine,
-) -> Vec<Surface> {
+) -> (SolidObjects, Vec<Surface>) {
     let ground = Partition::new(
         &level.iter().collect::<Vec<_>>(),
         Rules {
@@ -230,14 +246,16 @@ pub(super) fn solid_objects(
     };
     let sines = code.sines();
     let scale = engine.scale();
-    let mut behaviors = HashMap::new();
+    let mut solids = SolidObjects::default();
     let mut out = Vec::new();
     let mut objects = 0..;
     for placement in placements(area, act, banks.dialect().five_acts_are_all()) {
-        let solid = *behaviors
+        let solid = *solids
+            .behaviors
             .entry(placement.behavior)
             .or_insert_with(|| solid_behavior(&memory, placement.behavior));
         let Some(solid) = solid else { continue };
+        solids.placements.push(placement.clone());
         let Some(data) = memory.data(solid.collision) else {
             continue;
         };
@@ -254,7 +272,7 @@ pub(super) fn solid_objects(
         let Some(object) = objects.next() else { break };
         out.extend(object_surfaces(banks, data, matrix, object, engine).unwrap_or_default());
     }
-    out
+    (solids, out)
 }
 
 pub(super) struct ObjectGroup {

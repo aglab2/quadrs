@@ -1,12 +1,12 @@
 use quad64_sm64::symbols::SymbolMap;
 use quad64_sm64::{
-    AlphaMode, BehaviorNames, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
+    AlphaMode, BehaviorNames, CoinFinder, CombinerInput, CombinerTerms, CommandKind, DecompLayout,
     Fast3DCommandKind, ForkFormat, GeoCommandKind, GeoSource, LayerModes, LevelFormat, LevelInfo,
-    LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectCategory, ObjectKind, Pose,
-    RomFormat, RomSession, TextureCategory, TextureFilter, TextureFormat, TextureWrap,
+    LevelObject, LoadedLevel, Mesh, Microcode, MusicLayout, ObjectCategory, ObjectData, ObjectKind,
+    Pose, RomFormat, RomSession, TextureCategory, TextureFilter, TextureFormat, TextureWrap,
     decode_texture, parse_geo_layout,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1340,4 +1340,60 @@ fn areas_that_only_differ_by_their_render_offset_share_a_model() {
     assert_eq!(offsets.len(), 13);
     assert_eq!(offsets[0], [0.0; 3]);
     assert_eq!(offsets[1], [0.0, 35300.0, -40000.0]);
+}
+
+#[test]
+fn moved_coins_are_found_like_from_scratch() {
+    let roms = [
+        ("../ROMs/baserom.us.z64", 0x18, 1),
+        ("../ROMs/baserom.us.z64", 0x16, 1),
+        ("ma-opt.z64", 0x09, 1),
+    ];
+    for (rom, level, area) in roms {
+        let Some(path) = rom_path(rom) else { continue };
+        let mut session = RomSession::open(path).unwrap();
+        session.load_level(level).unwrap();
+        let mut lifted = 0;
+        let mut finder = CoinFinder::default();
+        let mut check = |session: &RomSession, act| {
+            let found = finder.find(session, area, Some(act)).unwrap();
+            let found: HashMap<_, _> = found.map(|(id, coins)| (id, coins.to_vec())).collect();
+            let expected = session.formation_coins(area, Some(act)).unwrap();
+            assert_eq!(found, expected, "{rom} {level:02X}");
+            expected
+        };
+        let mut before = check(&session, 1);
+        assert!(!before.is_empty());
+        let objects = session.list_objects(area).unwrap();
+        let has_dropping_coins = |data: &ObjectData| {
+            session.is_coin_formation(data) && matches!(data.behavior_params[1], 0 | 2 | 4)
+        };
+        let mut formations = objects.iter().map(|e| *e.object.data());
+        let under_coins = formations.find(has_dropping_coins).unwrap().position;
+        for entry in objects.iter().filter(|e| !e.object.is_read_only()) {
+            let is_formation = session.is_coin_formation(entry.object.data());
+            let mut object = entry.object;
+            let from = object.data().position;
+            let moved = [0, 1, 2].map(|axis| from[axis].wrapping_add(150));
+            for position in [moved, under_coins, from] {
+                object.data_mut().position = position;
+                session.edit_object(entry.id, object).unwrap();
+                let after = check(&session, 1);
+                lifted += usize::from(!is_formation && before != after);
+                before = after;
+            }
+        }
+        for act in [2, 6, 1] {
+            check(&session, act);
+        }
+        let entry = session.list_objects(area).unwrap()[0];
+        let mut object = entry.object;
+        object.data_mut().behavior = 0x1300_08EC;
+        object.data_mut().behavior_params = [0; 4];
+        session.edit_object(entry.id, object).unwrap();
+        assert_eq!(check(&session, 1).len(), before.len() + 1);
+        session.undo().unwrap();
+        check(&session, 1);
+        assert!(lifted > 0, "{rom} {level:02X}");
+    }
 }

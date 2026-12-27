@@ -1,6 +1,6 @@
 use crate::viewer::scene::{Bounds, SceneObject};
 use glam::Vec3;
-use quad64_sm64::{ObjectRef, RomSession};
+use quad64_sm64::ObjectRef;
 use std::collections::HashMap;
 
 /// Where the coins of each formation of an area are, in the world.
@@ -8,12 +8,10 @@ use std::collections::HashMap;
 pub struct FormationCoins(HashMap<ObjectRef, Vec<Vec3>>);
 
 impl FormationCoins {
-    pub fn new(session: &RomSession, area: u8, game_act: u8) -> Self {
-        let coins = session.formation_coins(area, Some(game_act));
-        let places = coins.unwrap_or_default().into_iter();
+    pub fn new<'a>(places: impl Iterator<Item = (ObjectRef, &'a [[f32; 3]])>) -> Self {
         Self(
             places
-                .map(|(id, coins)| (id, coins.into_iter().map(Vec3::from).collect()))
+                .map(|(id, coins)| (id, coins.iter().copied().map(Vec3::from).collect()))
                 .collect(),
         )
     }

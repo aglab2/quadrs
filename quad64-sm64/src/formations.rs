@@ -1,4 +1,5 @@
 use crate::coins::{CoinKind, CoinRule};
+use crate::invisible_walls::Ground;
 use crate::level::ObjectData;
 use crate::service::{ObjectRef, RomSession, ServiceResult};
 use std::collections::HashMap;
@@ -80,33 +81,87 @@ impl RomSession {
         area_id: u8,
         act: Option<u8>,
     ) -> ServiceResult<HashMap<ObjectRef, Vec<[f32; 3]>>> {
-        let objects = self.list_objects(area_id)?;
-        let formations = objects
-            .iter()
-            .map(|entry| (entry.id, entry.object.data()))
-            .filter(|(_, data)| self.is_coin_formation(data));
-        let mut found = HashMap::new();
+        let mut finder = CoinFinder::default();
+        drop(finder.find(self, area_id, act)?);
+        let found = finder.known.into_iter();
+        Ok(found.map(|(id, (_, coins))| (id, coins)).collect())
+    }
+}
+
+/// Finds only the coins again that could have moved since the last time.
+#[derive(Default)]
+pub struct CoinFinder {
+    place: Option<(u64, u8, Option<u8>)>,
+    ground: Option<Ground>,
+    known: HashMap<ObjectRef, (ObjectData, Vec<[f32; 3]>)>,
+}
+
+impl CoinFinder {
+    pub fn find(
+        &mut self,
+        session: &RomSession,
+        area_id: u8,
+        act: Option<u8>,
+    ) -> ServiceResult<impl Iterator<Item = (ObjectRef, &[[f32; 3]])>> {
+        let level = session.level()?;
+        let formations: Vec<_> = level
+            .objects(area_id)?
+            .into_iter()
+            .map(|entry| (entry.id, *entry.object.data()))
+            .filter(|(_, data)| session.is_coin_formation(data))
+            .collect();
+        let place = Some((level.revision, area_id, act));
+        let five_acts_are_all = level.banks.dialect().five_acts_are_all();
+        let is_current = |ground: &Ground| {
+            level
+                .area(area_id)
+                .is_some_and(|area| ground.has_solids_of(area, act, five_acts_are_all))
+        };
+        if self.place != place || !self.ground.as_ref().is_none_or(is_current) {
+            *self = Self {
+                place,
+                ..Self::default()
+            };
+        }
+        let mut before = std::mem::take(&mut self.known);
         let mut dropping = Vec::new();
         for (id, data) in formations {
-            if drops(data.behavior_params[1]) {
-                dropping.extend(coins(data).map(|coin| (id, coin)));
-                found.insert(id, Vec::new());
-            } else {
-                found.insert(id, coins(data).map(|c| c.map(|v| v as f32)).collect());
-            }
+            let same = before.remove(&id).filter(|(known, _)| *known == data);
+            let found = same.unwrap_or_else(|| {
+                if drops(data.behavior_params[1]) {
+                    dropping.extend(coins(&data).map(|coin| (id, coin)));
+                    return (data, Vec::new());
+                }
+                (data, coins(&data).map(|c| c.map(|v| v as f32)).collect())
+            });
+            self.known.insert(id, found);
         }
-        if dropping.is_empty() {
-            return Ok(found);
+        if !dropping.is_empty() {
+            self.drop_coins(session, area_id, act, dropping)?;
         }
+        Ok(self.known.iter().map(|(id, (_, coins))| (*id, &coins[..])))
+    }
+
+    fn drop_coins(
+        &mut self,
+        session: &RomSession,
+        area_id: u8,
+        act: Option<u8>,
+        dropping: Vec<(ObjectRef, [f64; 3])>,
+    ) -> ServiceResult<()> {
+        let ground = match self.ground.take() {
+            Some(ground) => ground,
+            None => Ground::new(session.wall_scene(area_id, act)?),
+        };
         let from = |[x, y, z]: [f64; 3]| [x, y + DROP_FROM, z];
         let points: Vec<_> = dropping.iter().map(|(_, coin)| from(*coin)).collect();
-        let ground = self.wall_scene(area_id, act)?.ground_below(&points);
-        for ((id, [x, _, z]), height) in dropping.into_iter().zip(ground) {
-            if let (Some(coins), Some(height)) = (found.get_mut(&id), height) {
+        let heights = self.ground.insert(ground).below(&points);
+        for ((id, [x, _, z]), height) in dropping.into_iter().zip(heights) {
+            if let (Some((_, coins)), Some(height)) = (self.known.get_mut(&id), height) {
                 coins.push([x, height, z].map(|v| v as f32));
             }
         }
-        Ok(found)
+        Ok(())
     }
 }
 

@@ -13,13 +13,13 @@ use crate::level::Area;
 use crate::segments::SegmentBanks;
 use engine::world_to_collision;
 use merge::splice;
-use objects::{ObjectGroup, object_groups, solid_objects};
+use objects::{ObjectGroup, SolidObjects, object_groups, solid_objects};
 use partition::Partition;
 use probe::{Probe, Region, level_boundary, reach, rules, sky_cap};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use surface::{CAMERA_BOUNDARY, INTANGIBLE, Surface, SurfaceKind};
+use surface::{CAMERA_BOUNDARY, INTANGIBLE, Surface, SurfaceKind, to_s16};
 
 pub const MILD_LEAK_SHARE: f64 = 1.0 / 3.0;
 
@@ -135,6 +135,7 @@ pub struct WallScene {
     terrain: u16,
     level: Vec<Surface>,
     objects: Vec<Surface>,
+    solids: SolidObjects,
 }
 
 impl WallScene {
@@ -142,7 +143,7 @@ impl WallScene {
         let code = GameCode::new(rom);
         let engine = code.collision_engine();
         let level = Surface::of_map(&area.collision, &engine);
-        let objects = act
+        let (solids, objects) = act
             .map(|act| solid_objects(&code, banks.with_rom(rom), area, act, &level, &engine))
             .unwrap_or_default();
         Self {
@@ -151,21 +152,8 @@ impl WallScene {
             terrain: area.terrain_type,
             level,
             objects,
+            solids,
         }
-    }
-
-    /// The height of the floor that the game finds for each point.
-    pub(crate) fn ground_below(&self, points: &[[f64; 3]]) -> Vec<Option<f64>> {
-        let surfaces: Vec<_> = self.level.iter().chain(&self.objects).collect();
-        let boundary = level_boundary(&self.level, &self.engine);
-        let partition = Partition::new(&surfaces, rules(&self.engine, boundary));
-        let scale = self.engine.scale();
-        let ground = |point: &[f64; 3]| {
-            let [x, y, z] = point.map(|c| world_to_collision(c, scale));
-            let hit = partition.floor(x, y, z);
-            hit.surface.map(|_| hit.height * scale)
-        };
-        points.iter().map(ground).collect()
     }
 
     pub fn floors(&self) -> impl Iterator<Item = Floor> + '_ {
@@ -194,6 +182,56 @@ impl WallScene {
 
     pub fn object_surface_count(&self) -> usize {
         self.objects.len()
+    }
+}
+
+/// The floors of an area with the solid objects of an act.
+pub(crate) struct Ground {
+    engine: CollisionEngine,
+    boundary: f64,
+    floors: Vec<Surface>,
+    solids: SolidObjects,
+}
+
+impl Ground {
+    pub fn new(scene: WallScene) -> Self {
+        let boundary = level_boundary(&scene.level, &scene.engine);
+        let surfaces = scene.level.into_iter().chain(scene.objects);
+        Self {
+            engine: scene.engine,
+            boundary,
+            floors: surfaces.filter(|s| s.kind == SurfaceKind::Floor).collect(),
+            solids: scene.solids,
+        }
+    }
+
+    pub fn has_solids_of(&self, area: &Area, act: Option<u8>, five_acts_are_all: bool) -> bool {
+        act.is_none_or(|act| self.solids.are_same_in(area, act, five_acts_are_all))
+    }
+
+    /// The height of the floor that the game finds for each point.
+    pub fn below(&self, points: &[[f64; 3]]) -> Vec<Option<f64>> {
+        let scale = self.engine.scale();
+        let points: Vec<_> = points
+            .iter()
+            .map(|point| point.map(|c| world_to_collision(c, scale)))
+            .collect();
+        let columns: Vec<_> = points
+            .iter()
+            .map(|[x, _, z]| [x, z].map(|c| to_s16(*c)))
+            .collect();
+        let is_near = |s: &&Surface| {
+            let mut columns = columns.iter().map(|column| column.map(i32::from));
+            columns.any(|[x, z]| s.floor_contains(x, z))
+        };
+        let floors: Vec<_> = self.floors.iter().filter(is_near).collect();
+        let partition =
+            Partition::at_columns(&floors, rules(&self.engine, self.boundary), &columns);
+        let ground = |[x, y, z]: &[f64; 3]| {
+            let hit = partition.floor(*x, *y, *z);
+            hit.surface.map(|_| hit.height * scale)
+        };
+        points.iter().map(ground).collect()
     }
 }
 

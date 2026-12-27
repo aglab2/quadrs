@@ -11,7 +11,7 @@ use crate::viewer::scene::{Bounds, DEFAULT_BOX, Scene, SceneObject};
 use crate::viewer::walls::WallOverlay;
 use eframe::{egui, wgpu};
 use glam::{Mat4, Vec2, Vec3};
-use quad64_sm64::{ObjectData, ObjectKind, ObjectRef, RomSession};
+use quad64_sm64::{CoinFinder, ObjectData, ObjectKind, ObjectRef, RomSession};
 use std::sync::Arc;
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -59,6 +59,7 @@ pub struct ViewportState {
     pub floors: FloorOverlay,
     scene: Option<([u64; 2], Arc<Scene>)>,
     coins: Option<(CoinsKey, Arc<FormationCoins>)>,
+    coin_finder: CoinFinder,
 }
 
 type CoinsKey = ([u64; 2], u8, u8);
@@ -88,6 +89,7 @@ impl Default for ViewportState {
             floors: FloorOverlay::default(),
             scene: None,
             coins: None,
+            coin_finder: CoinFinder::default(),
         }
     }
 }
@@ -116,6 +118,8 @@ impl ViewportState {
 
     pub fn coins(&mut self, service: &RomService, act: Option<u8>) -> Arc<FormationCoins> {
         let Some((session, area)) = service.session().zip(service.current_area_id()) else {
+            self.coins = None;
+            self.coin_finder = CoinFinder::default();
             return Arc::default();
         };
         let key = (revision(service), area, service.game_act(act));
@@ -124,7 +128,8 @@ impl ViewportState {
         {
             return coins.clone();
         }
-        let coins = Arc::new(FormationCoins::new(session, area, key.2));
+        let found = self.coin_finder.find(session, area, Some(key.2));
+        let coins = Arc::new(found.map_or_else(|_| FormationCoins::default(), FormationCoins::new));
         self.coins = Some((key, coins.clone()));
         coins
     }

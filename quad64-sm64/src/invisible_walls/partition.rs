@@ -89,20 +89,46 @@ fn bin_of(offset: f64, cell_size: f64) -> usize {
 
 impl<'a> Partition<'a> {
     pub fn new(surfaces: &[&'a Surface], rules: Rules) -> Self {
+        Self::with_cells(surfaces, rules, |_| [true; CELLS * CELLS])
+    }
+
+    /// Finds surfaces only in the cells of the given columns.
+    pub fn at_columns(surfaces: &[&'a Surface], rules: Rules, columns: &[[i16; 2]]) -> Self {
+        Self::with_cells(surfaces, rules, |partition| {
+            let mut used = [false; CELLS * CELLS];
+            for spot in columns.iter().filter_map(|[x, z]| partition.spot(*x, *z)) {
+                used[spot.cell] = true;
+            }
+            used
+        })
+    }
+
+    fn with_cells(
+        surfaces: &[&'a Surface],
+        rules: Rules,
+        used: impl FnOnce(&Self) -> [bool; CELLS * CELLS],
+    ) -> Self {
         let mut partition = Self {
             rules,
             cell_size: 2.0 * rules.boundary / CELLS as f64,
             statics: Vec::new(),
             dynamics: Vec::new(),
         };
-        partition.statics = partition.file(surfaces.iter().filter(|s| s.object.is_none()));
+        let used = used(&partition);
+        let of_level = surfaces.iter().filter(|s| s.object.is_none());
+        partition.statics = partition.file(of_level, &used);
         if surfaces.iter().any(|s| s.object.is_some()) {
-            partition.dynamics = partition.file(surfaces.iter().filter(|s| s.object.is_some()));
+            let of_objects = surfaces.iter().filter(|s| s.object.is_some());
+            partition.dynamics = partition.file(of_objects, &used);
         }
         partition
     }
 
-    fn file<'b>(&self, surfaces: impl Iterator<Item = &'b &'a Surface>) -> Vec<Cell<'a>>
+    fn file<'b>(
+        &self,
+        surfaces: impl Iterator<Item = &'b &'a Surface>,
+        used: &[bool; CELLS * CELLS],
+    ) -> Vec<Cell<'a>>
     where
         'a: 'b,
     {
@@ -113,10 +139,8 @@ impl<'a> Partition<'a> {
                 self.lower_cell(low)..=self.upper_cell(high)
             });
             for z in zs {
-                for x in xs.clone() {
-                    cells[z * CELLS + x][surface.kind as usize]
-                        .all
-                        .push(surface);
+                for cell in xs.clone().map(|x| z * CELLS + x).filter(|c| used[*c]) {
+                    cells[cell][surface.kind as usize].all.push(surface);
                 }
             }
         }
