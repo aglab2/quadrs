@@ -2,8 +2,8 @@ use crate::format::{Rows, Sections, hex, hex2, hex8, lines_sha1, row, sha1_hex};
 use crate::levels::RETAIL_LEVELS;
 use quad64_sm64::{
     CombinerTerms, Fast3DNode, GeoLayoutNode, GeoSource, LevelModel, Mesh, ModelSource,
-    RomDescriptor, SegmentBanks, Translucency, parse_display_list, parse_level_geo_layouts,
-    parse_level_models,
+    RomDescriptor, RomSession, SegmentBanks, Translucency, parse_display_list,
+    parse_level_geo_layouts, parse_level_models,
 };
 
 const DETAILED_LEVEL: u16 = 0x09;
@@ -251,4 +251,44 @@ pub fn moving_surfaces(rom: &[u8]) -> Sections {
         }
     }
     Ok(vec![("moving_surfaces", rows)])
+}
+
+pub fn water(rom: &[u8]) -> Sections {
+    let mut session = RomSession::from_bytes(rom.to_vec())?;
+    let (mut boxes, mut surfaces) = (Rows::new(), Rows::new());
+    for id in RETAIL_LEVELS {
+        session.load_level(id)?;
+        for area in &session.level()?.level.areas {
+            let key = format!("{id:02X}:{:02X}", area.area_id);
+            for (i, water) in area.water_boxes.iter().enumerate() {
+                boxes.push(row! {
+                    "id": format!("{key}:{i}"),
+                    "number": water.id,
+                    "corners": water.corners,
+                    "height": water.height,
+                });
+            }
+            let found = session.water_surfaces(area.area_id)?;
+            for (i, surface) in found.iter().enumerate() {
+                let model = session.water_model(area.area_id, &found[i..=i])?;
+                let combined = model.meshes[0].combined.unwrap();
+                surfaces.push(row! {
+                    "id": format!("{key}:{:04X}:{i}", surface.number),
+                    "kind": format!("{:?}", surface.kind),
+                    "only_act": surface.only_act,
+                    "water_box": surface.water_box,
+                    "height": surface.height,
+                    "corners": surface.corners,
+                    "texture_coordinates": surface.texture_coordinates,
+                    "texture": hex8(surface.texture),
+                    "color": hex(&surface.color),
+                    "layer": surface.layer,
+                    "triangles": model.triangle_count,
+                    "alpha_mode": format!("{:?}", combined.alpha),
+                    "pixels_sha1": sha1_hex(&model.meshes[0].texture.rgba),
+                });
+            }
+        }
+    }
+    Ok(vec![("water_boxes", boxes), ("water_surfaces", surfaces)])
 }

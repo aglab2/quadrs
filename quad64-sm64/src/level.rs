@@ -22,6 +22,7 @@ const COLLISION_TRIANGLES_END: u16 = 0x0041;
 const COLLISION_END: u16 = 0x0042;
 const COLLISION_SPECIAL_OBJECTS: u16 = 0x0043;
 const COLLISION_WATER_BOXES: u16 = 0x0044;
+const WATER_BOX_SIZE: usize = 0xC;
 const COLLISION_GROUP: GroupLayout = GroupLayout {
     kind_size: 2,
     header: 4,
@@ -274,6 +275,27 @@ pub struct Area {
     pub macro_objects: Vec<MacroObject>,
     pub special_objects: Vec<SpecialObject>,
     pub collision: CollisionMap,
+    #[serde(default)]
+    pub water_boxes: Vec<WaterBox>,
+}
+
+/// Where Mario swims, breathes gas or sees mist. What is drawn there has its own outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaterBox {
+    pub id: i16,
+    pub corners: [[i16; 2]; 2],
+    pub height: i16,
+}
+
+impl WaterBox {
+    fn parse(raw: &[u8]) -> Self {
+        let [id, x1, z1, x2, z2, height] = [0, 2, 4, 6, 8, 10].map(|at| be16(raw, at) as i16);
+        Self {
+            id,
+            corners: [[x1, z1], [x2, z2]],
+            height,
+        }
+    }
 }
 
 impl Area {
@@ -286,6 +308,7 @@ impl Area {
             macro_objects: Vec::new(),
             special_objects: Vec::new(),
             collision: CollisionMap::default(),
+            water_boxes: Vec::new(),
         }
     }
 }
@@ -893,8 +916,15 @@ impl Builder<'_> {
                     off_u = after_unknown_special_objects(data, off_u + 4, count, command_padding);
                 }
                 COLLISION_WATER_BOXES => {
-                    let n = be16_at(data, off_u + 2)? as usize;
-                    off_u += 4 + n * 0xC;
+                    let count = be16_at(data, off_u + 2)?;
+                    off_u += 4;
+                    for _ in 0..count {
+                        if let Ok(raw) = slice(data, off_u, WATER_BOX_SIZE) {
+                            let water = WaterBox::parse(raw);
+                            self.current(v.seg_address)?.water_boxes.push(water);
+                        }
+                        off_u += WATER_BOX_SIZE;
+                    }
                 }
                 other => {
                     return Err(Quad64CoreError::InvalidData(format!(

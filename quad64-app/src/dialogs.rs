@@ -204,6 +204,9 @@ fn settings(ctx: &egui::Context, state: &mut AppState) {
                 "Turn off to draw see-through surfaces solid, which is faster on slow GPUs",
             );
         ui.checkbox(&mut draft.draw_object_models, "Draw Object Models");
+        ui.checkbox(&mut draft.draw_water, "Draw Water");
+        ui.checkbox(&mut draft.draw_mist, "Draw Mist")
+            .on_hover_text("The gas of Hazy Maze Cave and the haze of other levels");
         ui.checkbox(
             &mut draft.hide_objects_without_acts,
             "Hide objects that never appear",

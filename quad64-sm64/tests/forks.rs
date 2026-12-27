@@ -1064,6 +1064,35 @@ fn hacks_have_objects_that_never_appear() {
     }
 }
 
+#[test]
+fn water_is_found_in_forks_and_hacks() {
+    let roms = [
+        ("../ROMs/baserom.us.z64", [30, 5, 1]),
+        ("HackerSM64/build/us_n64/sm64.z64", [30, 5, 1]),
+        ("GolfCourse/build/us_n64/sm64.z64", [30, 5, 1]),
+        ("li.z64", [10, 3, 0]),
+        ("za.z64", [28, 4, 0]),
+        ("ma-opt.z64", [4, 2, 0]),
+    ];
+    for (rom, expected) in roms {
+        let Some(path) = rom_path(rom) else { continue };
+        let mut session = RomSession::open(path).unwrap();
+        let levels: Vec<_> = session.list_levels().iter().map(|l| l.level_id).collect();
+        let mut found = [0; 3];
+        for id in levels {
+            let Ok(level) = session.load_level(id) else {
+                continue;
+            };
+            for area in level.area_ids() {
+                for surface in session.water_surfaces(area).unwrap() {
+                    found[surface.kind as usize] += 1;
+                }
+            }
+        }
+        assert_eq!(found, expected, "{rom}");
+    }
+}
+
 const POSED_ROMS: [&str; 15] = [
     "EFTJDE.z64",
     "li.z64",

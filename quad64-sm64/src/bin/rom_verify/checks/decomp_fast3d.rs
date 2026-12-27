@@ -78,6 +78,31 @@ fn text(list: &DisplayList) -> String {
     out
 }
 
+fn water_rows(session: &RomSession, level: u16) -> Vec<(String, Vec<String>)> {
+    let mut rows = Vec::new();
+    let areas = session.level().map(|l| l.area_ids()).unwrap_or_default();
+    for area in areas {
+        let mut counts = BTreeMap::<u32, usize>::new();
+        for s in session.water_surfaces(area).unwrap_or_default() {
+            let place = counts.entry(s.number).or_default();
+            let corners = s.corners.as_flattened().iter().map(i16::to_string);
+            let row = [
+                s.water_box.to_string(),
+                s.height.to_string(),
+                corners.collect::<Vec<_>>().join(" "),
+                format!("{:08X}", s.texture),
+                s.color[3].to_string(),
+                s.texture_coordinates[0][1].to_string(),
+                s.texture_coordinates[1][0].to_string(),
+            ];
+            let key = format!("water:{level:02X}:{area:02X}:{:04X}:{place}", s.number);
+            rows.push((key, row.to_vec()));
+            *place += 1;
+        }
+    }
+    rows
+}
+
 fn geometry(model: &LevelModel) -> (usize, Vec<[u32; 3]>) {
     let mut positions: Vec<[u32; 3]> = model
         .model
@@ -109,11 +134,15 @@ pub fn run(r: &mut Ctx) {
     };
     let mut got = BTreeMap::new();
     let mut surfaces = BTreeMap::new();
+    let mut water = BTreeMap::new();
     let mut errors = Vec::new();
     let mut microcodes = Vec::new();
     let mut different_areas = Vec::new();
     let mut triangles = 0;
     for id in level_ids(&retail) {
+        if decomp.load_level(id).is_ok() {
+            water.extend(water_rows(&decomp, id));
+        }
         let (level, original) = match (decomp.load_level(id), retail.load_level(id)) {
             (Ok(a), Ok(b)) => (a, b),
             (a, b) => {
@@ -199,6 +228,19 @@ pub fn run(r: &mut Ctx) {
         ),
         surfaces == want_surfaces && !surfaces.is_empty(),
         || format!("got {surfaces:?}, want {want_surfaces:?}"),
+    );
+    let want_water: BTreeMap<_, _> = golden
+        .iter()
+        .filter(|(k, _)| k.starts_with("water:"))
+        .map(|(k, row)| (k.clone(), row.clone()))
+        .collect();
+    r.check(
+        &format!(
+            "{} surfaces of water and mist match the sources",
+            want_water.len()
+        ),
+        water == want_water && !water.is_empty(),
+        || format!("got {water:?}, want {want_water:?}"),
     );
     let want: BTreeMap<String, String> = golden
         .into_iter()

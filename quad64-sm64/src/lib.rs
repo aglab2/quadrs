@@ -40,6 +40,7 @@ pub mod transform;
 mod unpacked;
 mod visible;
 pub mod warps;
+mod water;
 
 pub use assembly::{JalCall, find_jals_in_function};
 pub use behavior::{
@@ -91,7 +92,7 @@ pub use invisible_walls::{
 pub use level::{
     ALL_ACTS, Area, FIVE_ACTS, Level, MACRO_PRESET_COUNT, MACRO_PRESET_FIRST_ID, MacroObject,
     Object3D, ObjectData, ObjectFlags, ObjectSource, PresetMacroEntry, PresetTables, SpecialObject,
-    SpecialPreset, macro_presets, parse_all_levels, parse_level, parse_level_from,
+    SpecialPreset, WaterBox, macro_presets, parse_all_levels, parse_level, parse_level_from,
     special_object_length, special_preset_entry,
 };
 pub use levelscript::{
@@ -131,6 +132,7 @@ pub use warps::{
     AreaWarps, InstantWarp, PaintingWarp, Warp, parse_level_warps, parse_level_warps_with,
     warps_from_script,
 };
+pub use water::{WaterKind, WaterSurface};
 
 pub fn stub() -> &'static str {
     "quad64-sm64"

@@ -258,6 +258,15 @@ pub fn frame_for(
             transform: Mat4::from_translation(offset),
             absent: false,
         }));
+        let water = models
+            .water
+            .iter()
+            .filter(|water| !settings.render_collision_map && water.is_shown(act, settings));
+        frame.draws.extend(water.map(|water| Draw {
+            model: water.model,
+            transform: Mat4::IDENTITY,
+            absent: false,
+        }));
     }
     for entry in objects
         .iter()

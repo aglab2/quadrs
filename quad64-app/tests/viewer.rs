@@ -283,7 +283,7 @@ fn decomp_levels_render_like_the_retail_rom_in_the_original_viewer() {
 }
 
 // The original shows models as they are stored, in a wide box, and a wider one where there is no model.
-// It does not know surfaces with moving textures.
+// It does not know surfaces with moving textures and water.
 fn with_original_objects(session: &RomSession) -> Scene {
     let level = session.level().unwrap();
     let mut scene = Scene::from_session(session);
@@ -294,6 +294,9 @@ fn with_original_objects(session: &RomSession) -> Scene {
         let mut state = Fast3DState::default();
         let (model, ..) = build_geo_model(session.segments().unwrap(), &mut state, &layout);
         scene.models[area.visual.unwrap()] = SceneModel::from_model(&model);
+    }
+    for area in scene.areas.values_mut() {
+        area.water.clear();
     }
     let around = |low: Vec3, high: Vec3, margin| Bounds {
         lower: low - margin,
@@ -1371,6 +1374,37 @@ fn isometric_floors_and_objects_are_picked_where_they_are_drawn() {
             "{id} at {at} is drawn in {low} to {high}"
         );
     }
+}
+
+#[test]
+fn water_and_mist_can_be_turned_off_and_follow_the_act() {
+    let Some(rom) = fixture() else { return };
+    let mut session = RomSession::open(rom).unwrap();
+    let mut drawn = |level, area, act, water, mist| {
+        session.load_level(level).unwrap();
+        session.load_area(area).unwrap();
+        let settings = Settings {
+            draw_water: water,
+            draw_mist: mist,
+            draw_object_models: false,
+            ..Settings::default()
+        };
+        let scene = Arc::new(Scene::from_session(&session));
+        let view = projector(&Camera::default(), &settings, Vec2::new(640.0, 480.0));
+        let selection = Selection::default();
+        let frame = frame_for(Some(&session), scene, &selection, act, &settings, &view);
+        frame.draws.len() - 1
+    };
+    let (jolly_roger_bay, volcano, moat) = ((0x0C, 1), (0x16, 2), (0x10, 1));
+    let mut both = |(level, area), act| drawn(level, area, act, true, true);
+    assert_eq!(both(jolly_roger_bay, None), 2);
+    assert_eq!(both(jolly_roger_bay, Some(1)), 2);
+    assert_eq!(both(jolly_roger_bay, Some(2)), 1);
+    assert_eq!(both(moat, None), 1);
+    assert_eq!(drawn(0x0C, 1, Some(1), true, false), 1);
+    assert_eq!(drawn(0x0C, 1, Some(1), false, true), 1);
+    assert_eq!(drawn(0x0C, 1, None, false, false), 0);
+    assert_eq!(drawn(volcano.0, volcano.1, None, false, false), 1);
 }
 
 #[test]

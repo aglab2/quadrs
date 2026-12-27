@@ -1,5 +1,5 @@
 use crate::courses::engine_segments;
-use crate::decomp::{EngineSegment, word, words};
+use crate::decomp::{EngineSegment, find_ram_loads, word, words};
 use crate::fast3d::{
     DisplayList, Fast3DCommand, Fast3DEnd, Fast3DNode, VERTEX_SIZE, parse_display_list,
 };
@@ -120,7 +120,10 @@ fn find_textures(rom: &[u8], tables: &[Range<usize>]) -> Option<Vec<u32>> {
 
 impl MovingTextures {
     pub fn find(rom: &[u8], region: RomRegion, banks: &SegmentBanks) -> Self {
-        let engine = engine_segments(rom, region, banks);
+        let mut engine = engine_segments(rom, region, banks);
+        if banks.decomp().is_none() {
+            engine.extend(find_ram_loads(rom));
+        }
         let found = find_tables(&rom[..rom.len().min(MAX_CODE_END)]);
         let places: Vec<_> = found.iter().map(|(place, _)| place.clone()).collect();
         let textures = find_textures(rom, &places).unwrap_or_default();
@@ -226,6 +229,10 @@ impl MovingTextures {
             is_last = w == RETURN;
         }
         found
+    }
+
+    pub(crate) fn engine(&self) -> &[EngineSegment] {
+        &self.engine
     }
 
     pub(crate) fn surface(&self, rom: &[u8], function: u32, id: u32) -> Option<MovingSurface> {

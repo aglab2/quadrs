@@ -2,15 +2,20 @@ use crate::decomp::{EngineSegment, is_code_address, word};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_VISITS: usize = 64;
+const MAX_DRAW_VISITS: usize = 4;
 const MAX_COMMAND_LENGTH: u32 = 0x40;
 const ZERO: usize = 0;
 const ARGUMENTS: std::ops::Range<usize> = 4..8;
 const JAL: u32 = 0x03;
+const ORI: u32 = 0x0D;
 const PARAMS: u32 = 1;
 const PARAMS_VALUES: usize = 0x100;
 const MAX_CALL_DEPTH: usize = 1;
 const RETURN_VALUES: [usize; 2] = [2, 3];
+const FIRST_ARGUMENT: usize = 4;
 const SECOND_ARGUMENT: usize = 5;
+const DRAW: u32 = 1;
+const NUMBER_OF_GEO_NODE: u32 = 0x18;
 const GP: usize = 28;
 const SP: usize = 29;
 const RA: usize = 31;
@@ -66,6 +71,14 @@ struct State {
     stack: BTreeMap<u32, Value>,
     script: Value,
     params: Option<u8>,
+    field: Option<Field>,
+}
+
+/// A word of the script that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Field {
+    offset: u32,
+    value: u32,
 }
 
 enum Flow {
@@ -86,6 +99,16 @@ struct Trace {
     ends: BTreeSet<Option<u32>>,
     returned: HashSet<Value>,
     operands: BTreeSet<Operand>,
+    constants: Constants,
+}
+
+/// What code computes, stores and combines without knowing any memory.
+#[derive(Debug, Default)]
+pub(crate) struct Constants {
+    pub computed: BTreeSet<u32>,
+    pub returned: BTreeSet<u32>,
+    pub stored_bytes: BTreeSet<u32>,
+    pub set_bits: BTreeSet<u32>,
 }
 
 /// A value that a handler reads from its command.
@@ -173,11 +196,14 @@ impl State {
             stack: BTreeMap::new(),
             script: Value::Script(0),
             params,
+            field: None,
         }
     }
 
     fn is_taken(&self, w: u32) -> Option<bool> {
-        self.params?;
+        if self.params.is_none() && self.field.is_none() {
+            return None;
+        }
         let [rs, rt, _] = fields(w);
         let Value::Constant(a) = self.registers[rs] else {
             return None;
@@ -232,12 +258,21 @@ impl State {
                 };
                 (rd, value)
             }
-            (0x08 | 0x09, _) => (rt, r[rs].add(immediate(w))),
+            (0x08 | 0x09, _) => {
+                trace.constants.computed.extend(address);
+                (rt, r[rs].add(immediate(w)))
+            }
             (0x0A..=0x0E, _) => {
                 let result = match r[rs] {
                     Value::Constant(a) => immediate_arithmetic(w, a),
                     _ => None,
                 };
+                if w >> 26 == ORI {
+                    trace.constants.computed.extend(result);
+                    if r[rs] == Value::Unknown {
+                        trace.constants.set_bits.insert(w & 0xFFFF);
+                    }
+                }
                 (rt, result.map_or(Value::Unknown, Value::Constant))
             }
             (0x0F, _) => (rt, Value::Constant(w << 16)),
@@ -245,7 +280,14 @@ impl State {
                 trace.loads.extend(address);
                 let kept = address.and_then(|a| self.stack.get(&a).copied());
                 let is_script = address.is_some() && address == pointer;
-                let value = if is_script { Some(self.script) } else { kept };
+                let field = self
+                    .field
+                    .filter(|field| r[rs].add(immediate(w)) == Value::Script(field.offset));
+                let value = match field {
+                    Some(field) => Some(Value::Constant(field.value)),
+                    None if is_script => Some(self.script),
+                    None => kept,
+                };
                 (rt, value.unwrap_or(Value::Unknown))
             }
             (0x2B, _) => {
@@ -279,6 +321,11 @@ impl State {
                 (rt, value)
             }
             (0x28 | 0x29, _) => {
+                if let (0x28, Some(address), Value::Constant(value)) = (w >> 26, address, r[rt])
+                    && !STACK.contains(&address)
+                {
+                    trace.constants.stored_bytes.insert(value);
+                }
                 if let Some(address) = address.filter(|a| STACK.contains(a)) {
                     self.stack.insert(address, r[rt]);
                 }
@@ -298,6 +345,8 @@ struct Code<'a> {
     rom: &'a [u8],
     segments: &'a [EngineSegment],
     skips_unreadable: bool,
+    follows_calls: bool,
+    max_visits: usize,
 }
 
 impl<'a> Code<'a> {
@@ -306,6 +355,8 @@ impl<'a> Code<'a> {
             rom,
             segments,
             skips_unreadable: false,
+            follows_calls: false,
+            max_visits: MAX_VISITS,
         }
     }
 
@@ -336,6 +387,17 @@ impl<'a> Code<'a> {
         }
     }
 
+    fn followed(&self, call: u32, state: &State, depth: usize) -> Option<Trace> {
+        if call >> 26 != JAL {
+            return None;
+        }
+        let callee = State {
+            pc: state.pc & 0xF000_0000 | (call & 0x03FF_FFFF) << 2,
+            ..state.clone()
+        };
+        self.trace(callee, None, depth + 1)
+    }
+
     fn trace(&self, start: State, pointer: Option<u32>, depth: usize) -> Option<Trace> {
         let mut trace = Trace::default();
         let mut seen = HashSet::new();
@@ -348,7 +410,7 @@ impl<'a> Code<'a> {
             let pc = state.pc;
             let visits = visits.entry(pc).or_default();
             *visits += 1;
-            if *visits > MAX_VISITS {
+            if *visits > self.max_visits {
                 continue;
             }
             let w = match self.word(pc) {
@@ -380,9 +442,22 @@ impl<'a> Code<'a> {
                     });
                 }
                 Flow::Call => {
-                    let returned = (depth < MAX_CALL_DEPTH)
-                        .then(|| self.returned_script(w, &state, pointer))
-                        .flatten();
+                    let returned = if depth >= MAX_CALL_DEPTH {
+                        None
+                    } else if self.follows_calls {
+                        self.followed(w, &state, depth).and_then(|callee| {
+                            trace.constants.extend(callee.constants);
+                            match Vec::from_iter(callee.returned)[..] {
+                                [value @ Value::Constant(address)] => {
+                                    trace.constants.returned.insert(address);
+                                    Some(value)
+                                }
+                                _ => None,
+                            }
+                        })
+                    } else {
+                        self.returned_script(w, &state, pointer)
+                    };
                     for register in RETURN_VALUES.into_iter().chain([RA]) {
                         state.registers[register] = Value::Unknown;
                     }
@@ -420,6 +495,15 @@ impl<'a> Code<'a> {
         }
         let (pointer, count) = users.into_iter().max_by_key(|(_, count)| *count)?;
         (count > handlers.len() / 2).then_some(pointer)
+    }
+}
+
+impl Constants {
+    fn extend(&mut self, other: Self) {
+        self.computed.extend(other.computed);
+        self.returned.extend(other.returned);
+        self.stored_bytes.extend(other.stored_bytes);
+        self.set_bits.extend(other.set_bits);
     }
 }
 
@@ -500,6 +584,32 @@ pub(crate) fn has_small_constant(
             let from_zero = w >> 26 == 0x09 && fields(w)[0] == ZERO;
             (from_zero || w >> 26 == 0x0E) && w & 0xFFFF == constant
         })
+}
+
+/// What a function called by a geo layout to draw something works with, for the number that it was called with.
+pub(crate) fn constants_of_draw_call(
+    rom: &[u8],
+    segments: &[EngineSegment],
+    function: u32,
+    number: u32,
+) -> Constants {
+    let code = Code {
+        skips_unreadable: true,
+        follows_calls: true,
+        max_visits: MAX_DRAW_VISITS,
+        ..Code::new(rom, segments)
+    };
+    let mut state = State::new(function, None);
+    state.registers[FIRST_ARGUMENT] = Value::Constant(DRAW);
+    state.registers[SECOND_ARGUMENT] = Value::Script(0);
+    state.script = Value::Unknown;
+    state.field = Some(Field {
+        offset: NUMBER_OF_GEO_NODE,
+        value: number,
+    });
+    code.trace(state, None, 0)
+        .map(|trace| trace.constants)
+        .unwrap_or_default()
 }
 
 /// The address that a function adds its second argument to, to read a byte. The argument may be kept on the stack.

@@ -1972,6 +1972,29 @@ impl ModelBuilder {
         (lists.map(Arc::new).into(), result)
     }
 
+    pub(crate) fn add_quad(
+        &mut self,
+        banks: Segments,
+        state: &mut Fast3DState,
+        layer: u8,
+        materials: [&DisplayList; 2],
+        vertices: &[[u8; VERTEX_SIZE]; 4],
+    ) -> Result<()> {
+        self.layer = layer;
+        self.expect_other_material();
+        state
+            .material
+            .combiner
+            .start_layer(layer, banks.layer_modes());
+        for material in materials {
+            self.add_display_list(banks, state, material)?;
+        }
+        state.set_vertices(vertices);
+        self.select_mesh(&state.material);
+        self.triangle(banks, state, [0, 1, 2], 0)?;
+        self.triangle(banks, state, [0, 2, 3], 0)
+    }
+
     pub fn build(self) -> Fast3DModel {
         let meshes = self
             .textures

@@ -7,6 +7,7 @@ use crate::decomp::{DecompLayout, EngineSegment, Headerless, find_ram_loads};
 use crate::dialect::{Dialect, HackerSm64, Vanilla};
 use crate::fast3d::{DisplayList, Microcode};
 use crate::geolayout::LevelContext;
+use crate::handlers::{Constants, constants_of_draw_call};
 use crate::level::PresetTables;
 #[cfg(test)]
 use crate::materials::MaterialTables;
@@ -106,6 +107,10 @@ impl<'a> Segments<'a> {
 
     pub(crate) fn moving_surface(self, function: u32, id: u32) -> Option<MovingSurface> {
         self.moving_textures.surface(self.rom, function, id)
+    }
+
+    pub(crate) fn constants_of_draw_call(self, function: u32, number: u32) -> Constants {
+        constants_of_draw_call(self.rom, self.moving_textures.engine(), function, number)
     }
 
     pub(crate) fn layer_material(self, layer: u8, list: &DisplayList) -> Option<u32> {

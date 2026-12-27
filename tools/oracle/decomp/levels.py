@@ -32,7 +32,7 @@ MACROS = {
     "LOAD_MODEL_FROM_GEO": 2, "LOAD_MODEL_FROM_DL": 3,
     "MACRO_OBJECT": 5, "MACRO_OBJECT_WITH_BEH_PARAM": 6,
     "SPECIAL_OBJECT": 4, "SPECIAL_OBJECT_WITH_YAW": 5, "SPECIAL_OBJECT_WITH_YAW_AND_PARAM": 6,
-    "COL_VERTEX": 3, "COL_TRI_INIT": 2, "COL_TRI": 3, "COL_TRI_SPECIAL": 4,
+    "COL_VERTEX": 3, "COL_TRI_INIT": 2, "COL_TRI": 3, "COL_TRI_SPECIAL": 4, "COL_WATER_BOX": 6,
 }
 MACROS |= GFX_MACROS
 MACROS |= {name: len(spec[1]) for name, spec in GEO_MACROS.items()}
@@ -75,6 +75,7 @@ def preprocess(tree, build, sources, text=None):
 
 class Source:
     def __init__(self, text, symbols):
+        self.text = text
         self.names = dict(symbols)
         for body in re.findall(r"\benum\b[^{;]*\{([^}]*)\}", text):
             value = -1
@@ -128,7 +129,7 @@ class Walk:
             return self.run(args[0].strip())
         if command == "AREA":
             self.area = self.areas.setdefault(
-                v(args[0]), {k: [] for k in ("obj", "macro", "special", "warp", "tri", "vtx")})
+                v(args[0]), {k: [] for k in ("obj", "macro", "special", "warp", "tri", "vtx", "water")})
             self.area["geo"] = v(args[1])
             self.geo[f"A{v(args[0]):02X}"] = args[1].strip()
         elif command == "END_AREA":
@@ -162,6 +163,8 @@ class Walk:
             n = [self.s.value(a) for a in args]
             if command == "COL_VERTEX":
                 self.area["vtx"].append(" ".join(u(i, 16) for i in n))
+            elif command == "COL_WATER_BOX":
+                self.area["water"].append(n)
             elif command == "COL_TRI_INIT":
                 kind = n[0]
             elif command.startswith("COL_TRI"):
@@ -186,11 +189,34 @@ def moving_surfaces(tree, build):
                 tables[table][surface] = (source.value(texture), source.value(count), lists, color, source.value(layer))
     textures = re.search(r"gMovtexIdToTexture\[\] = \{(.*?)\};", text, re.S).group(1)
     names = [name.strip() for name in textures.split(",") if name.strip()]
-    return tables, names
+    cases = re.findall(r"case\s+([^:]+):\s*return (\w+_movtex_\w+);", text)
+    return tables, names, {source.value(number): name for number, name in cases}
+
+
+def numbers(source, name):
+    body = re.search(r"\b" + name + r"\s*\[\]\s*=\s*\{(.*?)\};", source.text, re.S).group(1)
+    return [source.value(v) for v in body.split(",") if v.strip()]
+
+
+def water_surfaces(source, surfaces, number, boxes):
+    _, textures, collections = surfaces
+    collection = re.search(
+        r"\b" + collections[number] + r"\s*\[\]\s*=\s*\{(.*?)\};", source.text, re.S).group(1)
+    lists = {source.value(i): name for i, name in re.findall(r"\{([^,{}]+),\s*(\w+)\s*\}", collection)}
+    for box, *_, height in boxes:
+        if box not in lists:
+            continue
+        count, *fields = numbers(source, lists[box])
+        for quad in (fields[i * 14:i * 14 + 14] for i in range(count)):
+            _, _, scale, *corners, direction, opacity, texture = quad
+            repeat = 32 * (32 * scale - 1)
+            first_turn = repeat if direction == 1 else -repeat
+            address = source.value(textures[texture])
+            yield [box, height, " ".join(map(str, corners)), u(address, 32), opacity, repeat, first_turn]
 
 
 def moving_surface(source, surfaces, args):
-    tables, textures = surfaces
+    tables, textures, _ = surfaces
     table = MOVING_SURFACE_TABLES.get(args[1].strip())
     if not table:
         return None
@@ -198,12 +224,12 @@ def moving_surface(source, surfaces, args):
     return lists, [textures[texture], count, color, layer]
 
 
-def surface_calls(source, name):
+def surface_calls(source, name, functions=MOVING_SURFACE_TABLES):
     for command, *args in source.arrays[name]:
         letters = GEO_MACROS[command][1]
         if "a" in letters:
-            yield from surface_calls(source, args[letters.index("a")].strip())
-        if command == "GEO_ASM" and args[1].strip() in MOVING_SURFACE_TABLES:
+            yield from surface_calls(source, args[letters.index("a")].strip(), functions)
+        if command == "GEO_ASM" and args[1].strip() in functions:
             yield args
 
 
@@ -265,6 +291,10 @@ def level_rows(tree, build, linked):
                 seen.add(row_key)
                 yield [row_key, name, count]
         for area, data in sorted(walk.areas.items()):
+            calls = surface_calls(source, walk.geo[f"A{area:02X}"], ["geo_movtex_draw_water_regions"])
+            for number in dict.fromkeys(source.value(args[0]) for args in calls):
+                for i, fields in enumerate(water_surfaces(source, surfaces, number, data["water"])):
+                    yield [f"water:{key}:{area:02X}:{number:04X}:{i}", *fields]
             row = [f"area:{key}:{area:02X}", u(data["geo"], 32)]
             for part in ("obj", "macro", "special", "warp", "vtx", "tri"):
                 values = sorted(data[part]) if part == "warp" else data[part]

@@ -161,6 +161,7 @@ groups!(
     models::geo_layouts,
     models::models,
     models::moving_surfaces,
+    models::water,
     textures::texture_codecs,
     textures::texture_editor,
     dumps::dumps,

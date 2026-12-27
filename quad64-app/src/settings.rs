@@ -45,6 +45,8 @@ pub struct Settings {
     pub lighting: bool,
     pub translucency: bool,
     pub draw_object_models: bool,
+    pub draw_water: bool,
+    pub draw_mist: bool,
     pub hide_objects_without_acts: bool,
     pub render_collision_map: bool,
     pub field_of_view: f32,
@@ -66,6 +68,8 @@ impl Default for Settings {
             lighting: true,
             translucency: true,
             draw_object_models: true,
+            draw_water: true,
+            draw_mist: true,
             hide_objects_without_acts: false,
             render_collision_map: false,
             field_of_view: 60.0,
@@ -129,6 +133,7 @@ mod tests {
     fn defaults_match_original_globals() {
         let s = Settings::default();
         assert!(s.draw_object_models && s.translucency);
+        assert!(s.draw_water && s.draw_mist);
         assert!(!s.wireframe && !s.backface_culling && !s.render_collision_map);
         assert!(!s.hide_objects_without_acts);
         assert!(!s.auto_load_rom && !s.auto_save_on_launch);
@@ -144,6 +149,7 @@ mod tests {
         let s = Settings {
             theme: ThemeChoice::Light,
             field_of_view: 90.0,
+            draw_mist: false,
             number_format: NumberFormat::SignedHex,
             last_rom: Some("/roms/a.z64".into()),
             ..Settings::default()
@@ -164,7 +170,7 @@ mod tests {
         let s = Settings::load(&path).unwrap();
         assert_eq!(s.theme, ThemeChoice::Light);
         assert_eq!(s.field_of_view, 170.0);
-        assert!(s.draw_object_models);
+        assert!(s.draw_object_models && s.draw_water && s.draw_mist);
         std::fs::write(&path, "not json").unwrap();
         assert!(Settings::load(&path).is_err());
         std::fs::remove_file(path).unwrap();

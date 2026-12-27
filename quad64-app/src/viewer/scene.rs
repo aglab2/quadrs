@@ -1,3 +1,4 @@
+use crate::settings::Settings;
 use crate::viewer::floors::walkable_color;
 use crate::viewer::surfaces::surface_color;
 use bytemuck::{Pod, Zeroable};
@@ -5,6 +6,7 @@ use glam::Vec3;
 use quad64_sm64::{
     AlphaMode, CollisionMap, CombinedMaterial, Fast3DModel, LightSet, MAX_LIGHTS, Mesh,
     ModelTexture, ObjectData, ObjectModel, RomSession, TextureFilter, TextureWrap, Translucency,
+    WaterKind, WaterSurface,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -206,10 +208,18 @@ pub struct SceneObject {
     pub bounds_pivot: Option<Vec3>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaterModel {
+    pub kind: WaterKind,
+    pub only_act: Option<u8>,
+    pub model: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AreaModels {
     pub visual: Option<usize>,
     pub visual_offset: Vec3,
+    pub water: Vec<WaterModel>,
     pub collision: usize,
     pub floors: usize,
 }
@@ -477,6 +487,37 @@ impl AreaSource<'_> {
     }
 }
 
+impl WaterModel {
+    fn all(session: &RomSession, area: u8, models: &mut Vec<SceneModel>) -> Vec<Self> {
+        let mut groups = BTreeMap::<_, Vec<WaterSurface>>::new();
+        for surface in session.water_surfaces(area).unwrap_or_default() {
+            let group = (surface.kind, surface.only_act);
+            groups.entry(group).or_default().push(surface);
+        }
+        let mut found = Vec::new();
+        for ((kind, only_act), surfaces) in groups {
+            if let Ok(model) = session.water_model(area, &surfaces) {
+                models.push(SceneModel::from_model(&model));
+                found.push(Self {
+                    kind,
+                    only_act,
+                    model: models.len() - 1,
+                });
+            }
+        }
+        found
+    }
+
+    pub fn is_shown(&self, act: Option<u8>, settings: &Settings) -> bool {
+        let is_wanted = match self.kind {
+            WaterKind::Water => settings.draw_water,
+            WaterKind::Mist => settings.draw_mist,
+            WaterKind::Ground => true,
+        };
+        is_wanted && (act.is_none() || self.only_act.is_none() || act == self.only_act)
+    }
+}
+
 impl Scene {
     pub fn from_session(session: &RomSession) -> Self {
         let mut scene = Self::empty();
@@ -503,6 +544,7 @@ impl Scene {
                 visual: visual
                     .map(|visual| place_of(AreaSource::Visual(&visual.model), &mut sources)),
                 visual_offset: visual.map_or(Vec3::ZERO, |visual| visual.offset.into()),
+                water: Vec::new(),
                 collision: place_of(AreaSource::Collision(&area.collision), &mut sources),
                 floors: place_of(
                     AreaSource::Floors(&area.collision, floor_colors),
@@ -512,6 +554,9 @@ impl Scene {
             scene.areas.insert(area.area_id, models);
         }
         scene.models = sources.par_iter().map(AreaSource::model).collect();
+        for (area, models) in &mut scene.areas {
+            models.water = WaterModel::all(session, *area, &mut scene.models);
+        }
         let mut seen = HashSet::new();
         let looks: Vec<_> = Self::placed(session)
             .filter(|data| seen.insert(ObjectKey::from(data)))
